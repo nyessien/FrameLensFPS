@@ -2,7 +2,7 @@
 
 A lightweight performance overlay and monitor for Windows, built in Rust.
 
-FrameLensFPS shows your FPS, frame times, real and generated frames, latency, and bottlenecks on-screen while you play, alongside GPU, CPU, memory, cooling, and SSD sensors. A frame time bar shows stutters at a glance, and a History tab logs every game session minute by minute, so you can see how a game performs over weeks, and what changed after a game patch, a driver update or a Windows update.
+FrameLensFPS shows your FPS, frame times, real and generated frames, latency and bottleneck on screen while you play, alongside GPU, CPU, memory, cooling and SSD sensors. A frame time bar shows stutters at a glance, and a History tab logs every game session minute by minute, so you can see how a game performs over weeks, and what changed after a game patch, a driver update or a Windows update.
 
 ## Safe by design
 
@@ -22,7 +22,7 @@ No tool can promise how every anti-cheat will behave, but FrameLensFPS does none
 **Frames**
 * FPS, frame time, 1% and 0.1% lows, PC latency
 * Frame generation detection (DLSS, FSR, XeSS, AFMF), showing the multiplier in use and your real FPS
-* GPU-bound, CPU-bound, CPU bound or capped, from how busy the GPU and CPU are on each frame
+* GPU bound, CPU bound or capped, from how busy the GPU and CPU are on each frame
 * A vertical frame time bar in four looks (real and shown, marks, LED, number)
 
 **Sensors**
@@ -50,9 +50,9 @@ No tool can promise how every anti-cheat will behave, but FrameLensFPS does none
 3. Optional but recommended: install [HWiNFO64](https://www.hwinfo.com/), open its Settings and tick **Shared Memory Support**. This adds CPU temperature and power, GPU hotspot and memory temperature, and more.
 4. Run `FrameLens FPS.exe`. It asks for administrator rights, because PresentMon needs them to see frames.
 
-The settings window opens. Closing it keeps the overlay running; click the tray icon next to the clock to reopen it, or right-click it to exit. **Ctrl + Shift + O** toggles the overlay (you can change the key on the Place tab).
+The settings window opens. Closing it keeps the overlay running; click the tray icon by the clock to open it again, or right click it to exit. **Ctrl + Shift + O** shows or hides the overlay (you can change the key on the Place tab).
 
-Windows may show "Windows protected your PC" the first time, because the app isn't code-signed. Click **More info**, then **Run anyway**.
+Windows may show "Windows protected your PC" the first time, because the app isn't code signed. Click **More info**, then **Run anyway**.
 
 ## The tabs
 

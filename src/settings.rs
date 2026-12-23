@@ -20,7 +20,7 @@ pub const GROUPS: [&str; 6] = ["Frame", "GPU", "CPU", "System", "Cooling", "SSD"
 
 pub const METRICS: &[Metric] = &[
     Metric { key: "fps", group: 0, full: "FPS", short: "FPS", colour: 0x7EE787, widest: "000" },
-    Metric { key: "ft", group: 0, full: "Frame time", short: "Frame time", colour: 0xFFB74D, widest: "00.0 ms" },
+    Metric { key: "ft", group: 0, full: "Frame time", short: "FT", colour: 0xFFB74D, widest: "00.0 ms" },
     Metric { key: "low1", group: 0, full: "1% low", short: "1% low", colour: 0x7EE787, widest: "000" },
     Metric { key: "low01", group: 0, full: "0.1% low", short: "0.1% low", colour: 0x7EE787, widest: "000" },
     Metric { key: "lat", group: 0, full: "Latency", short: "Latency", colour: 0xB39DDB, widest: "000 ms" },
@@ -28,13 +28,15 @@ pub const METRICS: &[Metric] = &[
     Metric { key: "cpu_busy", group: 0, full: "CPU busy", short: "CPU busy", colour: 0xCE93D8, widest: "00.0 ms" },
     Metric { key: "bottleneck", group: 0, full: "Bottleneck", short: "Bottleneck", colour: 0xC6FF3D, widest: "CPU BOUND" },
     Metric { key: "session", group: 0, full: "Session", short: "Session", colour: 0xE6EDF3, widest: "00 h 00 m" },
+    Metric { key: "stutters", group: 0, full: "Stutters", short: "Stutters", colour: 0xE6EDF3, widest: "000 \u{b7} 00 m ago" },
+    Metric { key: "anim", group: 0, full: "Animation error", short: "Anim error", colour: 0x7EE787, widest: "+00.0 ms" },
     Metric { key: "gpu", group: 1, full: "Utilisation", short: "Util", colour: 0x4FC3F7, widest: "100%" },
     Metric { key: "gpu_t", group: 1, full: "Core temp", short: "Temp", colour: 0xFF8A80, widest: "000\u{b0}C" },
     Metric { key: "gpu_hot", group: 1, full: "Hotspot", short: "Hotspot", colour: 0xFFAB91, widest: "000\u{b0}C" },
     Metric { key: "gpu_mem", group: 1, full: "Memory temp", short: "Memory", colour: 0xFFCC80, widest: "000\u{b0}C" },
     Metric { key: "vram", group: 1, full: "VRAM", short: "VRAM", colour: 0x80DEEA, widest: "00.0 GB 100%" },
     Metric { key: "gpu_pwr", group: 1, full: "Power draw", short: "Power", colour: 0xFFD54F, widest: "000 W" },
-    Metric { key: "pin16v", group: 1, full: "16-pin voltage", short: "16-pin V", colour: 0xFFE0B2, widest: "00.00 V" },
+    Metric { key: "pin16v", group: 1, full: "Power cable voltage", short: "Cable V", colour: 0xFFE0B2, widest: "00.00 V" },
     Metric { key: "gpu_clk", group: 1, full: "GPU clock", short: "Clock", colour: 0x4FC3F7, widest: "0000 MHz" },
     Metric { key: "mem_clk", group: 1, full: "Memory clock", short: "Mem clock", colour: 0x80DEEA, widest: "00000 MHz" },
     Metric { key: "gpu_fan", group: 1, full: "Fan", short: "Fan", colour: 0xB0BEC5, widest: "100%" },
@@ -44,7 +46,14 @@ pub const METRICS: &[Metric] = &[
     Metric { key: "cpu_pwr", group: 2, full: "Power draw", short: "Power", colour: 0xFFD54F, widest: "000 W" },
     Metric { key: "cpu_clk", group: 2, full: "CPU clock", short: "Clock", colour: 0xCE93D8, widest: "0000 MHz" },
     Metric { key: "ram", group: 3, full: "RAM", short: "RAM", colour: 0xFFF59D, widest: "00.0 GB 100%" },
+    Metric { key: "ram_t", group: 3, full: "RAM temperature", short: "RAM temp", colour: 0xFFCC80, widest: "000\u{b0}C" },
+    Metric { key: "ram_rd", group: 3, full: "RAM read", short: "RAM read", colour: 0x80DEEA, widest: "000.0 GB/s" },
+    Metric { key: "ram_wr", group: 3, full: "RAM write", short: "RAM write", colour: 0xCE93D8, widest: "000.0 GB/s" },
     Metric { key: "sys_pwr", group: 3, full: "System power", short: "PC power", colour: 0xFFD54F, widest: "0000 W" },
+    Metric { key: "battery", group: 3, full: "Battery", short: "Battery", colour: 0xA5D6A7, widest: "100% \u{2191}00 W" },
+    Metric { key: "ping", group: 3, full: "Ping", short: "Ping", colour: 0x81D4FA, widest: "000 ms" },
+    Metric { key: "jitter", group: 3, full: "Jitter", short: "Jitter", colour: 0x80CBC4, widest: "00 ms" },
+    Metric { key: "loss", group: 3, full: "Lost packets", short: "Lost", colour: 0xEF9A9A, widest: "00%" },
     Metric { key: "clock", group: 3, full: "Clock", short: "Clock", colour: 0xE6EDF3, widest: "00:00" },
     Metric { key: "pump", group: 4, full: "Pump", short: "Pump", colour: 0xB0BEC5, widest: "0000 RPM" },
     Metric { key: "rad_fans", group: 4, full: "Radiator fans", short: "Radiator", colour: 0xB0BEC5, widest: "0000 RPM" },
@@ -58,7 +67,7 @@ pub const METRICS: &[Metric] = &[
 
 /// Readings shown as words rather than numbers (no bar, ring or history).
 pub fn is_text(key: &str) -> bool {
-    matches!(key, "bottleneck" | "session" | "clock")
+    matches!(key, "bottleneck" | "session" | "clock" | "stutters" | "threads")
 }
 
 pub fn metric(key: &str) -> usize {
@@ -66,8 +75,88 @@ pub fn metric(key: &str) -> usize {
 }
 
 /// The overlay styles: A glass pill, B list, C rings, D bars, E graph, F no panel.
-pub const STYLES: [&str; 9] = ["Glass pill", "List", "Rings", "Bars", "Graph", "No panel",
-                               "Retro LCD", "Light", "Underline"];
+pub const STYLES: [&str; 36] = ["Glass pill", "List", "Rings", "Bars", "Graph", "No panel",
+                                "Retro LCD", "Light", "Underline",
+                                "Sci-fi", "Horror", "Cartoon", "Arcade", "Military",
+                                "Glass compact", "Glass bubble", "Starship", "Galaxy",
+                                "Rev counter", "Steering wheel", "Sector colours",
+                                "Mini cards", "Hull plate", "Hologram", "Cockpit HUD", "Retro shuttle", "E-ink",
+                                "Slate card", "Accent line", "Moonbase", "Comic", "Rally", "Night endurance",
+                                "Lens", "Stained glass", "Rain"];
+
+/// Removed styles keep their numbers, so saved numbers keep meaning the same
+/// styles; a removed one is swapped for its nearest kept style.
+/// Glass compact (1.59) becomes Glass pill; Rev counter (1.63) becomes Steering wheel;
+/// Bars (1.64) becomes Underline, which it looked like.
+pub fn replace_gone(style: i32) -> i32 {
+    match style {
+        3 => 8,
+        14 => 0,
+        18 => 19,
+        // Hull plate, Hologram, Cockpit HUD and Retro shuttle (1.73) become Starship
+        22..=25 => 16,
+        v => v,
+    }
+}
+
+/// The Look tab's groups of styles, in the order their tiles show.
+pub const STYLE_GROUPS: [(&str, &[i32]); 5] = [
+    ("CLEAN", &[1, 2, 4, 8, 7, 5, 21, 26, 27, 28]),
+    ("GLASS", &[0, 15, 33, 34, 35]),
+    ("SPACE", &[9, 16, 17, 29]),
+    ("FUN", &[6, 12, 11, 10, 13, 30]),
+    ("RACING", &[19, 20, 31, 32]),
+];
+
+/// Every style the Look tab offers, group by group.
+pub fn shown_styles() -> Vec<i32> {
+    STYLE_GROUPS.iter().flat_map(|g| g.1.iter().cloned()).collect()
+}
+
+/// The group a style belongs to.
+pub fn group_of_style(style: i32) -> usize {
+    STYLE_GROUPS.iter().position(|g| g.1.contains(&style)).unwrap_or(0)
+}
+
+/// A style's letter: its place in the Look tab's order.
+pub fn style_letter(style: i32) -> String {
+    // A to Z, then AA, AB... once there are more styles than letters
+    let i = shown_styles().iter().position(|&s| s == style).unwrap_or(0);
+    if i < 26 {
+        ((b'A' + i as u8) as char).to_string()
+    } else {
+        format!("A{}", (b'A' + (i - 26) as u8) as char)
+    }
+}
+
+/// The styles the Compact button squeezes into one slim line.
+pub fn compactable(style: i32) -> bool {
+    matches!(style, 1 | 5..=13 | 15 | 16 | 17 | 19 | 20 | 21 | 26..=35)
+}
+
+/// Style numbers saved before 1.31, when Drama (12) and Medieval (13) were
+/// still there: those two become List, and Arcade and Military move up.
+fn style_from_v1(v: i32) -> i32 {
+    match v {
+        12 | 13 => 1,
+        14 => 12,
+        15 => 13,
+        _ => v,
+    }
+}
+
+/// Style numbers saved by 1.31, which also had Liquid glass, Glass light and
+/// Comic: those become List, and the rest move up.
+fn style_from_v2(v: i32) -> i32 {
+    match v {
+        14 | 15 | 19 => 1,
+        16 => 14,
+        17 => 15,
+        18 => 16,
+        20 => 17,
+        _ => v,
+    }
+}
 
 /// Placement on the screen: 0..8
 pub const PLACES: [&str; 9] = ["Top left", "Top centre", "Top right", "Middle left", "Centre",
@@ -89,17 +178,24 @@ pub struct AlertDef {
 pub const ALERTS: &[AlertDef] = &[
     AlertDef { key: "fps", group: 0, name: "FPS drops below", unit: "", warn: 60.0, crit: 30.0, low_is_bad: true, on: true },
     AlertDef { key: "spike", group: 0, name: "Stutter spike", unit: " ms", warn: 3.0, crit: 50.0, low_is_bad: false, on: true },
+    AlertDef { key: "low1", group: 0, name: "1% low drops below", unit: "", warn: 45.0, crit: 30.0, low_is_bad: true, on: false },
     AlertDef { key: "lat", group: 0, name: "Latency", unit: " ms", warn: 50.0, crit: 80.0, low_is_bad: false, on: true },
-    AlertDef { key: "gpu_t", group: 1, name: "Core temp", unit: "\u{b0}C", warn: 83.0, crit: 88.0, low_is_bad: false, on: true },
-    AlertDef { key: "gpu_hot", group: 1, name: "Hotspot", unit: "\u{b0}C", warn: 95.0, crit: 105.0, low_is_bad: false, on: true },
+    AlertDef { key: "anim", group: 0, name: "Animation error", unit: "%", warn: 10.0, crit: 25.0, low_is_bad: false, on: false },
+    AlertDef { key: "gpu_t", group: 1, name: "Core temp", unit: "\u{b0}C", warn: 0.0, crit: 0.0, low_is_bad: false, on: true },
+    AlertDef { key: "gpu_hot", group: 1, name: "Hotspot", unit: "\u{b0}C", warn: 0.0, crit: 0.0, low_is_bad: false, on: true },
     AlertDef { key: "gpu_mem", group: 1, name: "Memory temp", unit: "\u{b0}C", warn: 95.0, crit: 105.0, low_is_bad: false, on: true },
     AlertDef { key: "vram", group: 1, name: "VRAM nearly full", unit: "%", warn: 90.0, crit: 97.0, low_is_bad: false, on: true },
     AlertDef { key: "gpu_pwr", group: 1, name: "Power draw", unit: " W", warn: 0.0, crit: 0.0, low_is_bad: false, on: true },
-    AlertDef { key: "pin16", group: 1, name: "16-pin voltage low", unit: " V", warn: 11.6, crit: 11.4, low_is_bad: true, on: true },
-    AlertDef { key: "cpu_t", group: 2, name: "Temperature", unit: "\u{b0}C", warn: 85.0, crit: 95.0, low_is_bad: false, on: true },
-    AlertDef { key: "cpu_pwr", group: 2, name: "Power draw", unit: " W", warn: 150.0, crit: 162.0, low_is_bad: false, on: true },
+    AlertDef { key: "pin16w", group: 1, name: "Power cable load", unit: " W", warn: 0.0, crit: 0.0, low_is_bad: false, on: true },
+    AlertDef { key: "pin16", group: 1, name: "Power cable voltage low", unit: " V", warn: 11.6, crit: 11.4, low_is_bad: true, on: true },
+    AlertDef { key: "cpu_t", group: 2, name: "Temperature", unit: "\u{b0}C", warn: 0.0, crit: 0.0, low_is_bad: false, on: true },
+    AlertDef { key: "cpu_pwr", group: 2, name: "Power draw", unit: " W", warn: 0.0, crit: 0.0, low_is_bad: false, on: true },
     AlertDef { key: "ram", group: 3, name: "RAM nearly full", unit: "%", warn: 90.0, crit: 95.0, low_is_bad: false, on: true },
-    AlertDef { key: "pump", group: 4, name: "Pump slow or stopped", unit: " RPM", warn: 800.0, crit: 300.0, low_is_bad: true, on: true },
+    AlertDef { key: "battery", group: 3, name: "Battery low (unplugged)", unit: "%", warn: 20.0, crit: 10.0, low_is_bad: true, on: true },
+    AlertDef { key: "ping", group: 3, name: "Ping high", unit: " ms", warn: 100.0, crit: 150.0, low_is_bad: false, on: false },
+    AlertDef { key: "ram_t", group: 3, name: "RAM temperature", unit: "\u{b0}C", warn: 55.0, crit: 65.0, low_is_bad: false, on: true },
+    AlertDef { key: "pump", group: 4, name: "Pump slow", unit: " RPM", warn: 800.0, crit: 300.0, low_is_bad: true, on: true },
+    AlertDef { key: "rad_fans", group: 4, name: "Radiator fans slow", unit: " RPM", warn: 400.0, crit: 150.0, low_is_bad: true, on: true },
     AlertDef { key: "ssd_t", group: 5, name: "SSD temp", unit: "\u{b0}C", warn: 0.0, crit: 0.0, low_is_bad: false, on: true },
     AlertDef { key: "ssd_act", group: 5, name: "SSD busy for 30 s", unit: "%", warn: 95.0, crit: 0.0, low_is_bad: false, on: false },
     AlertDef { key: "ssd_free", group: 5, name: "Free space low", unit: " GB", warn: 50.0, crit: 20.0, low_is_bad: true, on: true },
@@ -116,10 +212,38 @@ pub struct Limit {
 pub struct Settings {
     pub on: Vec<bool>, // per METRICS entry
     pub ft_number: bool,
+    pub cb_safe: bool,    // colour-blind friendly: blue, yellow and orange instead of green, amber and red
+    pub lat_from: i32,    // latency from: 0 AUTO (Reflex, else PresentMon), 1 REFLEX only, 2 PRESENTMON only
+    pub anim_real: bool,  // animation error: the worst of the last second (the game's own frames)
+    pub anim_avg: bool,   // animation error: the average over the last second
     pub ft_graph: bool,
+    pub ftg_on: bool,   // the frame time graph, its own panel
+    pub ftg_src: i32,   // where its frame times come from: 0 RTSS, 1 PresentMon
+    pub ftg_slot: i32,  // where its panel sits: 0 first, then after Frame, GPU, CPU, System, Cooling, SSD
+    pub fg_tag: bool,       // the FG 3× tag beside the FPS
+    pub real_fps: bool,     // the real (game's own) FPS beside the FPS
+    pub edge_lines: i32,    // accent lines on the panels: 0 left, 1 both sides, 2 none
+    pub stutter_mode: i32,  // stutter warning: 0 off, 1 count only, 2 count and flash
+    pub stutter_sens: i32,  // 0 gentle, 1 normal, 2 strict
+    pub stutter_flash: i32, // 0 frame section outline, 1 whole overlay, 2 small red dot
+    pub stutter_sound: bool,
+    pub stutter_why: bool,  // name the likely cause (note beside the overlay, History)
+    pub cpu_threads: bool,
+    pub thr_panel: bool,  // the CPU thread panel (each thread's clock and use), its own panel
+    pub thr_spot: i32,    // where it sits (PLACES index)
+    pub thr_across: bool, // threads side by side (else one under another)  // CPU utilisation shown as a bar per thread instead of a percent
+    pub game_art: i32,      // game pictures: 0 off, 1 from this PC, 2 this PC and Steam online
+    pub bench_style: i32,   // benchmark overlay: 0 top strip .. 5 just a dot
+    pub bench_count: i32,   // countdown: 0 none, 1 big, 2 in a strip
+    pub bench_result: i32,  // results: 0 corner card, 1 bottom band
+    pub bench_len: i32,     // seconds, 0 = stop it yourself
+    pub bench_view: i32,    // Benchmark comparison: 0 frame times, 1 bars, 2 numbers
+    pub bench_metric: i32,  // which measure the bars show (index into the comparison list)
+    pub bench_label: String,
     pub bar_style: i32,     // frame time bar: 0 real and shown, 1 with marks, 2 LED, 3 with number
     pub horizontal: bool,
     pub names: bool,
+    pub compact: bool,      // squeeze the compactable styles into one slim line
     pub mix: bool,          // a style per section (else one style for all)
     pub style_all: i32,     // 0..5
     pub style_sec: [i32; 6],
@@ -136,7 +260,30 @@ pub struct Settings {
     pub gap: i32,
     pub nudge_x: i32,
     pub nudge_y: i32,
-    pub only_in_game: bool,
+    pub only_in_game: bool, // before 1.74; now desk_mode HIDDEN (read once, to carry it over)
+    pub game_mode: i32,     // while gaming: 0 full overlay, 1 small FPS only, 2 nothing until a problem
+    pub quiet_alerts: i32,  // quiet mode and alerts: 0 off (still checked), 1 critical only, 2 critical and lasting warnings
+    pub quiet_drops: bool,  // ... and for big FPS drops and stutters
+    pub quiet_hold: bool,   // ... and holds Windows notifications until the game closes
+    pub desk_mode: i32,     // no game running: 0 full overlay, 1 sensors strip, 2 hidden
+    pub strip_parts: i32,   // the strip: 1 GPU, 2 CPU, 4 RAM, 8 SSD
+    pub desk_summary: bool, // a summary card when a game closes
+    pub summary_secs: i32,  // how long it shows, seconds
+    pub summary_skip: bool, // not for sessions under 2 minutes
+    pub peek_key: (u32, u32), // hold to see the full overlay; (0, 0) = none
+    pub units_sup: bool,      // units as small raised text (7.0 with a raised "ms")
+    pub font_figures: bool,   // themed styles: readings and names in the overlay font
+    // 1.87
+    pub clk_why: bool,        // GPU clock shows why it's held back (HOT, PWR, LIM)
+    pub ping_to: i32,         // 0 auto (game server), 1 router, 2 1.1.1.1
+    pub ping_online: bool,    // network readings only while the game is online
+    pub vrr_tip: bool,        // VRR range and frame cap tip
+    pub vrr_min: i32,         // the screen's lowest VRR rate (0: found automatically)
+    pub pc_idle_w: i32,       // the whole PC at the wall when idle, typed by the user (0: estimate)
+    pub pc_idle_cg: f64,      // CPU and GPU draw when that was typed, W (0: learned)
+    pub show_on: i32,         // 0 on the game, 1 on a second screen
+    pub show_mon: i32,        // which screen (0 the main one)
+    pub show_size: i32,       // 0 as set, 1 larger, 2 largest
     pub hotkey: (u32, u32), // (modifiers, virtual key); (0, 0) = none
     pub overlay: bool,
     pub limits: Vec<Limit>, // per ALERTS entry
@@ -144,7 +291,7 @@ pub struct Settings {
     pub notify_windows: bool,
     pub notify_colour: bool,
     pub notify_sound: bool,
-    pub game_names: BTreeMap<String, String>, // exe -> name typed by the user
+    pub bench_labels: BTreeMap<String, String>, // game key -> its benchmark label
     pub clk_fast: bool,         // CPU clock: the fastest core
     pub clk_avg: bool,          // and / or the cores' average
     pub vram_gb: bool,
@@ -161,10 +308,11 @@ pub struct Settings {
 }
 
 /// The accent colours.
-pub const ACCENTS: [(&str, u32); 12] = [
+pub const ACCENTS: [(&str, u32); 16] = [
     ("Lime", 0xC6FF3D), ("Teal", 0x2DD4BF), ("Light blue", 0x7DD3FC), ("Blue", 0x3B82F6), ("Indigo", 0x818CF8),
     ("Purple", 0xC084FC), ("Pink", 0xF472B6), ("Red", 0xF87171), ("Orange", 0xFB923C), ("Gold", 0xFACC15),
     ("White", 0xF2F4F7), ("Grey", 0x9AA4AF),
+    ("Iceberg", 0x71A6D2), ("Independence", 0x4C516D), ("Seal brown", 0x59260B), ("Japanese violet", 0x5B3256),
 ];
 
 /// The overlay fonts. The first two are built in.
@@ -203,14 +351,19 @@ impl Default for Settings {
     fn default() -> Self {
         // a sensible starting set; everything else is a tick away
         let on = METRICS.iter().map(|m| !matches!(m.key, "ssd_act" | "ssd_w" | "gpu_mem" | "session" | "gpu_clk"
-            | "mem_clk" | "gpu_fan" | "cpu_clk" | "clock" | "rad_fans" | "case_fans" | "ssd_free" | "pump")).collect();
+            | "mem_clk" | "gpu_fan" | "cpu_clk" | "clock" | "rad_fans" | "case_fans" | "ssd_free" | "pump" | "anim" | "jitter" | "loss")
+            // the battery only where there is one (laptops and handhelds)
+            && (m.key != "battery" || crate::sensors::has_battery())).collect();
         let limits = ALERTS.iter().map(|a| Limit { on: a.on, warn: a.warn, crit: a.crit }).collect();
         Settings {
-            on, ft_number: true, ft_graph: true, bar_style: 0, horizontal: false, names: true, mix: true,
-            style_all: 1, style_sec: [4, 3, 2, 1, 1, 1], background: 0, tint: 55, hud_colours: false, scale: 100,
+            on, ft_number: true, lat_from: 0, cb_safe: false, anim_real: true, anim_avg: false, ft_graph: true, ftg_on: true, ftg_src: 0, ftg_slot: 1, stutter_mode: 2, stutter_sens: 1, stutter_flash: 0, stutter_sound: false, stutter_why: true, cpu_threads: false, thr_panel: false, thr_spot: 3, thr_across: false, game_art: 2, bench_style: 0, bench_count: 1, bench_result: 0, bench_len: 60, bench_view: 0, bench_metric: -1, bench_label: String::new(), fg_tag: true, real_fps: true, edge_lines: 0, bar_style: 0, horizontal: false, names: true, compact: false, mix: true,
+            style_all: 1, style_sec: [4, 3, 2, 1, 1, 1], background: 0, tint: 55, hud_colours: false, scale: 130,
             game_name: true, hw_names: 1, place: 0, patch_notes: true, split: false, split_at: [1, 0, 0, 2, 2, 5], gap: 20, nudge_x: 0, nudge_y: 0, only_in_game: false,
+            game_mode: 0, quiet_alerts: 2, quiet_drops: true, quiet_hold: true, desk_mode: 0, strip_parts: 7,
+            desk_summary: false, summary_secs: 60, summary_skip: true, peek_key: (0x0002 | 0x0001, 0x51), units_sup: false, font_figures: false,
+            clk_why: true, ping_to: 0, ping_online: true, vrr_tip: true, vrr_min: 0, pc_idle_w: 0, pc_idle_cg: 0.0, show_on: 0, show_mon: 1, show_size: 1,
             hotkey: (0x0002 | 0x0004, 0x4F), overlay: true, limits, notify_popup: true, notify_windows: true,
-            notify_colour: true, notify_sound: false, game_names: BTreeMap::new(),
+            notify_colour: true, notify_sound: false, bench_labels: BTreeMap::new(),
             clk_fast: true, clk_avg: false, vram_gb: true, vram_pct: true, ram_gb: true, ram_pct: true,
             ignore: DEFAULT_IGNORE.iter().map(|x| x.to_string()).collect(),
             src_order: SOURCES.iter().map(|x| x.to_string()).collect(),
@@ -219,7 +372,7 @@ impl Default for Settings {
     }
 }
 
-fn path() -> Option<PathBuf> {
+pub fn path() -> Option<PathBuf> {
     let a = std::env::var("APPDATA").ok()?;
     let d = PathBuf::from(a).join("FrameLens FPS");
     let _ = std::fs::create_dir_all(&d);
@@ -229,13 +382,27 @@ fn path() -> Option<PathBuf> {
 impl Settings {
     /// The style a section uses.
     pub fn style_of(&self, group: usize) -> i32 {
-        if self.mix { self.style_sec[group.min(5)] } else { self.style_all }
+        if self.mix && !self.combined_now() { self.style_sec[group.min(5)] } else { self.style_all }
+    }
+
+    /// The vertical layout is always one combined panel, in one style.
+    pub fn combined_now(&self) -> bool {
+        !self.horizontal
     }
 
     pub fn load() -> Settings {
+        match path() {
+            Some(p) => Settings::load_from(&p),
+            None => Settings::default(),
+        }
+    }
+
+    pub fn load_from(p: &std::path::Path) -> Settings {
         let mut s = Settings::default();
-        let Some(p) = path() else { return s };
         let Ok(txt) = std::fs::read_to_string(p) else { return s };
+        let mut style_ver = 1;
+        let mut desk_seen = false;
+        let mut quiet_ver = 1;
         for line in txt.lines() {
             let Some((k, v)) = line.split_once('=') else { continue };
             let (k, v) = (k.trim(), v.trim());
@@ -243,17 +410,45 @@ impl Settings {
             let b = v == "1" || v == "true";
             match k {
                 "ft_number" => s.ft_number = b,
+                "anim_real" => s.anim_real = b,
+                "cb_safe" => s.cb_safe = b,
+                "lat_from" => s.lat_from = n.unwrap_or(0).clamp(0, 2),
+                "anim_avg" => s.anim_avg = b,
                 "ft_graph" => s.ft_graph = b,
+                "ftg_on" => s.ftg_on = b,
+                "thr_panel" => s.thr_panel = b,
+                "thr_across" => s.thr_across = b,
+                "thr_spot" => s.thr_spot = n.unwrap_or(3).clamp(0, 8),
+                "ftg_src" => s.ftg_src = n.unwrap_or(0).clamp(0, 1),
+                "ftg_slot" => s.ftg_slot = n.unwrap_or(1).clamp(0, 6),
                 "bar_style" => s.bar_style = n.unwrap_or(0).clamp(0, 3),
+                "fg_tag" => s.fg_tag = b,
+                "game_art" => s.game_art = n.unwrap_or(2).clamp(0, 2),
+                "stutter_mode" => s.stutter_mode = n.unwrap_or(2).clamp(0, 2),
+                "stutter_sens" => s.stutter_sens = n.unwrap_or(1).clamp(0, 2),
+                "stutter_flash" => s.stutter_flash = n.unwrap_or(0).clamp(0, 2),
+                "stutter_sound" => s.stutter_sound = b,
+                "stutter_why" => s.stutter_why = b,
+                "cpu_threads" => s.cpu_threads = b,
+                "bench_style" => s.bench_style = n.unwrap_or(0).clamp(0, 5),
+                "bench_count" => s.bench_count = n.unwrap_or(1).clamp(0, 2),
+                "bench_result" => s.bench_result = n.unwrap_or(0).clamp(0, 1),
+                "bench_len" => s.bench_len = n.unwrap_or(60).clamp(0, 600),
+                "bench_view" => s.bench_view = n.unwrap_or(0).clamp(0, 2),
+                "bench_bars" => s.bench_metric = n.unwrap_or(-1).clamp(-1, 10),
+                "real_fps" => s.real_fps = b,
+                "edge_lines" => s.edge_lines = n.unwrap_or(0).clamp(0, 2),
                 "horizontal" => s.horizontal = b,
                 "names" => s.names = b,
+                "compact" => s.compact = b,
                 "mix" => s.mix = b,
-                "style_all" => s.style_all = n.unwrap_or(1).clamp(0, STYLES.len() as i32 - 1),
+                "style_all" => s.style_all = n.unwrap_or(1).clamp(0, 99),
                 "style_sec" => {
                     for (i, x) in v.split(',').take(6).enumerate() {
-                        s.style_sec[i] = x.trim().parse::<i32>().unwrap_or(1).clamp(0, STYLES.len() as i32 - 1);
+                        s.style_sec[i] = x.trim().parse::<i32>().unwrap_or(1).clamp(0, 99);
                     }
                 }
+                "style_ver" => style_ver = n.unwrap_or(1),
                 "background" => s.background = n.unwrap_or(0).clamp(0, 2),
                 "tint" => s.tint = n.unwrap_or(55).clamp(0, 100),
                 "hud_colours" => s.hud_colours = b,
@@ -272,6 +467,37 @@ impl Settings {
                 "nudge_x" => s.nudge_x = n.unwrap_or(0).clamp(-2000, 2000),
                 "nudge_y" => s.nudge_y = n.unwrap_or(0).clamp(-2000, 2000),
                 "only_in_game" => s.only_in_game = b,
+                "game_mode" => s.game_mode = n.unwrap_or(0).clamp(0, 2),
+                // 1.74 saved a tick (0 / 1): ticked becomes critical and lasting warnings
+                "quiet_alerts" => s.quiet_alerts = match n { Some(0) => 0, Some(1) if !v.contains('.') && quiet_ver < 2 => 2, Some(x) => x.clamp(0, 2), None => 2 },
+                "quiet_ver" => quiet_ver = n.unwrap_or(1),
+                "quiet_drops" => s.quiet_drops = b,
+                "quiet_hold" => s.quiet_hold = b,
+                "desk_mode" => {
+                    s.desk_mode = n.unwrap_or(0).clamp(0, 2);
+                    desk_seen = true;
+                }
+                "strip_parts" => s.strip_parts = n.unwrap_or(7).clamp(0, 15),
+                "desk_summary" => s.desk_summary = b,
+                "summary_secs" => s.summary_secs = n.unwrap_or(60).clamp(15, 180),
+                "summary_skip" => s.summary_skip = b,
+                "units_sup" => s.units_sup = b,
+                "font_figures" => s.font_figures = b,
+                "clk_why" => s.clk_why = b,
+                "ping_to" => s.ping_to = n.unwrap_or(0).clamp(0, 2),
+                "ping_online" => s.ping_online = b,
+                "vrr_tip" => s.vrr_tip = b,
+                "vrr_min" => s.vrr_min = n.unwrap_or(0).clamp(0, 240),
+                "pc_idle_w" => s.pc_idle_w = n.unwrap_or(0).clamp(0, 2000),
+                "pc_idle_cg" => s.pc_idle_cg = v.trim().parse::<f64>().unwrap_or(0.0).clamp(0.0, 1500.0),
+                "show_on" => s.show_on = n.unwrap_or(0).clamp(0, 1),
+                "show_mon" => s.show_mon = n.unwrap_or(1).clamp(0, 8),
+                "show_size" => s.show_size = n.unwrap_or(1).clamp(0, 2),
+                "peek_key" => {
+                    if let Some((m, k)) = v.split_once(',') {
+                        s.peek_key = (m.trim().parse().unwrap_or(0), k.trim().parse().unwrap_or(0));
+                    }
+                }
                 "hotkey" => {
                     if let Some((m, k)) = v.split_once(',') {
                         s.hotkey = (m.trim().parse().unwrap_or(0), k.trim().parse().unwrap_or(0));
@@ -323,9 +549,9 @@ impl Settings {
                                                       crit: p[2].parse().unwrap_or(ALERTS[i].crit) };
                             }
                         }
-                    } else if let Some(exe) = k.strip_prefix("name.") {
+                    } else if let Some(key) = k.strip_prefix("bench_label.") {
                         if !v.is_empty() {
-                            s.game_names.insert(exe.to_string(), v.to_string());
+                            s.bench_labels.insert(key.to_string(), v.to_string());
                         }
                     }
                 }
@@ -340,22 +566,67 @@ impl Settings {
         if !(s.ram_gb || s.ram_pct) {
             s.ram_gb = true;
         }
+        let fix = |v: i32| {
+            let v = if style_ver < 2 { style_from_v1(v) } else { v };
+            let v = if style_ver < 3 { style_from_v2(v) } else { v };
+            let v = v.clamp(0, STYLES.len() as i32 - 1);
+            replace_gone(v)
+        };
+        s.style_all = fix(s.style_all);
+        s.style_sec = s.style_sec.map(fix);
+        // before 1.74 "Only while a game is running" decided the desktop
+        if !desk_seen {
+            s.desk_mode = if s.only_in_game { 2 } else { 0 };
+        }
         s
     }
 
     pub fn save(&self) {
         let Some(p) = path() else { return };
+        let _ = crate::write_safe(&p, self.to_text());
+    }
+
+    /// The settings as the lines of a settings file.
+    pub fn to_text(&self) -> String {
         let b = |v: bool| if v { "1" } else { "0" };
         let mut out = String::new();
         let mut put = |k: &str, v: String| {
             out += &format!("{k} = {v}\n");
         };
         put("ft_number", b(self.ft_number).into());
+        put("anim_real", b(self.anim_real).into());
+        put("cb_safe", b(self.cb_safe).into());
+        put("lat_from", self.lat_from.to_string());
+        put("anim_avg", b(self.anim_avg).into());
         put("ft_graph", b(self.ft_graph).into());
+        put("ftg_on", b(self.ftg_on).into());
+        put("thr_panel", b(self.thr_panel).into());
+        put("thr_across", b(self.thr_across).into());
+        put("thr_spot", self.thr_spot.to_string());
+        put("ftg_src", self.ftg_src.to_string());
+        put("ftg_slot", self.ftg_slot.to_string());
         put("bar_style", self.bar_style.to_string());
+        put("fg_tag", (if self.fg_tag { "1" } else { "0" }).to_string());
+        put("game_art", self.game_art.to_string());
+        put("stutter_mode", self.stutter_mode.to_string());
+        put("stutter_sens", self.stutter_sens.to_string());
+        put("stutter_flash", self.stutter_flash.to_string());
+        put("stutter_sound", (if self.stutter_sound { "1" } else { "0" }).to_string());
+        put("stutter_why", (if self.stutter_why { "1" } else { "0" }).to_string());
+        put("cpu_threads", (if self.cpu_threads { "1" } else { "0" }).to_string());
+        put("bench_style", self.bench_style.to_string());
+        put("bench_count", self.bench_count.to_string());
+        put("bench_result", self.bench_result.to_string());
+        put("bench_len", self.bench_len.to_string());
+        put("bench_view", self.bench_view.to_string());
+        put("bench_bars", self.bench_metric.to_string());
+        put("real_fps", (if self.real_fps { "1" } else { "0" }).to_string());
+        put("edge_lines", self.edge_lines.to_string());
         put("horizontal", b(self.horizontal).into());
         put("names", b(self.names).into());
+        put("compact", b(self.compact).into());
         put("mix", b(self.mix).into());
+        put("style_ver", "3".to_string());
         put("style_all", self.style_all.to_string());
         put("style_sec", self.style_sec.iter().map(|x| x.to_string()).collect::<Vec<_>>().join(","));
         put("background", self.background.to_string());
@@ -371,7 +642,29 @@ impl Settings {
         put("gap", self.gap.to_string());
         put("nudge_x", self.nudge_x.to_string());
         put("nudge_y", self.nudge_y.to_string());
-        put("only_in_game", b(self.only_in_game).into());
+        put("game_mode", self.game_mode.to_string());
+        put("quiet_ver", "2".into());
+        put("quiet_alerts", self.quiet_alerts.to_string());
+        put("quiet_drops", b(self.quiet_drops).into());
+        put("quiet_hold", b(self.quiet_hold).into());
+        put("desk_mode", self.desk_mode.to_string());
+        put("strip_parts", self.strip_parts.to_string());
+        put("desk_summary", b(self.desk_summary).into());
+        put("summary_secs", self.summary_secs.to_string());
+        put("summary_skip", b(self.summary_skip).into());
+        put("units_sup", b(self.units_sup).into());
+        put("font_figures", b(self.font_figures).into());
+        put("clk_why", b(self.clk_why).into());
+        put("ping_to", self.ping_to.to_string());
+        put("ping_online", b(self.ping_online).into());
+        put("vrr_tip", b(self.vrr_tip).into());
+        put("vrr_min", self.vrr_min.to_string());
+        put("pc_idle_w", self.pc_idle_w.to_string());
+        put("pc_idle_cg", format!("{:.1}", self.pc_idle_cg));
+        put("show_on", self.show_on.to_string());
+        put("show_mon", self.show_mon.to_string());
+        put("show_size", self.show_size.to_string());
+        put("peek_key", format!("{},{}", self.peek_key.0, self.peek_key.1));
         put("hotkey", format!("{},{}", self.hotkey.0, self.hotkey.1));
         put("overlay", b(self.overlay).into());
         put("notify_popup", b(self.notify_popup).into());
@@ -397,10 +690,10 @@ impl Settings {
         for (a, l) in ALERTS.iter().zip(&self.limits) {
             put(&format!("alert.{}", a.key), format!("{},{},{}", b(l.on), l.warn, l.crit));
         }
-        for (exe, name) in &self.game_names {
-            put(&format!("name.{exe}"), name.clone());
+        for (key, l) in &self.bench_labels {
+            put(&format!("bench_label.{key}"), l.clone());
         }
-        let _ = std::fs::write(p, out);
+        out
     }
 }
 
@@ -422,19 +715,758 @@ pub fn accent_now() -> u32 {
     ACCENT.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+/// The settings the overlay uses now: your normal settings, with the sensors,
+/// look and place of the running game's profile when it has one switched on.
+/// The app's own tabs always show and change your normal settings.
 pub fn get() -> Settings {
+    let mut s = settings().lock().unwrap().clone();
+    // a profile being changed on the Sensors, Look or Place tab: the overlay
+    // shows the changes straight away, before they're applied
+    if let Some(d) = live_draft() {
+        apply(&mut s, &d, PROFILE_PARTS);
+        return s;
+    }
+    let pr = profiles().lock().unwrap();
+    if let Some(k) = pr.active.as_ref() {
+        if let Some(p) = pr.list.iter().find(|p| &p.key == k) {
+            apply(&mut s, &p.s, PROFILE_PARTS);
+        }
+    }
+    s
+}
+
+// ---- changing a game's profile on the Sensors, Look and Place tabs -------------
+//
+// While the running game's profile is on, those tabs show it and change a
+// working copy of it. The copy is only saved into the profile with Apply; if
+// the profile is switched off or the game closes first, the changes are dropped.
+
+pub struct Draft {
+    pub key: String,
+    pub name: String,
+    pub s: Settings,
+    pub dirty: bool,
+}
+
+static DRAFT: Mutex<Option<Draft>> = Mutex::new(None);
+/// A short message about the profile (saved, discarded) and when it was set.
+pub static DRAFT_NOTE: Mutex<Option<(String, std::time::Instant)>> = Mutex::new(None);
+/// Set while a change comes from the Sensors, Look or Place tab.
+pub static TAB_EDITS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Match the working copy to the profile in use: a new one when a profile
+/// comes on, none when it goes off (unsaved changes are dropped).
+fn sync_draft() {
+    let active = {
+        let pr = profiles().lock().unwrap();
+        pr.active.as_ref().and_then(|k| pr.list.iter().find(|p| &p.key == k).map(|p| (p.key.clone(), p.name.clone(), p.s.clone())))
+    };
+    let mut d = DRAFT.lock().unwrap();
+    let same = match (&*d, &active) {
+        (Some(x), Some((k, _, _))) => &x.key == k,
+        (None, None) => true,
+        _ => false,
+    };
+    if same {
+        return;
+    }
+    if d.as_ref().map_or(false, |x| x.dirty) {
+        *DRAFT_NOTE.lock().unwrap() = Some(("Unsaved profile changes discarded".into(), std::time::Instant::now()));
+    }
+    *d = active.map(|(key, name, ps)| {
+        let mut s = settings().lock().unwrap().clone();
+        apply(&mut s, &ps, PROFILE_PARTS);
+        Draft { key, name, s, dirty: false }
+    });
+}
+
+fn live_draft() -> Option<Settings> {
+    sync_draft();
+    DRAFT.lock().unwrap().as_ref().map(|d| d.s.clone())
+}
+
+/// The profile the tabs are showing: (name, has unsaved changes).
+pub fn draft_info() -> Option<(String, bool)> {
+    sync_draft();
+    DRAFT.lock().unwrap().as_ref().map(|d| (d.name.clone(), d.dirty))
+}
+
+/// What the Sensors, Look and Place tabs show: the running game's profile
+/// (with any unsaved changes) when it's on, else your normal settings.
+pub fn get_for_tabs() -> Settings {
+    let mut s = get_normal();
+    if let Some(d) = live_draft() {
+        apply(&mut s, &d, PROFILE_PARTS);
+    }
+    s
+}
+
+/// Save the working copy into the game's profile.
+pub fn apply_draft() {
+    let (key, name, ds) = {
+        let mut g = DRAFT.lock().unwrap();
+        let Some(d) = g.as_mut() else { return };
+        d.dirty = false;
+        (d.key.clone(), d.name.clone(), d.s.clone())
+    };
+    let now = crate::history::unix_now();
+    edit_profile(&key, |p| {
+        apply(&mut p.s, &ds, PROFILE_PARTS);
+        p.saved = now;
+    });
+    *DRAFT_NOTE.lock().unwrap() = Some((format!("Saved to {name}"), std::time::Instant::now()));
+}
+
+pub fn draft_note() -> Option<String> {
+    DRAFT_NOTE.lock().unwrap().as_ref().filter(|(_, t)| t.elapsed().as_secs() < 5).map(|(s, _)| s.clone())
+}
+
+/// Your normal settings, whatever profile is in use.
+pub fn get_normal() -> Settings {
     settings().lock().unwrap().clone()
 }
 
-/// Change the settings, save them and redraw the overlay.
+/// While a slider is dragged: keep changes in memory and write the file
+/// once, when the mouse is let go (end_defer).
+pub static DEFER_SAVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn end_defer() {
+    if DEFER_SAVE.swap(false, std::sync::atomic::Ordering::Relaxed) {
+        settings().lock().unwrap().save();
+    }
+}
+
+/// Change your normal settings, save them and redraw the overlay. Game
+/// profiles are never changed this way: only by Apply to game.
 pub fn update(f: impl FnOnce(&mut Settings)) {
-    let s = {
+    // from the Sensors, Look or Place tab while a profile is on: change its
+    // working copy (anything that isn't part of a profile still goes to your
+    // normal settings)
+    if TAB_EDITS.load(std::sync::atomic::Ordering::Relaxed) && live_draft().is_some() {
+        let mut t = get_for_tabs();
+        // only a change to the profile's sensors, look or place counts as unsaved
+        let parts = |x: &Settings| {
+            let mut only = Settings::default();
+            apply(&mut only, x, PROFILE_PARTS);
+            only.to_text()
+        };
+        let before = parts(&t);
+        f(&mut t);
+        let changed = parts(&t) != before;
+        {
+            let mut g = settings().lock().unwrap();
+            let mut n = t.clone();
+            apply(&mut n, &g, PROFILE_PARTS);
+            *g = n;
+            if !DEFER_SAVE.load(std::sync::atomic::Ordering::Relaxed) {
+                g.save();
+            }
+        }
+        if let Some(d) = DRAFT.lock().unwrap().as_mut() {
+            d.s = t;
+            d.dirty |= changed;
+        }
+        side_effects();
+        crate::overlay::refresh(true);
+        return;
+    }
+    {
         let mut g = settings().lock().unwrap();
         f(&mut g);
-        ACCENT.store(g.accent(), std::sync::atomic::Ordering::Relaxed);
-        crate::draw::set_overlay_font(FONTS[g.font.max(0) as usize].1);
-        g.clone()
-    };
-    s.save();
+        if !DEFER_SAVE.load(std::sync::atomic::Ordering::Relaxed) {
+            g.save();
+        }
+    }
+    side_effects();
     crate::overlay::refresh(true);
+}
+
+/// The app's accent follows your normal settings; the overlay's font follows
+/// the settings it uses (a game's profile can have its own).
+pub fn side_effects() {
+    ACCENT.store(get_normal().accent(), std::sync::atomic::Ordering::Relaxed);
+    let s = get();
+    crate::draw::set_overlay_font(FONTS[s.font.max(0) as usize].1);
+}
+
+// ---- game profiles ------------------------------------------------------------------
+
+/// What a game profile holds: sensors shown, look and style, place, and the
+/// frame time bar and graph (bits of `apply`'s `controls`).
+pub const PROFILE_PARTS: u32 = 2 | 4 | 8 | 32;
+
+/// Copy the parts `controls` picks from `src` onto `dst`.
+pub fn apply(dst: &mut Settings, src: &Settings, controls: u32) {
+    if controls & 1 != 0 {
+        dst.overlay = src.overlay;
+    }
+    if controls & 2 != 0 {
+        dst.on = src.on.clone();
+        dst.ft_number = src.ft_number;
+        dst.anim_real = src.anim_real;
+        dst.cb_safe = src.cb_safe;
+        dst.lat_from = src.lat_from;
+        dst.anim_avg = src.anim_avg;
+        dst.fg_tag = src.fg_tag;
+        dst.real_fps = src.real_fps;
+        dst.vram_gb = src.vram_gb;
+        dst.vram_pct = src.vram_pct;
+        dst.ram_gb = src.ram_gb;
+        dst.ram_pct = src.ram_pct;
+        dst.clk_fast = src.clk_fast;
+        dst.clk_avg = src.clk_avg;
+        dst.names = src.names;
+        dst.game_name = src.game_name;
+        dst.hw_names = src.hw_names;
+        dst.cpu_threads = src.cpu_threads;
+        dst.thr_panel = src.thr_panel;
+        dst.thr_across = src.thr_across;
+        dst.thr_spot = src.thr_spot;
+    }
+    if controls & 4 != 0 {
+        dst.mix = src.mix;
+        dst.style_all = src.style_all;
+        dst.style_sec = src.style_sec;
+        dst.background = src.background;
+        dst.tint = src.tint;
+        dst.hud_colours = src.hud_colours;
+        dst.scale = src.scale;
+        dst.accent = src.accent;
+        dst.font = src.font;
+        dst.fps_size = src.fps_size;
+        dst.edge_lines = src.edge_lines;
+        dst.compact = src.compact;
+    }
+    if controls & 8 != 0 {
+        dst.place = src.place;
+        dst.split = src.split;
+        dst.split_at = src.split_at;
+        dst.gap = src.gap;
+        dst.nudge_x = src.nudge_x;
+        dst.nudge_y = src.nudge_y;
+        dst.horizontal = src.horizontal;
+        dst.fps_pos = src.fps_pos;
+        dst.frame_slot = src.frame_slot;
+    }
+    if controls & 16 != 0 {
+        dst.limits = src.limits.clone();
+    }
+    if controls & 32 != 0 {
+        dst.ft_graph = src.ft_graph;
+        dst.ftg_on = src.ftg_on;
+        dst.ftg_src = src.ftg_src;
+        dst.ftg_slot = src.ftg_slot;
+        dst.bar_style = src.bar_style;
+    }
+}
+
+#[derive(Clone)]
+pub struct Profile {
+    pub key: String,     // the game's key (its exe name, as History names it)
+    pub name: String,
+    pub controls: u32,
+    pub s: Settings,
+    pub target_fps: i32, // 0 = none
+    pub preset: String,  // default preset for History, "" = none
+    pub bench_len: i32,  // seconds, 0 = use the Benchmark tab's choice
+    pub auto: bool,      // when this game runs: true its profile, false your normal settings
+    pub saved: i64,      // when it was saved (unix seconds)
+    pub src: Option<PathBuf>, // the file it was read from
+}
+
+pub fn profile_dir() -> Option<PathBuf> {
+    path().map(|p| p.with_file_name("profiles"))
+}
+
+impl Profile {
+    /// The file it lives in: the one it was read from, else its own name.
+    fn file(&self) -> Option<PathBuf> {
+        if let Some(p) = &self.src {
+            return Some(p.clone());
+        }
+        self.own_file()
+    }
+    /// Its own file name: the game's key, ".txt".
+    fn own_file(&self) -> Option<PathBuf> {
+        let safe: String = self.key.chars().map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '-' { c } else { ' ' }).collect();
+        profile_dir().map(|d| d.join(format!("{}.txt", safe.trim())))
+    }
+    pub fn save(&self) {
+        let Some(f) = self.file() else { return };
+        if let Some(d) = f.parent() {
+            let _ = std::fs::create_dir_all(d);
+        }
+        let head = format!("profile.key = {}\nprofile.name = {}\nprofile.controls = {}\nprofile.target = {}\nprofile.preset = {}\nprofile.bench = {}\nprofile.auto = {}\nprofile.saved = {}\n",
+                           self.key, self.name, self.controls, self.target_fps, self.preset, self.bench_len, if self.auto { 1 } else { 0 }, self.saved);
+        let _ = crate::write_safe(&f, head + &self.s.to_text());
+    }
+    fn load(p: &std::path::Path) -> Option<Profile> {
+        let txt = std::fs::read_to_string(p).ok()?;
+        let val = |k: &str| txt.lines().find_map(|l| l.split_once('=').filter(|(a, _)| a.trim() == k).map(|(_, v)| v.trim().to_string()));
+        Some(Profile {
+            // profiles from before 1.37 were keyed by the exe ("game.exe")
+            key: crate::history::key_of(&val("profile.key")?),
+            name: val("profile.name").unwrap_or_default(),
+            // a profile holds sensors, look, place and the bar and graph, nothing else
+            controls: PROFILE_PARTS,
+            s: {
+                // anything this profile file doesn't mention (a sensor or panel
+                // added in a later version) stays as it was when you saved it:
+                // off, not switched on by default
+                let mut st = Settings::load_from(p);
+                let has = |k: &str| txt.lines().any(|l| l.split_once('=').map_or(false, |(a, _)| a.trim() == k));
+                for (i, m) in METRICS.iter().enumerate() {
+                    if !has(&format!("show.{}", m.key)) {
+                        st.on[i] = false;
+                    }
+                }
+                if !has("ftg_on") {
+                    st.ftg_on = false;
+                }
+                if !has("compact") {
+                    st.compact = false;
+                }
+                if !has("cpu_threads") {
+                    st.cpu_threads = false;
+                }
+                st
+            },
+            target_fps: val("profile.target").and_then(|v| v.parse().ok()).unwrap_or(0),
+            preset: val("profile.preset").unwrap_or_default(),
+            bench_len: val("profile.bench").and_then(|v| v.parse().ok()).unwrap_or(0),
+            // profiles from before 1.37 (no save time) come back set to normal
+            // settings, so nothing changes until you switch them on
+            auto: val("profile.saved").is_some() && val("profile.auto").map_or(true, |v| v != "0"),
+            saved: val("profile.saved").and_then(|v| v.parse().ok()).unwrap_or(0),
+            src: Some(p.to_path_buf()),
+        })
+    }
+}
+
+pub struct Profiles {
+    pub list: Vec<Profile>,
+    pub active: Option<String>, // the running game's profile, when switched on
+    pub game: Option<String>,   // the game running now (its key)
+}
+
+/// Read the settings and profiles from disk again (after a backup is restored).
+pub fn reload_all() {
+    let fresh = Settings::load();
+    *settings().lock().unwrap() = fresh;
+    let list = profile_dir().map(|d| tidy_profiles(&d)).unwrap_or_default();
+    {
+        let mut pr = profiles().lock().unwrap();
+        pr.list = list;
+        pr.active = None;
+    }
+    side_effects();
+    crate::overlay::refresh(true);
+}
+
+pub fn profiles() -> &'static Mutex<Profiles> {
+    static P: OnceLock<Mutex<Profiles>> = OnceLock::new();
+    P.get_or_init(|| {
+        backup_profiles();
+        let list = profile_dir().map(|d| tidy_profiles(&d)).unwrap_or_default();
+        Mutex::new(Profiles { list, active: None, game: None })
+    })
+}
+
+/// When a file was last changed (unix seconds), 0 if unknown.
+fn modified(p: &std::path::Path) -> i64 {
+    std::fs::metadata(p).and_then(|m| m.modified()).ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs() as i64)
+}
+
+/// Read the profiles in a folder. When two files belong to one game (an
+/// old "game.exe.txt" from before 1.37 and a newer "game.txt"), the newest
+/// wins and the other is moved to "profiles\old", kept but out of the way.
+/// A profile in an old-style file is renamed to its own name, unchanged.
+fn tidy_profiles(d: &std::path::Path) -> Vec<Profile> {
+    let mut all: Vec<Profile> = Vec::new();
+    if let Ok(rd) = std::fs::read_dir(d) {
+        for e in rd.flatten() {
+            if e.path().is_file() {
+                if let Some(p) = Profile::load(&e.path()) {
+                    all.push(p);
+                }
+            }
+        }
+    }
+    let age = |p: &Profile| (p.saved, p.src.as_deref().map_or(0, modified));
+    all.sort_by(|a, b| age(b).cmp(&age(a))); // newest first
+    let mut list: Vec<Profile> = Vec::new();
+    for mut p in all {
+        if list.iter().any(|q| q.key == p.key) {
+            // an older copy of a profile already read: out of the way
+            if let Some(f) = &p.src {
+                let old = d.join("old");
+                let _ = std::fs::create_dir_all(&old);
+                let mut to = old.join(f.file_name().unwrap_or_default());
+                let mut n = 2;
+                while to.exists() {
+                    to = old.join(format!("{} {n}.txt", f.file_stem().unwrap_or_default().to_string_lossy()));
+                    n += 1;
+                }
+                if std::fs::rename(f, &to).is_ok() {
+                    crate::log(&format!("older copy of {}'s profile moved to profiles\\old", p.name));
+                }
+            }
+            continue;
+        }
+        // an old-style file name: give it the profile's own name, contents unchanged
+        if let (Some(f), Some(own)) = (p.src.clone(), p.own_file()) {
+            if f != own && !own.exists() && std::fs::rename(&f, &own).is_ok() {
+                p.src = Some(own);
+            }
+        }
+        list.push(p);
+    }
+    list.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    list
+}
+
+/// The first time a new version starts, the profiles are copied to
+/// "profiles\backups\<version>" (the last 5 versions are kept).
+fn backup_profiles() {
+    let Some(d) = profile_dir() else { return };
+    let mark = d.join("backups").join("last version.txt");
+    if std::fs::read_to_string(&mark).map_or(false, |v| v.trim() == crate::VERSION) {
+        return;
+    }
+    let to = d.join("backups").join(format!("before {}", crate::VERSION));
+    let _ = std::fs::create_dir_all(&to);
+    let mut copied = 0;
+    for sub in ["", "uninstalled"] {
+        let from = if sub.is_empty() { d.clone() } else { d.join(sub) };
+        let Ok(rd) = std::fs::read_dir(&from) else { continue };
+        for e in rd.flatten() {
+            if e.path().is_file() {
+                let name = if sub.is_empty() { e.file_name().to_string_lossy().to_string() }
+                    else { format!("{sub} {}", e.file_name().to_string_lossy()) };
+                if std::fs::copy(e.path(), to.join(name)).is_ok() {
+                    copied += 1;
+                }
+            }
+        }
+    }
+    let _ = std::fs::write(&mark, crate::VERSION);
+    crate::log(&format!("profiles backed up before {}: {copied} files", crate::VERSION));
+    // keep the 5 newest backups
+    if let Ok(rd) = std::fs::read_dir(d.join("backups")) {
+        let mut dirs: Vec<(i64, PathBuf)> = rd.flatten().filter(|e| e.path().is_dir()).map(|e| (modified(&e.path()), e.path())).collect();
+        dirs.sort_by(|a, b| b.0.cmp(&a.0));
+        for (_, p) in dirs.into_iter().skip(5) {
+            let _ = std::fs::remove_dir_all(p);
+        }
+    }
+}
+
+/// Settings were switched by a profile: the overlay redraws fully next time.
+pub static PROFILE_CHANGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn pick_active(pr: &mut Profiles) {
+    let game = pr.game.clone();
+    let new = game.filter(|k| pr.list.iter().any(|p| &p.key == k && p.auto));
+    if new != pr.active {
+        pr.active = new;
+        PROFILE_CHANGED.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// The game running now (its exe), checked once a second.
+pub fn set_game(exe: Option<&str>) {
+    let mut pr = profiles().lock().unwrap();
+    let new = exe.map(crate::history::key_of).filter(|k| !k.is_empty());
+    if new != pr.game {
+        if let Some(k) = &new {
+            // a game that was uninstalled is running again: it's back, and so
+            // is its profile, as you left it
+            if GONE.lock().unwrap().iter().any(|g| g == k) || !pr.list.iter().any(|p| &p.key == k) {
+                GONE.lock().unwrap().retain(|g| g != k);
+                MISSING.lock().unwrap().retain(|m| &m.0 != k);
+                save_gone();
+                if let Some(p) = take_back(k) {
+                    crate::log(&format!("profile put back: {} is running again", p.name));
+                    pr.list.push(p);
+                    pr.list.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+                }
+                crate::games::refresh();
+            }
+        }
+    }
+    pr.game = new;
+    pick_active(&mut pr);
+}
+
+/// Move a game's put-away profile back from "profiles\uninstalled".
+fn take_back(key: &str) -> Option<Profile> {
+    let bin = profile_dir()?.join("uninstalled");
+    for e in std::fs::read_dir(&bin).ok()?.flatten() {
+        let Some(mut p) = Profile::load(&e.path()) else { continue };
+        if p.key != key {
+            continue;
+        }
+        let f = p.own_file()?;
+        std::fs::rename(e.path(), &f).ok()?;
+        p.src = Some(f);
+        return Some(p);
+    }
+    None
+}
+
+/// A game's profile, if it has one (by exe or by key).
+pub fn profile_of(exe: &str) -> Option<Profile> {
+    let k = crate::history::key_of(exe);
+    profiles().lock().unwrap().list.iter().find(|p| p.key == k).cloned()
+}
+
+/// Save your normal settings as the profile of each of these games (key,
+/// name), replacing any profile they had. Each is switched on.
+pub fn save_to_games(games: &[(String, String)]) {
+    // what the tabs show: a profile being changed, or your normal settings
+    let normal = get_for_tabs();
+    let now = crate::history::unix_now();
+    let mut pr = profiles().lock().unwrap();
+    for (key, name) in games {
+        let old = pr.list.iter().position(|p| &p.key == key);
+        let mut p = match old {
+            Some(i) => pr.list.remove(i),
+            None => Profile { key: key.clone(), name: name.clone(), controls: PROFILE_PARTS, s: normal.clone(), target_fps: 0,
+                              preset: String::new(), bench_len: 0, auto: true, saved: now, src: None },
+        };
+        p.name = name.clone();
+        p.s = normal.clone();
+        p.controls = PROFILE_PARTS;
+        p.auto = true;
+        p.saved = now;
+        p.save();
+        pr.list.push(p);
+    }
+    pr.list.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    pick_active(&mut pr);
+    PROFILE_CHANGED.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Change a profile's own fields.
+pub fn edit_profile(key: &str, f: impl FnOnce(&mut Profile)) {
+    let mut pr = profiles().lock().unwrap();
+    if let Some(p) = pr.list.iter_mut().find(|p| p.key == key) {
+        f(p);
+        p.save();
+    }
+    pick_active(&mut pr);
+    PROFILE_CHANGED.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+// ---- uninstalled games --------------------------------------------------------------
+//
+// A game from Steam, Epic, GOG or Xbox is known to be uninstalled when its
+// launcher no longer has it, or its exe is gone. Its profile is then taken off
+// (moved to "profiles\uninstalled", so nothing is lost for good). Its History
+// and Benchmark runs are kept: they're only ever removed by you. Games from
+// elsewhere can't be checked, so their profiles always stay.
+
+static GONE: Mutex<Vec<String>> = Mutex::new(Vec::new());
+/// The last check: when (unix seconds), and the profiles it took off.
+static LAST_SCAN: Mutex<Option<(i64, Vec<String>)>> = Mutex::new(None);
+static SCANNING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The uninstalled games and the ones seen missing once are kept on disk,
+/// so a restart doesn't bring uninstalled games back for 5 minutes.
+fn gone_file() -> Option<PathBuf> {
+    path().map(|p| p.with_file_name("uninstalled games.txt"))
+}
+
+fn load_gone() {
+    static DONE: std::sync::Once = std::sync::Once::new();
+    DONE.call_once(|| {
+        let Some(f) = gone_file() else { return };
+        let Ok(t) = std::fs::read_to_string(f) else { return };
+        let (mut g, mut m) = (GONE.lock().unwrap(), MISSING.lock().unwrap());
+        for line in t.lines() {
+            let p: Vec<&str> = line.split('|').collect();
+            match (p.first().copied(), p.len()) {
+                (Some("G"), 2..) => g.push(p[1].to_string()),
+                (Some("M"), 3..) => m.push((p[1].to_string(), p[2].parse().unwrap_or(0))),
+                _ => {}
+            }
+        }
+    });
+}
+
+fn save_gone() {
+    let Some(f) = gone_file() else { return };
+    let mut out = String::new();
+    for k in GONE.lock().unwrap().iter() {
+        out += &format!("G|{k}\n");
+    }
+    for (k, t) in MISSING.lock().unwrap().iter() {
+        out += &format!("M|{k}|{t}\n");
+    }
+    let _ = crate::write_safe(&f, out);
+}
+
+/// Known to be uninstalled (by the last check).
+pub fn is_gone(key: &str) -> bool {
+    load_gone();
+    GONE.lock().unwrap().iter().any(|k| k == key)
+}
+
+pub fn last_scan() -> Option<(i64, Vec<String>)> {
+    LAST_SCAN.lock().unwrap().clone()
+}
+
+pub fn scanning() -> bool {
+    SCANNING.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Games flagged as missing by an earlier check, and when (unix seconds):
+/// a game only counts as uninstalled once two checks 5 minutes apart agree.
+static MISSING: Mutex<Vec<(String, i64)>> = Mutex::new(Vec::new());
+
+/// Is a game still installed? Asks the launchers' own lists first (Steam's
+/// app manifests, Epic's manifests, the Xbox app's folders, GOG's entries),
+/// then looks for its exe. None when FrameLens can't tell (the launcher's
+/// list couldn't be read, or the game didn't come from a launcher).
+fn still_installed(key: &str, found: &[crate::games::Game]) -> Option<bool> {
+    let ss = crate::history::load(key);
+    let launcher = ss.iter().rev().map(|s| s.launcher.clone()).find(|l| !l.is_empty()).unwrap_or_default();
+    let exe = ss.iter().rev().map(|s| s.exe.clone()).find(|e| !e.is_empty()).unwrap_or_else(|| format!("{key}.exe"));
+    let appid = ss.iter().rev().map(|s| s.appid.clone()).find(|a| !a.is_empty()).unwrap_or_default();
+    let ek = crate::history::key_of(&exe);
+    let listed = found.iter().any(|f| f.key == key || (!appid.is_empty() && f.appid == appid)
+        || f.key == ek || f.exes.iter().any(|e| *e == ek || *e == key));
+    if listed {
+        return Some(true);
+    }
+    // the exe, wherever a launcher put it
+    let (_, path) = crate::patches::find_fresh(&exe);
+    if path.as_ref().map_or(false, |p| p.exists()) {
+        return Some(true);
+    }
+    // not listed and not found: only trusted when that launcher's list was
+    // read and has games in it (so a list that couldn't be read never counts)
+    if launcher.is_empty() || !found.iter().any(|f| f.launcher.eq_ignore_ascii_case(&launcher)) {
+        return None;
+    }
+    Some(false)
+}
+
+/// Check which games are uninstalled and take their profiles off; bring back
+/// any profile taken off whose game is installed after all.
+pub fn rescan() {
+    if SCANNING.swap(true, std::sync::atomic::Ordering::AcqRel) {
+        return;
+    }
+    load_gone();
+    let found = crate::games::scan_installed();
+    let now = crate::history::unix_now();
+    let running = profiles().lock().unwrap().game.clone();
+    let mut keys: Vec<String> = crate::history::games().iter().map(|g| g.key.clone()).collect();
+    for p in profiles().lock().unwrap().list.iter() {
+        if !keys.contains(&p.key) {
+            keys.push(p.key.clone());
+        }
+    }
+    let mut gone = Vec::new();
+    {
+        let mut missing = MISSING.lock().unwrap();
+        for key in keys {
+            if running.as_deref() == Some(key.as_str()) {
+                missing.retain(|m| m.0 != key);
+                continue; // running, so plainly installed
+            }
+            let was_gone = GONE.lock().unwrap().iter().any(|g| g == &key);
+            match still_installed(&key, &found) {
+                // already known to be uninstalled: stays so
+                Some(false) if was_gone => gone.push(key),
+                Some(false) => {
+                    match missing.iter().find(|m| m.0 == key) {
+                        // seen missing before, 5 minutes or more ago: it's gone
+                        Some((_, t)) if now - t >= 300 => gone.push(key),
+                        Some(_) => {}
+                        None => missing.push((key, now)),
+                    }
+                }
+                _ => missing.retain(|m| m.0 != key),
+            }
+        }
+    }
+    let mut removed = Vec::new();
+    let mut restored = Vec::new();
+    {
+        let mut pr = profiles().lock().unwrap();
+        let mut i = 0;
+        while i < pr.list.len() {
+            if gone.contains(&pr.list[i].key) {
+                let p = pr.list.remove(i);
+                if let (Some(f), Some(d)) = (p.file(), profile_dir()) {
+                    let bin = d.join("uninstalled");
+                    let _ = std::fs::create_dir_all(&bin);
+                    // filed under its own name, so it's found again on reinstall
+                    let n = p.own_file().and_then(|o| o.file_name().map(|x| x.to_owned()))
+                        .or_else(|| f.file_name().map(|x| x.to_owned()));
+                    if let Some(n) = n {
+                        if std::fs::rename(&f, bin.join(&n)).is_err() {
+                            crate::log(&format!("couldn't move {}'s profile aside", p.name));
+                        }
+                    }
+                }
+                crate::log(&format!("profile taken off: {} is uninstalled", p.name));
+                removed.push(p.name);
+            } else {
+                i += 1;
+            }
+        }
+        // profiles taken off before whose game is installed: put them back
+        if let Some(d) = profile_dir() {
+            let bin = d.join("uninstalled");
+            if let Ok(rd) = std::fs::read_dir(&bin) {
+                for e in rd.flatten() {
+                    let Some(p) = Profile::load(&e.path()) else { continue };
+                    if pr.list.iter().any(|q| q.key == p.key) || still_installed(&p.key, &found) != Some(true) {
+                        continue;
+                    }
+                    let mut p = p;
+                    p.src = None;
+                    if let Some(f) = p.own_file() {
+                        if std::fs::rename(e.path(), &f).is_ok() {
+                            p.src = Some(f.clone());
+                            crate::log(&format!("profile put back: {} is installed", p.name));
+                            restored.push(p.name.clone());
+                            pr.list.push(p);
+                        }
+                    }
+                }
+            }
+            pr.list.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+        }
+        pick_active(&mut pr);
+    }
+    *GONE.lock().unwrap() = gone;
+    save_gone();
+    *LAST_SCAN.lock().unwrap() = Some((now, removed));
+    *RESTORED.lock().unwrap() = restored;
+    crate::games::refresh();
+    PROFILE_CHANGED.store(true, std::sync::atomic::Ordering::Relaxed);
+    SCANNING.store(false, std::sync::atomic::Ordering::Release);
+}
+
+/// Profiles the last check put back.
+static RESTORED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+pub fn restored() -> Vec<String> {
+    RESTORED.lock().unwrap().clone()
+}
+
+pub fn delete_profile(key: &str) {
+    let mut pr = profiles().lock().unwrap();
+    if let Some(i) = pr.list.iter().position(|p| p.key == key) {
+        if let Some(f) = pr.list[i].file() {
+            let _ = std::fs::remove_file(f);
+        }
+        pr.list.remove(i);
+    }
+    pick_active(&mut pr);
+    PROFILE_CHANGED.store(true, std::sync::atomic::Ordering::Relaxed);
 }

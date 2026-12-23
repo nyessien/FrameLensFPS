@@ -7,9 +7,12 @@
 //     steam build|launcher|exe version|windows build|steam app  a session starts
 //   M|time|seconds|shown fps|real fps|real 1% low|real 0.1% low|real ms|
 //     shown ms|stutters|latency|gpu temp max|gpu power|cpu temp max|vram GB|
-//     gpu bound %|fg                                            one minute
+//     gpu bound %|fg|(1.39: loading hitches, counted in too)    one minute
+//     (stutters: every hitch the live stutter detector saw, from 1.39.
+//      Older lines counted every slow frame, so their stutters read as unknown.)
 //   P|start|preset                                              your preset
 //   N|time|patch 1/0|title|link                                 Steam news
+//   Z|time ms|frame ms|cause|what FrameLens saw                 one stutter
 // Times are Unix seconds. This is the same record the community feature will
 // share later (only if sharing is turned on).
 //
@@ -64,6 +67,16 @@ pub struct Sess {
     pub os: String,
     pub appid: String,
     pub mins: Vec<Minute>,
+    pub stutters: Vec<StutterRec>,
+}
+
+/// One stutter in a session, with its likely cause.
+#[derive(Clone, Default)]
+pub struct StutterRec {
+    pub t_ms: i64,
+    pub ms: f32,
+    pub cause: u8,
+    pub evidence: String,
 }
 
 impl Sess {
@@ -113,7 +126,7 @@ pub struct Sum {
     pub low01: f32,
     pub real_ms: f32,
     pub shown_ms: f32,
-    pub stut: f32, // count
+    pub stut: f32, // count in play (NaN when no minute has it)
     pub stut_h: f32,
     pub lat: f32,
     pub lat_max: f32,
@@ -129,7 +142,10 @@ pub struct Sum {
 
 pub fn sum(ms: &[Minute]) -> Sum {
     let secs: f32 = ms.iter().map(|m| m.secs).sum();
-    let stut: f32 = ms.iter().map(|m| if m.stut.is_finite() { m.stut } else { 0.0 }).sum();
+    // stutters only from minutes that recorded them the 1.39 way
+    let known: Vec<&Minute> = ms.iter().filter(|m| m.stut.is_finite()).collect();
+    let ksecs: f32 = known.iter().map(|m| m.secs).sum();
+    let stut: f32 = if known.is_empty() { f32::NAN } else { known.iter().map(|m| m.stut).sum() };
     Sum {
         secs,
         shown: wavg(ms, |m| m.shown),
@@ -139,7 +155,7 @@ pub fn sum(ms: &[Minute]) -> Sum {
         real_ms: wavg(ms, |m| m.real_ms),
         shown_ms: wavg(ms, |m| m.shown_ms),
         stut,
-        stut_h: if secs > 0.0 { stut / secs * 3600.0 } else { f32::NAN },
+        stut_h: if ksecs > 0.0 { stut / ksecs * 3600.0 } else { f32::NAN },
         lat: wavg(ms, |m| m.lat),
         lat_max: fmax(ms, |m| m.lat),
         gpu_t: wavg(ms, |m| m.gpu_t),
@@ -225,6 +241,8 @@ struct Live {
     last_end: f64,
     seen: Instant,
     acc: Acc,
+    stutters: Vec<String>, // Z lines waiting for the session's first line
+    stut_n: usize,         // stutters this minute
 }
 
 fn fmt(v: f32, d: usize) -> String {
@@ -255,6 +273,12 @@ fn flush(l: &mut Live) {
                                 clean(&hw.cpu_full), ram, clean(&hw.driver), res, clean(&a.fg), clean(&gv.version), clean(&gv.build),
                                 clean(&gv.launcher), clean(&gv.exe_ver), clean(&os), clean(&gv.appid)));
         l.header = true;
+        // the game profile's default preset tags the session
+        if let Some(p) = crate::settings::profile_of(&l.exe) {
+            if !p.preset.is_empty() {
+                append(&l.key, &format!("P|{}|{}", l.start, p.preset));
+            }
+        }
         fetch_notes(&l.key, &gv.appid);
     }
     let sum_s: f32 = a.shown.iter().sum();
@@ -263,18 +287,20 @@ fn flush(l: &mut Live) {
     let real_ms = sum_r / a.real.len() as f32;
     let mut sr = a.real.clone();
     sr.sort_by(|x, y| x.partial_cmp(y).unwrap_or(std::cmp::Ordering::Equal));
-    let med = pct_ms(&sr, 0.5);
-    let stut = a.real.iter().filter(|&&v| v > (med * 2.0).max(med + 10.0)).count();
+    let stut = std::mem::take(&mut l.stut_n);
     let low1 = 1000.0 / pct_ms(&sr, 0.99);
     let low01 = 1000.0 / pct_ms(&sr, 0.999);
     let lat = if a.lat.is_empty() { f32::NAN } else { a.lat.iter().sum::<f32>() / a.lat.len() as f32 };
     let gpu_w = if a.gpu_w.1 > 0.0 { a.gpu_w.0 / a.gpu_w.1 } else { f32::NAN };
     let bound = if a.bound.1 > 0.0 { a.bound.0 / a.bound.1 * 100.0 } else { f32::NAN };
-    let line = format!("M|{}|{:.0}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
+    let line = format!("M|{}|{:.0}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
                        a.t0 + 60, a.secs, fmt(1000.0 / shown_ms, 1), fmt(1000.0 / real_ms, 1), fmt(low1, 1), fmt(low01, 1),
                        fmt(real_ms, 2), fmt(shown_ms, 2), stut, fmt(lat, 1), fmt(a.gpu_t, 0), fmt(gpu_w, 0), fmt(a.cpu_t, 0),
-                       fmt(a.vram, 1), fmt(bound, 0), clean(&a.fg));
+                       fmt(a.vram, 1), fmt(bound, 0), clean(&a.fg), "");
     append(&l.key, &line);
+    for z in std::mem::take(&mut l.stutters) {
+        append(&l.key, &z);
+    }
 }
 
 /// Fetch the game's Steam news (at most every 6 hours a game) and keep any
@@ -326,10 +352,22 @@ pub fn run() {
     let mut live: HashMap<String, Live> = HashMap::new();
     loop {
         std::thread::sleep(Duration::from_secs(1));
+        // every app drawing frames joins the Sources tab's list
+        crate::apps::note(&crate::frames::active_apps());
         let (fs, _, _) = crate::frames::current(0.0);
+        // the game in front switches its profile on
+        crate::settings::set_game(fs.as_ref().map(|f| f.exe.as_str()));
         let now = unix_now();
+        // stutters with their likely cause join the game's record
+        for c in crate::clues::take() {
+            if let Some(l) = live.values_mut().find(|l| l.pid == c.pid) {
+                l.stut_n += 1;
+                if l.stutters.len() < 2000 {
+                    l.stutters.push(format!("Z|{}|{:.1}|{}|{}", c.unix_ms, c.ms, c.cause, clean(&c.evidence)));
+                }
+            }
+        }
         if let Some(f) = fs {
-            let st = crate::settings::get();
             let key = key_of(&f.exe);
             if key.is_empty() {
                 continue;
@@ -338,15 +376,22 @@ pub fn run() {
                 pid: f.pid,
                 key: key.clone(),
                 exe: f.exe.clone(),
-                title: st.game_names.get(&f.exe).cloned().unwrap_or_else(|| crate::game_title(f.pid, &f.exe)),
+                title: crate::game_title(f.pid, &f.exe),
                 start: now,
                 header: false,
                 last_end: crate::frames::now() - 1.0,
                 seen: Instant::now(),
                 acc: Acc { t0: now, ..Default::default() },
+                stutters: Vec::new(),
+                stut_n: 0,
             });
             l.seen = Instant::now();
             l.pid = f.pid;
+            // the name is saved with the session's first figures: until then
+            // keep it fresh, as a loading game often has no window title yet
+            if !l.header {
+                l.title = crate::game_title(f.pid, &f.exe);
+            }
             let (sh, re, last) = crate::frames::log_frames(f.pid, l.last_end);
             l.last_end = last;
             if !sh.is_empty() {
@@ -436,6 +481,16 @@ pub fn parse(text: &str) -> (Vec<Sess>, Vec<crate::patches::Note>) {
                 title: p[3].into(),
                 url: p[4].into(),
             }),
+            Some("Z") if p.len() >= 5 => {
+                if let Some(s) = out.last_mut() {
+                    s.stutters.push(StutterRec {
+                        t_ms: p[1].parse().unwrap_or(0),
+                        ms: num(Some(p[2])),
+                        cause: p[3].parse().unwrap_or(5).min(5),
+                        evidence: p[4].into(),
+                    });
+                }
+            }
             Some("M") if p.len() >= 16 => {
                 if let Some(s) = out.last_mut() {
                     s.mins.push(Minute {
@@ -447,7 +502,12 @@ pub fn parse(text: &str) -> (Vec<Sess>, Vec<crate::patches::Note>) {
                         low01: num(p.get(6).copied()),
                         real_ms: num(p.get(7).copied()),
                         shown_ms: num(p.get(8).copied()),
-                        stut: num(p.get(9).copied()),
+                        // before 1.39 every slow frame was counted: unknown.
+                        // 1.39 kept loading hitches apart (field 17): they count too
+                        stut: if p.len() >= 18 {
+                            let l = num(p.get(17).copied());
+                            num(p.get(9).copied()) + if l.is_finite() { l } else { 0.0 }
+                        } else { f32::NAN },
                         lat: num(p.get(10).copied()),
                         gpu_t: num(p.get(11).copied()),
                         gpu_w: num(p.get(12).copied()),
@@ -544,12 +604,10 @@ pub fn games() -> Arc<Vec<Game>> {
                 if ss.is_empty() {
                     continue;
                 }
-                let names = crate::settings::get().game_names;
                 let last_title = ss.last().map(|s| s.title.clone()).unwrap_or_default();
-                let exe = ss.last().map(|s| s.exe.clone()).unwrap_or_default();
                 out.push(Game {
                     key: key.to_string(),
-                    title: names.get(&exe).cloned().unwrap_or(last_title),
+                    title: last_title,
                     secs: ss.iter().map(|s| s.sum().secs).sum(),
                     sessions: ss.len(),
                     last: ss.last().map_or(0, |s| s.end()),

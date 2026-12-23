@@ -1,0 +1,442 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FrameLens FPS · see how your game really feels</title>
+<meta name="description" content="FrameLens FPS is a free FPS overlay for Windows: frame times, 1% lows, real FPS under frame generation, temperatures, ping and stutter causes, without touching your game.">
+<meta name="author" content="Nyeneime Ibokessien">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,400;9..144,600&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+:root{--paper:#F5F3EE;--card:#FFFFFF;--ink:#16181B;--soft:#3E4248;--mute:#62666C;--line:#DAD6CC;--green:#1F5A43;--green2:#133B2B}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth}
+@media (prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
+body{margin:0;background:var(--paper);color:var(--ink);font:400 17px/1.65 Inter,system-ui,-apple-system,"Segoe UI",sans-serif}
+a{color:var(--green)}a:hover{color:var(--green2)}
+.serif{font-family:Fraunces,Georgia,"Times New Roman",serif}
+.wrap{max-width:1200px;margin:0 auto;padding:0 32px}
+h1,h2,h3{margin:0;font-family:Fraunces,Georgia,serif;font-weight:400;line-height:1.08;letter-spacing:-.015em}
+h2{font-size:clamp(34px,4.4vw,50px)}
+h3{font-size:26px;font-weight:600;letter-spacing:0}
+p{margin:0}
+.kick{font-size:13px;letter-spacing:.14em;text-transform:uppercase;color:var(--green);font-weight:600}
+.lead{font-size:19px;color:var(--soft)}
+.btn{display:inline-block;text-decoration:none;border-radius:999px;font-weight:600;font-size:16px;padding:15px 26px;min-height:44px}
+.btn.main{background:var(--green);color:#fff}.btn.main:hover{background:var(--green2);color:#fff}
+.btn.dark{background:var(--ink);color:var(--paper)}.btn.dark:hover{background:#000;color:#fff}
+.btn.light{background:var(--paper);color:var(--ink)}.btn.light:hover{background:#fff;color:var(--ink)}
+.btn.line{border:1.5px solid var(--ink);color:var(--ink);padding:13.5px 24px}.btn.line:hover{background:var(--ink);color:var(--paper)}
+:focus-visible{outline:3px solid var(--green);outline-offset:3px}
+/* nav */
+nav{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:14px;padding:24px 0;border-bottom:1px solid var(--line)}
+.brand{display:flex;align-items:center;gap:12px;text-decoration:none;color:var(--ink)}
+.brand i{width:32px;height:32px;border-radius:50%;border:2px solid var(--ink);display:grid;place-items:center}
+.brand i::after{content:"";width:11px;height:11px;border-radius:50%;background:var(--green)}
+.brand b{font-family:Fraunces,Georgia,serif;font-size:22px;font-weight:600}
+.links{display:flex;flex-wrap:wrap;align-items:center;gap:6px 24px;font-size:15px}
+.links a{color:var(--soft);text-decoration:none}.links a:hover{color:var(--ink)}
+.links .btn{color:var(--paper);padding:10px 18px;font-size:15px}
+/* hero */
+.hero{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:56px;align-items:center;padding:80px 0 64px}
+.hero h1{font-size:clamp(48px,6.6vw,80px)}
+.hero .col{display:flex;flex-direction:column;gap:26px}
+.row{display:flex;flex-wrap:wrap;gap:14px;align-items:center}
+.small{font-size:14px;color:var(--mute)}
+figure{margin:0}
+.frame{background:var(--card);border:1px solid var(--line);border-radius:20px;padding:12px}
+.frame img{display:block;width:100%;height:auto;border-radius:10px}
+.frame figcaption{padding:12px 6px 2px;font-size:14px;color:var(--mute)}
+/* facts */
+.facts{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));border-top:1px solid var(--line);border-bottom:1px solid var(--line)}
+.facts div{padding:26px 22px;display:flex;flex-direction:column;gap:4px;border-left:1px solid var(--line)}
+.facts div:first-child{border-left:0;padding-left:0}
+.facts b{font-family:Fraunces,Georgia,serif;font-weight:400;font-size:42px;line-height:1.1}
+.facts span{font-size:15px;color:var(--soft)}
+/* stories */
+section{padding:96px 0}
+.head{display:flex;flex-direction:column;gap:16px;max-width:760px;margin-bottom:56px}
+.story{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:48px;align-items:center;padding:36px 0;border-top:1px solid var(--line)}
+.story .tx{display:flex;flex-direction:column;gap:14px}
+.story .num{font-size:13px;font-weight:600;color:var(--green);letter-spacing:.1em}
+.story p{color:var(--soft)}
+.story .pic{justify-self:center;max-width:460px;width:100%}
+.story.flip .pic{order:-1}
+@media (max-width:700px){.story.flip .pic{order:0}}
+button.pic{display:block;padding:0;border:1px solid var(--line);border-radius:14px;background:#0C0F14;cursor:zoom-in;overflow:hidden;width:100%}
+button.pic img{display:block;width:100%;height:auto}
+/* grid of the rest */
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:20px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:18px;padding:14px;display:flex;flex-direction:column;gap:14px}
+.card button.pic{border-radius:10px;border:0;height:180px}
+.card button.pic img{height:180px;object-fit:cover;object-position:top}
+.card .tx{padding:0 6px 6px;display:flex;flex-direction:column;gap:6px}
+.card h3{font-size:21px}
+.card p{font-size:15px;color:var(--soft)}
+.card.wide{grid-column:1/-1}
+.card.wide button.pic,.card.wide button.pic img{height:auto;object-fit:contain;background:#0C0F14}
+/* more */
+.more{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));border-top:2px solid var(--ink)}
+.more>div{padding:26px 26px 8px}
+.more>div:first-child{padding-left:0}
+.more>div+div{border-left:1px solid var(--line)}
+.more h3{font-size:24px;margin-bottom:6px}
+.more dl{margin:0}
+.more dt{font-weight:600;font-size:16px;margin-top:18px}
+.more dd{margin:3px 0 0;font-size:15px;color:var(--soft);line-height:1.55}
+@media (max-width:1100px){.more{grid-template-columns:repeat(2,minmax(0,1fr))}.more>div:nth-child(odd){padding-left:0;border-left:0}.more>div:nth-child(n+3){border-top:1px solid var(--line)}}
+@media (max-width:560px){.more{grid-template-columns:minmax(0,1fr)}.more>div{padding:26px 0 8px!important;border-left:0!important}.more>div+div{border-top:1px solid var(--line)}}
+/* gallery */
+.gal{display:flex;gap:18px;overflow-x:auto;scroll-snap-type:x mandatory;padding:4px 2px 14px}
+.gal figure{flex:0 0 min(780px,86%);scroll-snap-align:start;display:flex;flex-direction:column;gap:10px}
+.gal figcaption{font-size:15px;color:var(--soft)}
+.gal figcaption b{color:var(--ink);font-weight:600}
+.arrows{display:flex;gap:10px}
+.arrows button{width:46px;height:46px;border-radius:50%;border:1.5px solid var(--ink);background:none;font-size:20px;cursor:pointer;color:var(--ink)}
+.arrows button:hover{background:var(--ink);color:var(--paper)}
+/* safe */
+.safe{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:48px}
+blockquote{margin:0;font-family:Fraunces,Georgia,serif;font-size:clamp(30px,3.4vw,40px);line-height:1.22}
+.lists{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:28px}
+.lists h3{font-size:19px;font-family:Inter,system-ui,sans-serif;font-weight:600;margin-bottom:10px}
+.lists ul{margin:0;padding-left:20px;color:var(--soft);font-size:16px}
+.lists li{margin:6px 0}
+.no li::marker{content:"✕  ";color:#A23B2A}
+.yes li::marker{content:"✓  ";color:var(--green)}
+/* table */
+.tbl{overflow-x:auto;border:1px solid var(--line);border-radius:16px;background:var(--card)}
+table{width:100%;border-collapse:collapse;font-size:15px;min-width:640px}
+th,td{text-align:left;padding:14px 18px;border-bottom:1px solid var(--line);vertical-align:top}
+th{font-size:13px;letter-spacing:.08em;text-transform:uppercase;color:var(--mute);font-weight:600}
+tr:last-child td{border-bottom:0}
+td:first-child{font-weight:600}
+td:last-child{color:var(--mute)}
+/* steps */
+.steps{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:20px;counter-reset:s}
+.steps div{border-top:2px solid var(--ink);padding-top:18px;display:flex;flex-direction:column;gap:8px}
+.steps div::before{counter-increment:s;content:counter(s);font-family:Fraunces,Georgia,serif;font-size:40px;line-height:1}
+.steps p{color:var(--soft);font-size:16px}
+.note{margin-top:28px;background:#ECE8DE;border-radius:14px;padding:18px 22px;font-size:15px;color:var(--soft)}
+/* github */
+.gh{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:40px;align-items:center;background:var(--card);border:1px solid var(--line);border-radius:24px;padding:44px}
+.repo{display:flex;align-items:center;gap:14px;font-size:20px;font-weight:600;color:var(--ink);text-decoration:none;word-break:break-all}
+.repo svg{flex:0 0 auto}
+.ghlinks{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px}
+.ghlinks a{display:flex;flex-direction:column;gap:4px;text-decoration:none;color:var(--ink);border:1px solid var(--line);border-radius:14px;padding:16px 18px;min-height:44px}
+.ghlinks a:hover{border-color:var(--ink)}
+.ghlinks span{font-size:14px;color:var(--mute)}
+/* faq */
+details{border-top:1px solid var(--line);padding:20px 0}
+details:last-child{border-bottom:1px solid var(--line)}
+summary{cursor:pointer;font-family:Fraunces,Georgia,serif;font-size:22px;list-style:none;display:flex;justify-content:space-between;gap:20px}
+summary::-webkit-details-marker{display:none}
+summary::after{content:"+";font-family:Inter,sans-serif;font-size:24px;color:var(--green)}
+details[open] summary::after{content:"−"}
+details p{margin-top:12px;color:var(--soft);max-width:820px}
+/* end */
+.band{margin:0 0 72px;background:var(--ink);color:var(--paper);border-radius:28px;padding:60px 48px;display:flex;flex-wrap:wrap;gap:28px;align-items:center;justify-content:space-between}
+.band h2{max-width:560px}
+.band p{color:#B9BCC1;margin-top:12px}
+footer{display:flex;flex-wrap:wrap;justify-content:space-between;gap:12px 24px;padding:28px 0 44px;border-top:1px solid var(--line);font-size:14px;color:var(--mute)}
+footer a{color:var(--mute)}
+dialog{border:0;padding:0;background:none;max-width:96vw;max-height:94vh}
+dialog::backdrop{background:rgba(22,24,27,.86)}
+dialog img{display:block;max-width:96vw;max-height:94vh;border-radius:10px;cursor:zoom-out}
+@media (max-width:640px){.wrap{padding:0 20px}section{padding:72px 0}.gh,.band{padding:30px 24px}.facts div{border-left:0;padding-left:0;border-top:1px solid var(--line)}.facts div:first-child{border-top:0}}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<nav aria-label="Main">
+<a class="brand" href="#top" aria-label="FrameLens FPS, home"><i></i><b>FrameLens</b></a>
+<div class="links">
+<a href="#features">Features</a>
+<a href="#screens">Screens</a>
+<a href="#safe">Anti-cheat</a>
+<a href="#install">Install</a>
+<a href="#faq">FAQ</a>
+<a href="#github">GitHub</a>
+<a class="btn dark" href="https://github.com/nyessien/FrameLensFPS/releases/latest/download/FrameLensFPS.zip">Download</a>
+</div>
+</nav>
+
+<header class="hero" id="top">
+<div class="col">
+<p class="kick">Free FPS monitor for Windows</p>
+<h1>See how your game really feels.</h1>
+<p class="lead">Average FPS hides the moments you notice. FrameLens shows every frame, the stutters behind them and their cause, what your graphics card and CPU are doing, and your ping, without touching the game.</p>
+<div class="row">
+<a class="btn main" href="https://github.com/nyessien/FrameLensFPS/releases/latest/download/FrameLensFPS.zip">Download for Windows</a>
+<a class="btn line" href="https://github.com/nyessien/FrameLensFPS">View on GitHub</a>
+</div>
+<p class="small">Version 1.93 · Windows 10 and 11 · about 3 MB · no account, no installer</p>
+</div>
+<figure class="frame">
+<button type="button" class="pic" data-src="feat/hero.jpg" style="border:0;border-radius:10px"><img src="feat/hero.jpg" alt="Two FrameLens overlays over a game: the Glass style with FPS, lows and frame times, and the Rings style with GPU and CPU readings" width="960" height="640"></button>
+<figcaption>The overlay in Glass and Rings styles, as it sits over a game.</figcaption>
+</figure>
+</header>
+
+<div class="facts" role="list">
+<div role="listitem"><b>0</b><span>times it opens your game's memory</span></div>
+<div role="listitem"><b>29</b><span>overlay styles, from glass to arcade</span></div>
+<div role="listitem"><b>Every</b><span>frame timed, with 1% and 0.1% lows</span></div>
+<div role="listitem"><b>£0</b><span>free and open source, no ads</span></div>
+</div>
+
+<section id="features">
+<div class="head">
+<p class="kick">Features</p>
+<h2>Three things a frame counter can't tell you.</h2>
+</div>
+
+<article class="story">
+<div class="tx">
+<span class="num">01</span>
+<h3>Where the stutter was</h3>
+<p>A frame time graph shows each frame as it lands, so a 40 ms spike stands out even when the average says 120 FPS. The 1% and 0.1% lows, latency, GPU and CPU busy time and the bottleneck sit beside it.</p>
+</div>
+<button type="button" class="pic" data-src="feat/frametimes.jpg"><img src="feat/frametimes.jpg" alt="The overlay's frame time graph with FPS and lows" loading="lazy" width="314" height="314"></button>
+</article>
+
+<article class="story flip">
+<div class="tx">
+<span class="num">02</span>
+<h3>What frame generation adds</h3>
+<p>With DLSS or FSR frame generation on, an FG tag shows the multiplier, and Real shows the frames the game actually renders. So you know how responsive it is, not just how smooth it looks.</p>
+</div>
+<button type="button" class="pic" data-src="feat/framegen.jpg"><img src="feat/framegen.jpg" alt="Shown FPS beside real FPS with frame generation on" loading="lazy" width="334" height="194"></button>
+</article>
+
+<article class="story">
+<div class="tx">
+<span class="num">03</span>
+<h3>Why it happened</h3>
+<p>When a game closes, a card shows the session's average FPS, 1% low, peak temperatures, stutters, latency and the worst alert, with the likely cause of the stutters. It also goes into your game's history.</p>
+</div>
+<button type="button" class="pic" data-src="feat/summary.jpg"><img src="feat/summary.jpg" alt="The summary card shown after a game closes" loading="lazy" width="767" height="173"></button>
+</article>
+</section>
+
+<section style="padding-top:0">
+<div class="head" style="margin-bottom:36px">
+<h2>And everything else that decides how a game feels.</h2>
+</div>
+<div class="grid">
+<div class="card"><button type="button" class="pic" data-src="feat/gpu.jpg"><img src="feat/gpu.jpg" alt="Graphics card readings in the overlay" loading="lazy"></button><div class="tx"><h3>Every GPU reading</h3><p>Load, temperatures, hotspot, memory, VRAM, power and clock. When the card holds back, the clock says why: HOT, PWR or LIM.</p></div></div>
+<div class="card"><button type="button" class="pic" data-src="feat/ping.jpg"><img src="feat/ping.jpg" alt="Ping, jitter and lost packets" loading="lazy" style="object-fit:contain"></button><div class="tx"><h3>Ping in multiplayer</h3><p>Ping, jitter and lost packets to the game's server, hidden until the game is online. Uses Windows' own ping.</p></div></div>
+<div class="card"><button type="button" class="pic" data-src="feat/threads.jpg"><img src="feat/threads.jpg" alt="Every CPU thread's clock and load" loading="lazy"></button><div class="tx"><h3>Every CPU thread</h3><p>Each thread's clock and load in its own panel, with P and E cores marked on newer Intel chips.</p></div></div>
+<div class="card"><button type="button" class="pic" data-src="feat/quiet.jpg"><img src="feat/quiet.jpg" alt="The small FPS figure of quiet mode" loading="lazy" style="object-fit:contain"></button><div class="tx"><h3>Quiet while you play</h3><p>The full overlay, a small FPS figure, or nothing until something goes wrong. Hold Ctrl + Alt + Q to peek at everything.</p></div></div>
+<div class="card"><button type="button" class="pic" data-src="feat/screen.jpg"><img src="feat/screen.jpg" alt="The frame cap tip" loading="lazy" style="object-fit:contain"></button><div class="tx"><h3>Frame cap tip</h3><p>FrameLens reads your refresh rate and G-Sync or FreeSync range, and suggests a cap when a game runs above it.</p></div></div>
+<div class="card"><div style="height:180px;border-radius:10px;background:#0C0F14;display:flex;flex-direction:column;justify-content:center;gap:14px;padding:0 22px;font:600 12px/1.2 Inter,sans-serif;letter-spacing:.06em;color:#8B929B" role="img" aria-label="The Your PC at idle setting in FrameLens, with 110 W typed in"><span style="color:#E6EDF3;font-size:15px;letter-spacing:0">System power</span><span style="display:flex;align-items:center;gap:12px">YOUR PC AT IDLE<span style="border:1px solid #2A323C;padding:7px 12px;color:#C6F432;font-family:Consolas,monospace;font-size:13px;letter-spacing:0">110 W</span><span style="border:1px solid #2A323C;color:#E6EDF3;padding:7px 10px">AUTO</span></span></div><div class="tx"><h3>Your PC's own power</h3><p>Add your PC's idle watts from a wall meter, and PC power becomes your own total. Power cables are found by themselves: 16-pin, 8-pin or 6-pin.</p></div></div>
+<div class="card wide"><button type="button" class="pic" data-src="feat/styles.jpg"><img src="feat/styles.jpg" alt="Overlay styles: Glass, Comic and Rings" loading="lazy"></button><div class="tx"><h3>29 overlay styles</h3><p>Glass, clean, space, fun and racing looks, including the new Lens, Stained glass and Rain, as rings, bars or lists, vertical or side by side, in your colour and font. Shown here: Glass, Comic and Rings.</p></div></div>
+</div>
+</section>
+
+<section id="more" style="padding-top:0">
+<div class="head" style="margin-bottom:40px">
+<p class="kick">Also in FrameLens</p>
+<h2>Small things that add up.</h2>
+</div>
+<div class="more">
+<div>
+<h3>Smoothness</h3>
+<dl>
+<dt>Stutter flash</dt><dd>The overlay flashes on a stutter, with the likely cause beside it.</dd>
+<dt>Bottleneck</dt><dd>GPU bound, CPU bound or capped, worked out live.</dd>
+<dt>Latency</dt><dd>How long your click takes to reach the screen.</dd>
+<dt>Animation error</dt><dd>When frames arrive smoothly but motion doesn't.</dd>
+</dl>
+</div>
+<div>
+<h3>Your hardware</h3>
+<dl>
+<dt>Alerts that fit your PC</dt><dd>Temperature and power limits set from your own CPU and card.</dd>
+<dt>Why the clock drops</dt><dd>HOT, PWR or LIM, right where the clock is.</dd>
+<dt>Cooling</dt><dd>Pump, radiator and case fans, with a warning if the pump stops.</dd>
+<dt>Hardware changes</dt><dd>A log of every new part, driver and Windows update.</dd>
+</dl>
+</div>
+<div>
+<h3>Your games</h3>
+<dl>
+<dt>Game history</dt><dd>Every session, with updates marked, so you see what changed.</dd>
+<dt>A profile per game</dt><dd>Different readings and looks for each game, switched by themselves.</dd>
+<dt>Compare runs</dt><dd>Up to six benchmark runs side by side.</dd>
+<dt>Share a run</dt><dd>Save any benchmark as a picture.</dd>
+</dl>
+</div>
+<div>
+<h3>Your way</h3>
+<dl>
+<dt>Mix styles</dt><dd>A different style for each section of the overlay.</dd>
+<dt>Second screen</dt><dd>Put the overlay on another monitor and keep the game clear.</dd>
+<dt>Colour-blind safe</dt><dd>Warning colours you can tell apart.</dd>
+<dt>Backup and restore</dt><dd>All your settings and profiles in one file.</dd>
+</dl>
+</div>
+</div>
+</section>
+
+<section id="screens" style="padding-top:0">
+<div class="head" style="flex-direction:row;flex-wrap:wrap;justify-content:space-between;align-items:end;max-width:none;margin-bottom:28px">
+<div style="display:flex;flex-direction:column;gap:12px;max-width:700px">
+<p class="kick">A look inside</p>
+<h2>The settings window.</h2>
+<p class="small" style="font-size:15px">As it looks on a PC with an RTX 5080 and a Ryzen 7 9800X3D. Game names and pictures are blurred.</p>
+</div>
+<div class="arrows"><button type="button" id="gprev" aria-label="Previous screen">‹</button><button type="button" id="gnext" aria-label="Next screen">›</button></div>
+</div>
+<div class="gal" id="strip" tabindex="0" aria-label="Screens of the settings window, scroll sideways"></div>
+</section>
+
+<section id="safe" style="border-top:1px solid var(--line)">
+<div class="safe">
+<div style="display:flex;flex-direction:column;gap:20px">
+<p class="kick">Safe with anti-cheat</p>
+<blockquote>It never opens, injects into or reads the memory of a game.</blockquote>
+<p class="lead" style="font-size:17px">Everything it shows comes from Windows and your hardware's own drivers, the same sources Task Manager and HWiNFO use.</p>
+</div>
+<div class="lists">
+<div class="yes"><h3>What it reads</h3><ul>
+<li>Frame timing from Windows' own event tracing, through Intel's open source PresentMon</li>
+<li>Graphics card readings from NVIDIA's and AMD's drivers, or Windows' own counters</li>
+<li>HWiNFO's shared sensor data, if you run HWiNFO</li>
+<li>Windows' list of network connections, and its standard ping</li>
+</ul></div>
+<div class="no"><h3>What it never does</h3><ul>
+<li>Open the game's process, or read or change its memory</li>
+<li>Inject anything, hook graphics calls or install drivers</li>
+<li>Read or capture the game's network traffic</li>
+<li>Send anything about you anywhere: no account, no tracking</li>
+</ul></div>
+</div>
+</div>
+</section>
+
+<section style="border-top:1px solid var(--line)">
+<div class="story" style="border-top:0;padding:0">
+<button type="button" class="pic" data-src="shots/benchmark.jpg" style="max-width:none"><img src="shots/benchmark.jpg" alt="The Benchmark tab comparing saved runs" loading="lazy"></button>
+<div class="tx">
+<p class="kick">Benchmarks</p>
+<h2 style="font-size:clamp(32px,3.6vw,44px)">Change one setting. Run it again.</h2>
+<p>Start a run with Ctrl + Shift + B. FrameLens keeps every frame, works out the average, 1% and 0.1% lows and stutters, and notes why the GPU was held back.</p>
+<p>Tick up to six runs to compare them as numbers, bars or frame time graphs. Each run remembers its label (Ultra, DLSS Quality and so on), the driver version and the temperatures, so you know what changed.</p>
+</div>
+</div>
+</section>
+
+<section id="hardware" style="border-top:1px solid var(--line)">
+<div class="head">
+<p class="kick">Hardware</p>
+<h2>Works with your PC, not just ours.</h2>
+<p class="lead">FrameLens finds your hardware when it starts: the graphics card, the CPU, every screen and its refresh rate. Alert limits set themselves from your CPU and card.</p>
+</div>
+<div class="tbl"><table>
+<thead><tr><th scope="col">Hardware</th><th scope="col">What you get</th><th scope="col">Where it comes from</th></tr></thead>
+<tbody id="hwrows"></tbody>
+</table></div>
+</section>
+
+<section id="install" style="border-top:1px solid var(--line)">
+<div class="head">
+<p class="kick">Install</p>
+<h2>Up and running in a minute.</h2>
+<p class="lead">No installer and no account. PresentMon comes in the download.</p>
+</div>
+<div class="steps">
+<div><h3>Download the zip</h3><p>From the Download button, or the Releases page on GitHub.</p></div>
+<div><h3>Unzip it anywhere</h3><p>Keep the files together in one folder, for example in Documents.</p></div>
+<div><h3>Run FrameLens FPS.exe</h3><p>It asks for administrator rights, because Windows only lets PresentMon read frame timing with them. Then start a game.</p></div>
+</div>
+<p class="note">FrameLens isn't code signed yet, so Windows SmartScreen may say it doesn't recognise the app. Click "More info", then "Run anyway". The full source is on GitHub if you want to check it or build it yourself.</p>
+</section>
+
+<section id="github" style="border-top:1px solid var(--line)">
+<div class="gh">
+<div style="display:flex;flex-direction:column;gap:18px">
+<p class="kick">Open source</p>
+<h2 style="font-size:clamp(32px,3.6vw,44px)">FrameLens on GitHub.</h2>
+<p style="color:var(--soft)">Every line of FrameLens is public. Read the source, build it yourself, follow new versions, or tell us what's broken.</p>
+<a class="repo" href="https://github.com/nyessien/FrameLensFPS"><svg width="30" height="30" viewBox="0 0 24 24" aria-hidden="true" fill="currentColor"><path d="M12 .5a11.5 11.5 0 0 0-3.64 22.41c.58.1.79-.25.79-.56v-2c-3.2.7-3.88-1.37-3.88-1.37-.53-1.33-1.29-1.69-1.29-1.69-1.05-.72.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.77 2.71 1.26 3.37.96.1-.75.4-1.26.73-1.55-2.55-.29-5.24-1.28-5.24-5.69 0-1.26.45-2.28 1.19-3.09-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.17 1.18a11 11 0 0 1 5.77 0c2.2-1.49 3.17-1.18 3.17-1.18.63 1.59.23 2.76.11 3.05.74.81 1.19 1.83 1.19 3.09 0 4.42-2.69 5.39-5.26 5.68.41.36.78 1.06.78 2.14v3.17c0 .31.21.67.8.56A11.5 11.5 0 0 0 12 .5z"/></svg>github.com/nyessien/FrameLensFPS</a>
+</div>
+<div class="ghlinks">
+<a href="https://github.com/nyessien/FrameLensFPS"><b>The repository</b><span>Source code and the readme</span></a>
+<a href="https://github.com/nyessien/FrameLensFPS/releases"><b>Releases</b><span>Every version and what's new</span></a>
+<a href="https://github.com/nyessien/FrameLensFPS/issues"><b>Report a problem</b><span>Or suggest a feature</span></a>
+<a href="https://github.com/nyessien/FrameLensFPS/releases/latest/download/FrameLensFPS.zip"><b>Download 1.93</b><span>The latest zip, straight from GitHub</span></a>
+</div>
+</div>
+</section>
+
+<section id="faq" style="border-top:1px solid var(--line)">
+<div class="head"><p class="kick">FAQ</p><h2>Questions.</h2></div>
+<div id="faqs"></div>
+</section>
+
+<div class="band">
+<div><h2>Know what you're seeing.</h2><p>Free for Windows 10 and 11 · version 1.93</p></div>
+<div class="row">
+<a class="btn light" href="https://github.com/nyessien/FrameLensFPS/releases/latest/download/FrameLensFPS.zip">Download FrameLens FPS</a>
+<a class="btn" style="color:var(--paper);border:1.5px solid #5A5E64;padding:13.5px 24px" href="https://github.com/nyessien/FrameLensFPS/releases">Release notes</a>
+</div>
+</div>
+
+<footer>
+<span>FrameLens FPS · made by nyessien</span>
+<span><a href="https://github.com/nyessien/FrameLensFPS">GitHub</a> · <a href="https://github.com/nyessien/FrameLensFPS/issues">Report a problem</a> · Uses Intel PresentMon (MIT licence)</span>
+</footer>
+
+</div>
+
+<dialog id="zoom" aria-label="Picture, full size"><img id="zimg" alt=""></dialog>
+
+<script>
+{
+const hw=[
+ ["NVIDIA GeForce","Load, temperatures, hotspot, memory temperature, power, clocks and why the clock drops","NVIDIA's driver (NVML)"],
+ ["AMD Radeon","Load, temperatures, power, clocks and fan","AMD's driver (ADL)"],
+ ["Intel Arc and built-in graphics","Load and video memory","Windows' own GPU counters"],
+ ["Graphics card power cables","16-pin, 8-pin or 6-pin found by themselves: voltage, power and a load alert for your kind","HWiNFO"],
+ ["Gaming laptops","Readings follow whichever graphics chip the game runs on, plus battery level and drain","Windows"],
+ ["Handhelds and small screens","Battery, and an overlay that shrinks to fit a short screen","Windows"],
+ ["Intel and AMD CPUs","Load per thread (P and E cores marked), clock, and power and temperature limits from your CPU model","Windows, HWiNFO for temperatures"],
+ ["Screens","Every connected monitor, its refresh rate and its VRR range","Windows and the monitor's EDID"]
+];
+document.getElementById('hwrows').innerHTML=hw.map(r=>`<tr>${r.map(c=>`<td>${c}</td>`).join('')}</tr>`).join('');
+const shots=[
+ ["sensors","Sensors","tick the readings you want; each one's options sit under it"],
+ ["look","Look","29 styles, colours, font, size and a live preview"],
+ ["place","Place","where each section goes, vertical or side by side, which screen"],
+ ["history","History","every session of a game, with driver and Windows updates marked"],
+ ["games","Games","your games, play time and a settings profile for each"],
+ ["alerts","Alerts","limits that suit your PC, marked auto"],
+ ["quiet","While gaming","full overlay, a small FPS figure, or nothing until a problem"],
+ ["screen","Your screen","refresh rate, VRR range and the frame cap tip"]
+];
+const strip=document.getElementById('strip');
+strip.innerHTML=shots.map(([f,t,d])=>`<figure><button type="button" class="pic" data-src="shots/${f}.jpg"><img src="shots/${f}.jpg" alt="The ${t} screen: ${d}" loading="lazy"></button><figcaption><b>${t}</b> · ${d}</figcaption></figure>`).join('');
+const reduce=matchMedia('(prefers-reduced-motion: reduce)').matches;
+const step=d=>{const f=strip.querySelector('figure');strip.scrollBy({left:d*((f?f.offsetWidth:600)+18),behavior:reduce?'auto':'smooth'})};
+document.getElementById('gprev').addEventListener('click',()=>step(-1));
+document.getElementById('gnext').addEventListener('click',()=>step(1));
+strip.addEventListener('keydown',e=>{if(e.key==='ArrowRight'){step(1);e.preventDefault()}if(e.key==='ArrowLeft'){step(-1);e.preventDefault()}});
+const faqs=[
+ ["Can it get me banned?","FrameLens doesn't open your game, read its memory, inject anything or install drivers. It reads the same Windows and driver data as Task Manager, HWiNFO and Intel's PresentMon. No tool can promise what every anti-cheat will do, but FrameLens stays away from everything they look for."],
+ ["Why does it ask for administrator rights?","Windows only lets PresentMon read frame timing events for other programs with administrator rights. FrameLens itself doesn't change anything on your PC."],
+ ["Do I need MSI Afterburner, RivaTuner or HWiNFO?","No. Frame timing and most graphics card readings work on their own. HWiNFO adds CPU temperatures, power cables and a few motherboard sensors, and RivaTuner can feed the frame time graph if you already use it."],
+ ["Does it slow my games down?","It's written in Rust and draws its overlay outside the game, in step with your screen. It uses a small amount of CPU and adds nothing to the game's own work."],
+ ["Does it work with AMD and Intel?","Yes, graphics cards and CPUs from NVIDIA, AMD and Intel, desktops, laptops and handhelds. Some readings depend on what each maker's driver shares; the Sources page in the app shows where each one comes from."],
+ ["Is it free?","Yes. The source is on GitHub, and you can report problems or suggest features there."],
+ ["Windows says it doesn't recognise the app","FrameLens isn't code signed yet. Click More info, then Run anyway. You can check or build the source on GitHub."]
+];
+document.getElementById('faqs').innerHTML=faqs.map(([q,a])=>`<details><summary>${q}</summary><p>${a}</p></details>`).join('');
+const zoom=document.getElementById('zoom'),zimg=document.getElementById('zimg');
+document.addEventListener('click',e=>{const b=e.target.closest('button.pic');if(b){zimg.src=b.dataset.src;zimg.alt=b.querySelector('img').alt;try{zoom.showModal()}catch(_){}return}if(e.target===zoom||e.target===zimg)zoom.close()});
+}
+</script>
+</body>
+</html>

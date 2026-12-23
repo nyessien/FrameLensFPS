@@ -19,6 +19,8 @@ pub struct Frame {
     pub cpu_busy: f32, // how long the CPU worked on it, ms
     pub end: f64,  // when it was presented, seconds on our clock
     pub pm: f64,   // PresentMon's own time for it, ms (NaN if not reported)
+    pub anim: f32, // animation error, ms: + shown too soon, - too late (NaN if not reported)
+    pub lat_src: u8, // where lat came from: 0 none, 1 PC latency, 2 display latency
 }
 
 /// How late frames reach us after they happen: the latest in each half
@@ -142,15 +144,18 @@ impl FgTracker {
             self.ratios.push_back(ratio.min(8.0));
         }
         if self.active && !self.ratios.is_empty() {
-            let rs: Vec<f64> = self.ratios.iter().rev().take(8).cloned().collect();
-            let mut counts = [0usize; 7];
+            // the multiplier in use now (dynamic frame generation moves between
+            // them, so the label follows the most recent couple of seconds)
+            let rs: Vec<f64> = self.ratios.iter().rev().take(4).cloned().collect();
+            let mut counts = [0usize; 9];
             for r in &rs {
-                counts[(r.round() as usize).clamp(2, 6)] += 1;
+                counts[(r.round() as usize).clamp(2, 8)] += 1;
             }
-            let majors = counts.iter().filter(|&&c| c >= 3usize.max((rs.len() as f64 * 0.15) as usize)).count();
-            let off_int = rs.iter().filter(|r| (*r - r.round()).abs() > 0.3).count() as f64 / rs.len() as f64;
-            let best = (2..=6).max_by_key(|&i| counts[i]).unwrap_or(2);
-            self.mode = Some(if rs.len() >= 6 && (majors >= 2 || off_int > 0.4) { "D".into() } else { format!("{best}\u{d7}") });
+            let newest = rs.first().map_or(2, |r| (r.round() as usize).clamp(2, 8));
+            let top = *counts.iter().max().unwrap_or(&0);
+            // a tie goes to the newest
+            let best = if counts[newest] == top { newest } else { (2..=8).max_by_key(|&i| counts[i]).unwrap_or(2) };
+            self.mode = Some(format!("{best}\u{d7}"));
         }
     }
 }
@@ -165,6 +170,134 @@ pub struct Proc {
     fg: FgTracker,
     fg_kind: Option<String>, // from PresentMon's frame type, e.g. "afmf"
     session: Session,
+    stut: Stutter,
+    diag: Diag,
+}
+
+/// For the debug log only: what PresentMon sends for the game in front, by
+/// frame type (0 unlabelled, 1 the game's own, 2 generated), every 10 seconds.
+#[derive(Default)]
+struct Diag {
+    start: f64,
+    n: [u32; 3],     // frames
+    an: [u32; 3],    // ... with an animation error value
+    asum: [f64; 3],  // sum of its size, ms
+    amax: [f32; 3],  // biggest, ms (with its sign)
+    ms: f64,         // time covered, ms
+    disp: f64,       // on-screen time of frames that were shown, ms
+    dn: u32,
+    lat: [u32; 3],   // frames whose latency came from: nowhere, PC latency, display latency
+}
+
+// ---- stutters ----------------------------------------------------------------------------
+//
+// A stutter is a real frame that takes over `mult` times the average of the
+// last 2 seconds and at least `add` ms more (with frame generation, a gap
+// between frames on screen judged the same way). Two slow frames in a row
+// count once. Every stutter counts, starting, loading and menus included.
+
+/// The stutter warning's setting, kept here so the frame thread needn't read
+/// the settings: mode (0 off, 1 count, 2 count and flash) * 16 + sensitivity
+/// (0 gentle, 1 normal, 2 strict).
+pub static STUT_CFG: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(2 * 16 + 1);
+/// Goes up by one with every stutter (any game), so the overlay redraws at once.
+pub static STUT_SEQ: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+#[derive(Default)]
+struct Stutter {
+    acc: f32,                    // ms since the last real frame, with frame generation
+    recent: VecDeque<(f64, f32)>, // (time, real frame ms), the last 2 seconds
+    sum: f32,
+    first: Option<f64>,
+    prev_hit: bool,
+    gaps: bool,                  // judging gaps on screen (frame generation on)
+    gen_at: f64,                 // when a generated frame was last seen
+    count: u32,
+    last_at: Option<f64>,
+    last_ms: f32,
+}
+
+/// One stutter, waiting to be given a likely cause.
+#[derive(Clone, Debug)]
+pub struct StutterEvent {
+    pub pid: u32,
+    pub unix_ms: i64,
+    pub ms: f32,       // the real frame's time
+    pub cpu_busy: f32, // that frame's CPU and GPU work, ms (NaN if unknown)
+    pub gpu_busy: f32,
+}
+
+fn events() -> &'static Mutex<Vec<StutterEvent>> {
+    static E: std::sync::OnceLock<Mutex<Vec<StutterEvent>>> = std::sync::OnceLock::new();
+    E.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+/// Stutters seen since the last call.
+pub fn take_stutters() -> Vec<StutterEvent> {
+    std::mem::take(&mut *events().lock().unwrap())
+}
+
+fn stutter_check(p: &mut Proc, pid: u32, f: &Frame, t: f64) {
+    // always judged, so History has the count even when the overlay's
+    // warning is off (the overlay only shows it when that is on)
+    let cfg = STUT_CFG.load(std::sync::atomic::Ordering::Relaxed);
+    let st = &mut p.stut;
+    if f.kind == 2 {
+        st.gen_at = t;
+    }
+    // With frame generation on, the game's own frames can't be picked out
+    // reliably (PresentMon doesn't always label generated ones), and a guess
+    // that's wrong turns normal frames into stutters. A real hitch always
+    // leaves a gap on screen, as nothing new can be generated until the
+    // late frame arrives, so the gaps between frames shown are judged.
+    let gaps = p.fg.active || t - st.gen_at < 3.0;
+    if gaps != st.gaps {
+        st.gaps = gaps;
+        st.recent.clear();
+        st.sum = 0.0;
+        st.acc = 0.0;
+        st.prev_hit = false;
+    }
+    let real = if gaps {
+        if f.disp.is_finite() && f.disp > 0.0 { f.disp } else { f.ms }
+    } else {
+        let r = st.acc + f.ms;
+        st.acc = 0.0;
+        r
+    };
+    let first = *st.first.get_or_insert(t);
+    while let Some(&(ot, ov)) = st.recent.front() {
+        if ot < t - 2.0 {
+            st.recent.pop_front();
+            st.sum -= ov;
+        } else {
+            break;
+        }
+    }
+    let (mult, add) = match cfg % 16 { 0 => (3.0, 15.0), 2 => (1.5, 6.0), _ => (2.0, 10.0) };
+    // every stutter counts: starting, loading, menus and play alike
+    let _ = first;
+    if st.recent.len() >= 20 {
+        let avg = st.sum / st.recent.len() as f32;
+        {
+            let hit = real > (avg * mult).max(avg + add);
+            if hit && !st.prev_hit {
+                st.count += 1;
+                st.last_at = Some(t);
+                st.last_ms = real;
+                STUT_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let unix_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_millis() as i64).unwrap_or(0);
+                let mut e = events().lock().unwrap();
+                if e.len() < 500 {
+                    e.push(StutterEvent { pid, unix_ms, ms: real, cpu_busy: f.cpu_busy, gpu_busy: f.gpu_busy });
+                }
+            }
+            st.prev_hit = hit;
+        }
+    }
+    st.recent.push_back((t, real));
+    st.sum += real;
 }
 
 #[derive(Default)]
@@ -199,6 +332,8 @@ pub fn push(pid: u32, app: &str, mut f: Frame, type_text: &str) {
         fg: FgTracker::default(),
         fg_kind: None,
         session: Session::new(),
+        stut: Stutter::default(),
+        diag: Diag::default(),
     });
     if f.disp.is_finite() && f.disp > 0.0 {
         p.session.add(f.disp);
@@ -235,11 +370,61 @@ pub fn push(pid: u32, app: &str, mut f: Frame, type_text: &str) {
     if f.kind == 2 && p.fg_kind.is_none() && !type_text.is_empty() {
         p.fg_kind = Some(type_text.to_lowercase());
     }
+    stutter_check(p, pid, &f, arrival);
+    diag_frame(p, pid, &f, arrival);
     if p.frames.len() >= KEEP {
         p.frames.pop_front();
     }
     p.frames.push_back(f);
     p.last = Instant::now();
+}
+
+fn diag_frame(p: &mut Proc, pid: u32, f: &Frame, t: f64) {
+    if crate::foreground_pid() != pid {
+        p.diag = Diag::default();
+        return;
+    }
+    let d = &mut p.diag;
+    if d.start == 0.0 {
+        d.start = t;
+    }
+    let k = (f.kind as usize).min(2);
+    d.n[k] += 1;
+    d.ms += f.ms as f64;
+    if f.disp.is_finite() && f.disp > 0.0 {
+        d.disp += f.disp as f64;
+        d.dn += 1;
+    }
+    d.lat[(f.lat_src as usize).min(2)] += 1;
+    if f.anim.is_finite() {
+        d.an[k] += 1;
+        d.asum[k] += f.anim.abs() as f64;
+        if f.anim.abs() > d.amax[k].abs() {
+            d.amax[k] = f.anim;
+        }
+    }
+    if t - d.start < 10.0 {
+        return;
+    }
+    let total: u32 = d.n.iter().sum();
+    // the game's own frames: labelled ones, else (frame generation on, no
+    // labels) the ones PresentMon gave an animation error, else all
+    let real = if d.n[1] + d.n[2] > 0 { d.n[1] } else if p.fg.active && d.an[0] > 0 { d.an[0] } else { d.n[0] };
+    let fmt = |i: usize| {
+        if d.an[i] == 0 {
+            format!("{} frames, anim none", d.n[i])
+        } else {
+            format!("{} frames, anim on {} avg {:.2} worst {:+.2} ms", d.n[i], d.an[i], d.asum[i] / d.an[i] as f64, d.amax[i])
+        }
+    };
+    crate::log(&format!(
+        "anim check {}: FG {} | game's own: {} | generated: {} | unlabelled: {} | game frame {:.2} ms, on screen {:.2} ms | latency: PC latency on {}, display latency on {}, none on {}",
+        p.name, p.fg.mode.clone().filter(|_| p.fg.active).unwrap_or_else(|| "off".into()),
+        fmt(1), fmt(2), fmt(0),
+        if real > 0 { d.ms / real as f64 } else { 0.0 },
+        if d.dn > 0 { d.disp / d.dn as f64 } else if total > 0 { d.ms / total as f64 } else { 0.0 },
+        d.lat[1], d.lat[2], d.lat[0]));
+    *d = Diag { start: t, ..Diag::default() };
 }
 
 /// What the overlay shows about the game's frames.
@@ -253,6 +438,7 @@ pub struct Stats {
     pub low1: Option<f64>,
     pub low01: Option<f64>,
     pub lat: Option<f64>,
+    pub lat_src: u8,            // where the latest latency came from: 1 Reflex (LAT), 2 PresentMon (LAT*)
     pub spike: f64,             // the longest shown frame in the last half second, ms
     pub gpu_busy: Option<f64>,  // ms, last half second
     pub cpu_busy: Option<f64>,
@@ -260,15 +446,21 @@ pub struct Stats {
     pub session_s: u64,         // play time, seconds
     pub session_avg: Option<f64>,
     pub session_low1: Option<f64>,
-    pub fg: Option<String>,     // "4×", "2×", "D" (dynamic)
+    pub fg: Option<String>,     // "4×", "3×", "2×": the multiplier in use now
     pub fg_name: Option<String>, // "DLSS Multi Frame Generation", ...
+    pub stutters: u32,          // this session
+    pub stutter_ago: Option<f64>, // seconds since the last one
+    pub stutter_ms: f32,
+    pub anim: Option<f64>,      // worst animation error in the last second, ms (+ too soon, - too late),
+                                // the game's own frames only
+    pub anim_pct: Option<f64>,  // the same, as a share of the game's own frame time, %
+    pub anim_avg: Option<f64>,  // the average size over the last second, ms
+    pub anim_avg_pct: Option<f64>, // ... as a share of the game's own frame time, %
 }
 
 /// The frame time graph: points (time, ms), oldest first.
 #[derive(Clone, Default)]
 pub struct Graph {
-    pub t0: f64,
-    pub t1: f64,
     pub shown: Vec<(f64, f32)>,
     pub rendered: Vec<(f64, f32)>,
 }
@@ -378,6 +570,7 @@ fn analyse(p: &mut Proc, pid: u32) -> Option<Stats> {
     // shown frame time, last half second
     let (mut ssum, mut sn) = (0.0f64, 0usize);
     let (mut lsum, mut ln) = (0.0f64, 0usize);
+    let mut lat_src = 0u8;
     let mut spike = 0.0f64;
     let (mut gb, mut gbn, mut cb, mut cbn) = (0.0f64, 0usize, 0.0f64, 0usize);
     // with frame generation on, GPU and CPU busy come from the game's own
@@ -401,6 +594,9 @@ fn analyse(p: &mut Proc, pid: u32) -> Option<Stats> {
         }
         sn += 1;
         if f.lat.is_finite() {
+            if ln == 0 {
+                lat_src = f.lat_src;
+            }
             lsum += f.lat as f64;
             ln += 1;
         }
@@ -424,7 +620,7 @@ fn analyse(p: &mut Proc, pid: u32) -> Option<Stats> {
     let fg_on = p.fg.active;
     let fg_name = fg_on.then(|| {
         let mult = p.fg.mode.clone().unwrap_or_default();
-        let multi = mult == "D" || mult.trim_end_matches('\u{d7}').parse::<u32>().map_or(false, |m| m > 2);
+        let multi = mult.trim_end_matches('\u{d7}').parse::<u32>().map_or(false, |m| m > 2);
         match p.fg_kind.as_deref() {
             Some(k) if k.contains("afmf") => "AMD Fluid Motion Frames".to_string(),
             Some(k) if k.contains("xefg") || k.contains("intel") => "Intel XeSS Frame Generation".to_string(),
@@ -454,6 +650,32 @@ fn analyse(p: &mut Proc, pid: u32) -> Option<Stats> {
         }.to_string()),
         _ => None,
     };
+    // animation error, from the last second of the game's own frames (with
+    // frame generation on, PresentMon only gives it for those): the worst one,
+    // kept with its sign, and the average size. Each is also given as a share
+    // of the game's own frame time (FG off: the worst against its own frame).
+    let fg_real = fg_on && rendered > 0.0;
+    let game_ms = if fg_real { 1000.0 / rendered } else if displayed > 0.0 { 1000.0 / displayed } else { 16.7 };
+    let (mut aw, mut apct, mut asum, mut an, mut at) = (f32::NAN, -1.0f64, 0.0f64, 0usize, 0.0f64);
+    for idx in (0..fr.len()).rev() {
+        let f = &fr[idx];
+        if f.anim.is_finite() && (!fg_real || is_real(fr, idx, reflex, thr)) {
+            let base = if fg_real { game_ms } else { shown_ms(f) as f64 };
+            let pc = if base > 0.05 { f.anim.abs() as f64 / base * 100.0 } else { 0.0 };
+            // the most noticeable one: biggest next to its frame time
+            if !aw.is_finite() || pc > apct {
+                aw = f.anim;
+                apct = pc;
+            }
+            asum += f.anim.abs() as f64;
+            an += 1;
+        }
+        at += f.ms as f64;
+        if at >= 1000.0 {
+            break;
+        }
+    }
+    let aavg = (an > 0).then(|| asum / an as f64);
     let ses = &p.session;
     Some(Stats {
         pid,
@@ -465,14 +687,23 @@ fn analyse(p: &mut Proc, pid: u32) -> Option<Stats> {
         session_low1: ses.low1(),
         exe: p.name.clone(),
         fps: displayed,
-        ft: if sn > 0 { ssum / sn as f64 } else { 1000.0 / displayed },
+        // over the same last second as the FPS, so the two always agree
+        ft: if displayed > 0.0 { 1000.0 / displayed } else if sn > 0 { ssum / sn as f64 } else { 16.7 },
         rendered: fg_on.then_some(rendered),
         low1: low(&win, 1.0),
         low01: low(&win, 0.1),
         lat: (ln > 0).then(|| lsum / ln as f64),
+        lat_src,
         spike,
         fg: if fg_on { p.fg.mode.clone() } else { None },
         fg_name,
+        stutters: p.stut.count,
+        stutter_ago: p.stut.last_at.map(|t| (now() - t).max(0.0)),
+        stutter_ms: p.stut.last_ms,
+        anim: aw.is_finite().then_some(aw as f64),
+        anim_pct: (aw.is_finite() && apct >= 0.0).then_some(apct.min(999.0)),
+        anim_avg: aavg,
+        anim_avg_pct: aavg.map(|v| (v / game_ms * 100.0).min(999.0)),
     })
 }
 
@@ -487,7 +718,7 @@ fn graph_of(p: &Proc, _span: f64) -> Graph {
     let t1 = graph_now();
     let fr = &p.frames;
     let n = SAMPLES as f64;
-    let mut g = Graph { t0: 0.0, t1: n, ..Default::default() };
+    let mut g = Graph::default();
     let shown_ok = |f: &Frame| f.disp.is_finite() || f.kind != 2;
     // frames let out so far
     let mut endi = fr.len();
@@ -609,6 +840,10 @@ pub fn active_apps() -> Vec<(String, f64)> {
     v
 }
 
+/// The game being measured right now (0 for none): the GPU readings follow
+/// the graphics card this process draws on.
+pub static GAME_PID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
 /// The game in front: the foreground window's process if it is presenting,
 /// else the game picked last time, else whatever presents the most right
 /// now. Apps on the ignore list never count.
@@ -645,6 +880,7 @@ pub fn current(span: f64) -> (Option<Stats>, Option<Graph>, String) {
     if let Some(p) = pick {
         LAST.store(p, std::sync::atomic::Ordering::Relaxed);
     }
+    GAME_PID.store(pick.unwrap_or(0), std::sync::atomic::Ordering::Relaxed);
     let status = s.status.clone();
     let Some(pid) = pick else { return (None, None, status) };
     let p = s.procs.get_mut(&pid).unwrap();

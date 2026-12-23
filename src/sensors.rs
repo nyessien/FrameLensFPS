@@ -39,9 +39,10 @@ pub struct Readings {
     pub mem_clk: Option<f64>,    // MHz
     pub gpu_fan: Option<f64>,    // percent
     pub limit: Option<String>,   // why the GPU isn't boosting higher
-    pub pin_w: Option<f64>,      // 16-pin connector power, W
-    pub pin_v: Option<f64>,      // 16-pin connector voltage, V
+    pub pin_w: Option<f64>,      // the card's power cables, all plugs together, W
+    pub pin_v: Option<f64>,      // the card's power cables, the lowest plug's voltage, V
     pub cpu_max: Option<f64>,    // the busiest single core, percent
+    pub threads: Vec<f64>,       // each logical processor (thread), percent busy
     pub cpu_clk: Option<f64>,    // MHz, the fastest core right now
     pub cpu_clk_avg: Option<f64>, // MHz, the cores' average (while awake)
     pub sys_pwr: Option<f64>,    // the whole PC at the wall, W (estimated)
@@ -50,6 +51,91 @@ pub struct Readings {
     pub case_fans: Option<f64>,  // RPM, average
     pub free_gb: Option<f64>,    // free space on the system drive
     pub disk_gb: Option<f64>,
+    pub ram_temp: Option<f64>,   // the hottest memory stick, from HWiNFO
+    pub ram_read: Option<f64>,   // memory read bandwidth, in HWiNFO's unit
+    pub ram_write: Option<f64>,  // memory write bandwidth, in HWiNFO's unit
+    pub battery: Option<f64>,    // percent left (laptops and handhelds)
+    pub ping: Option<f64>,       // ms, to the game server (or 1.1.1.1)
+    pub jitter: Option<f64>,     // ms
+    pub loss: Option<f64>,       // percent of pings with no answer
+}
+
+// ---- battery (laptops and handhelds) -----------------------------------------------
+//
+// Windows' own battery report (CallNtPowerInformation, SystemBatteryState):
+// the charge left, whether it's plugged in, and how fast it's draining.
+
+/// (percent left, watts drawn from the battery while unplugged, plugged in)
+#[derive(Clone, Copy, Default)]
+pub struct Battery {
+    pub pct: f64,
+    pub watts: Option<f64>,
+    pub plugged: bool,
+    pub charging: bool,
+}
+
+#[repr(C)]
+#[derive(Default)]
+struct BatteryState {
+    ac: u8,
+    present: u8,
+    charging: u8,
+    discharging: u8,
+    spare: [u8; 3],
+    tag: u8,
+    max: u32,
+    left: u32,
+    rate: i32, // mW, below 0 while draining
+    est: u32,
+    alert1: u32,
+    alert2: u32,
+}
+
+/// The battery right now, or None on a PC without one.
+pub fn battery() -> Option<Battery> {
+    type Call = unsafe extern "system" fn(i32, *const std::ffi::c_void, u32, *mut std::ffi::c_void, u32) -> i32;
+    static F: std::sync::OnceLock<Option<Call>> = std::sync::OnceLock::new();
+    let f = (*F.get_or_init(|| unsafe {
+        use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+        let lib = LoadLibraryW(wide("powrprof.dll").as_ptr());
+        if lib.is_null() {
+            return None;
+        }
+        GetProcAddress(lib, b"CallNtPowerInformation\0".as_ptr()).map(|p| std::mem::transmute::<_, Call>(p))
+    }))?;
+    let mut b = BatteryState::default();
+    let ok = unsafe { f(5, std::ptr::null(), 0, &mut b as *mut _ as *mut _, std::mem::size_of::<BatteryState>() as u32) };
+    if ok != 0 || b.present == 0 || b.max == 0 {
+        return None;
+    }
+    let pct = (b.left as f64 / b.max as f64 * 100.0).clamp(0.0, 100.0);
+    let watts = (b.rate < 0 && b.rate > -500_000).then(|| -b.rate as f64 / 1000.0);
+    Some(Battery { pct, watts, plugged: b.ac != 0, charging: b.charging != 0 })
+}
+
+/// Whether this PC runs on a battery at all (looked up once).
+pub fn has_battery() -> bool {
+    static H: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *H.get_or_init(|| battery().is_some())
+}
+
+/// What goes after the battery's percentage: the drain while unplugged, or
+/// a plug sign while charging.
+pub fn battery_extra() -> String {
+    match battery() {
+        Some(b) if b.plugged => if b.charging { " \u{2191}".into() } else { String::new() },
+        Some(Battery { watts: Some(w), .. }) => format!(" {w:.0} W"),
+        _ => String::new(),
+    }
+}
+
+/// The unit HWiNFO gives the memory bandwidth in ("Gbps" or "GB/s"), shown as it is
+/// so the figure matches HWiNFO's own window.
+static RAM_BW_UNIT: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+
+pub fn ram_bw_unit() -> String {
+    let u = RAM_BW_UNIT.lock().unwrap().clone();
+    if u.is_empty() { "GB/s".into() } else { u }
 }
 
 /// What the PC is, for the app's hardware cards and the alert limits.
@@ -396,14 +482,17 @@ fn null_dev() -> Dev {
 
 // ---- shared memory (read only) ----------------------------------------------
 
-struct Shm {
+pub(crate) struct Shm {
     h: HANDLE,
     base: *const u8,
     size: usize,
 }
 
+// the view is only ever read, and each user keeps it behind a lock
+unsafe impl Send for Shm {}
+
 impl Shm {
-    fn open(name: &str) -> Option<Shm> {
+    pub(crate) fn open(name: &str) -> Option<Shm> {
         unsafe {
             let h = OpenFileMappingW(FILE_MAP_READ, 0, wide(name).as_ptr());
             if h.is_null() {
@@ -422,7 +511,7 @@ impl Shm {
     fn ok(&self, off: usize, n: usize) -> bool {
         off + n <= self.size
     }
-    fn u32(&self, off: usize) -> u32 {
+    pub(crate) fn u32(&self, off: usize) -> u32 {
         if !self.ok(off, 4) {
             return 0;
         }
@@ -461,7 +550,12 @@ impl Shm {
         }
         let b = unsafe { std::slice::from_raw_parts(self.base.add(off), max) };
         let end = b.iter().position(|&c| c == 0).unwrap_or(max);
-        String::from_utf8_lossy(&b[..end]).trim().to_string()
+        // HWiNFO writes in the older Windows encoding ("°C" as one byte), so
+        // text that isn't valid UTF-8 is read byte by byte instead
+        match std::str::from_utf8(&b[..end]) {
+            Ok(t) => t.trim().to_string(),
+            Err(_) => b[..end].iter().map(|&c| c as char).collect::<String>().trim().to_string(),
+        }
     }
 }
 
@@ -474,11 +568,89 @@ impl Drop for Shm {
     }
 }
 
+/// One power cable plug on the graphics card, as HWiNFO64 names it.
+#[derive(Clone, Copy)]
+struct Plug {
+    pins: u8, // 16 (12V-2x6 / 12VHPWR), 8 or 6
+    n: u8,    // which plug of that kind (#1, #2...)
+    v: Option<usize>,
+    w: Option<usize>,
+}
+
+/// The card's power cables, worked out from what it reports: what to call
+/// them ("16-pin", "2 x 8-pin", "8-pin + 6-pin") and what they're rated for
+/// together, W (16-pin 600, 8-pin 150, 6-pin 75; the slot's 75 not included).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Cables {
+    pub name: String,
+    pub short: String,
+    pub rated: f64,
+}
+
+static CABLES: std::sync::Mutex<Option<Cables>> = std::sync::Mutex::new(None);
+
+/// The card's power cables, once its readings have been seen.
+pub fn cables() -> Option<Cables> {
+    CABLES.lock().unwrap().clone()
+}
+
+/// A graphics chip with no power cable at all: built into the processor, or
+/// a laptop's (it takes its power from the board).
+pub fn no_cables() -> bool {
+    crate::winsens::main_adapter().map_or(false, |a| {
+        let n = a.name.to_lowercase();
+        n.contains("laptop") || n.contains("mobile") || n.contains("max-q")
+            || (a.vendor != 0x10DE && a.vram < 512 * 1024 * 1024)
+            || n.contains("radeon(tm) graphics") || n.contains("radeon graphics") || n.contains("uhd graphics")
+            || n.contains("iris") || n.contains("780m") || n.contains("880m") || n.contains("890m")
+    })
+}
+
+/// A power reading's plug, from its label: "GPU 16-pin HVPWR Power",
+/// "GPU 8-pin #2 Input Voltage", "PCIe 6-pin Power"... (the slot's +12V is not a cable).
+fn plug_of(label: &str) -> Option<(u8, u8)> {
+    if label.contains("pcie +12v") || label.contains("slot") {
+        return None;
+    }
+    let pins = if label.contains("16-pin") || label.contains("16 pin") || label.contains("12vhpwr") || label.contains("12v-2x6") || label.contains("hvpwr") {
+        16
+    } else if label.contains("8-pin") || label.contains("8 pin") {
+        8
+    } else if label.contains("6-pin") || label.contains("6 pin") {
+        6
+    } else {
+        return None;
+    };
+    let n = label.find('#').and_then(|i| label[i + 1..].chars().next()).and_then(|c| c.to_digit(10)).unwrap_or(1) as u8;
+    Some((pins, n))
+}
+
+fn cables_of(plugs: &[Plug]) -> Option<Cables> {
+    let mut kinds: Vec<(u8, usize)> = Vec::new();
+    for pins in [16u8, 8, 6] {
+        let mut ns: Vec<u8> = plugs.iter().filter(|p| p.pins == pins).map(|p| p.n).collect();
+        ns.sort();
+        ns.dedup();
+        if !ns.is_empty() {
+            kinds.push((pins, ns.len()));
+        }
+    }
+    if kinds.is_empty() {
+        return None;
+    }
+    let part = |(pins, k): &(u8, usize)| if *k > 1 { format!("{k} \u{d7} {pins}-pin") } else { format!("{pins}-pin") };
+    let name = kinds.iter().map(part).collect::<Vec<_>>().join(" + ");
+    let short = if kinds.len() == 1 { format!("{}-pin", kinds[0].0) } else { "Cables".to_string() };
+    let rated = kinds.iter().map(|(p, k)| *k as f64 * match p { 16 => 600.0, 8 => 150.0, _ => 75.0 }).sum();
+    Some(Cables { name, short, rated })
+}
+
 /// Where each temperature sits in a shared memory block (found by its label).
 #[derive(Default)]
 struct Offs {
     pin_v: Option<usize>,
     pin_w: Option<usize>,
+    plugs: Vec<Plug>,             // each power cable plug on the card
     cpu_clk: Vec<usize>,          // each core's clock
     cpu_clk_avg: Option<usize>,   // "Core Clocks (avg)"
     pump: Option<usize>,
@@ -496,6 +668,11 @@ struct Offs {
     gpu_clk: Option<usize>,
     mem_clk: Option<usize>,
     gpu_fan: Option<usize>,
+    // the memory sticks (DDR5 sticks report their own temperature) and the
+    // memory controller's read and write bandwidth
+    ram_t: Vec<usize>,
+    ram_rd: Option<usize>,
+    ram_wr: Option<usize>,
 }
 
 const CPU_TEMP_LABELS: [&str; 6] = ["cpu (tctl/tdie)", "cpu package", "cpu die (average)",
@@ -508,18 +685,24 @@ fn hwinfo_scan(s: &Shm) -> Offs {
     let (so, ss, sn) = (s.u32(20) as usize, s.u32(24) as usize, (s.u32(28) as usize).min(512));
     let (ro, rs, rn) = (s.u32(32) as usize, s.u32(36) as usize, (s.u32(40) as usize).min(8192));
     let sensors: Vec<String> = (0..sn).map(|i| s.text(so + i * ss + 8, 128)).collect();
-    // the NVIDIA card's sensor (an integrated Radeon may be listed first)
+    // the main card's sensor: the one named like the card Windows calls the
+    // main one, else a dedicated card (built-in graphics may be listed first)
+    let main = crate::winsens::main_adapter().map(|a| short_name(&a.name).to_lowercase()).unwrap_or_default();
     let gpu = sensors
         .iter()
         .filter(|n| n.to_uppercase().starts_with("GPU ["))
         .max_by_key(|n| {
             let l = n.to_lowercase();
-            (l.contains("nvidia") || l.contains("geforce") || l.contains("rtx")) as u8
+            let named = !main.is_empty() && l.contains(&main);
+            let dedicated = l.contains("nvidia") || l.contains("geforce") || l.contains("rtx") || l.contains(" rx ")
+                || l.contains("radeon rx") || l.contains("arc(tm) a") || l.contains("arc(tm) b") || l.contains("arc a") || l.contains("arc b");
+            (named as u8) * 2 + dedicated as u8
         })
         .cloned()
         .unwrap_or_default();
     let mut o = Offs::default();
     let (mut cpu_rank, mut hot_rank, mut mem_rank, mut pwr_rank) = (99usize, 99usize, 99usize, 99usize);
+    let mut gpu_pwr_rank = 99usize;
     for i in 0..rn {
         let b = ro + i * rs;
         let kind = s.u32(b);
@@ -527,28 +710,69 @@ fn hwinfo_scan(s: &Shm) -> Offs {
             let sensor = sensors.get(s.u32(b + 4) as usize).cloned().unwrap_or_default();
             let ls = sensor.to_lowercase();
             let label = s.text(b + 12, 128).to_lowercase();
-            let is_gpu = ls.contains("nvidia") || ls.contains("geforce") || ls.contains("rtx") || ls.starts_with("gpu [");
-            let pin = label.contains("16-pin") || label.contains("16 pin") || label.contains("12vhpwr") || label.contains("12v-2x6");
-            // 16-pin (12V-2x6) connector of the NVIDIA card: voltage and power
-            if is_gpu && pin && kind == 2 && o.pin_v.is_none() {
-                o.pin_v = Some(b + 284);
-            }
-            if is_gpu && pin && kind == 5 && o.pin_w.is_none() {
-                o.pin_w = Some(b + 284);
+            let is_gpu = ls.contains("nvidia") || ls.contains("geforce") || ls.contains("rtx") || ls.starts_with("gpu [")
+                || ls.contains("radeon") || ls.contains("arc");
+            // the card's power cable plugs, whatever kind it has (16-pin, 8-pin,
+            // 6-pin, several): each plug's voltage and power
+            if is_gpu && (kind == 2 || kind == 5) {
+                if let Some((pins, n)) = plug_of(&label) {
+                    let at = match o.plugs.iter().position(|p| p.pins == pins && p.n == n) {
+                        Some(i) => i,
+                        None => {
+                            o.plugs.push(Plug { pins, n, v: None, w: None });
+                            o.plugs.len() - 1
+                        }
+                    };
+                    let p = &mut o.plugs[at];
+                    if kind == 2 {
+                        p.v.get_or_insert(b + 284);
+                    } else {
+                        p.w.get_or_insert(b + 284);
+                    }
+                }
             }
             // the NVIDIA card's own readings
             if !gpu.is_empty() && sensor == gpu {
                 let v = b + 284;
                 match (kind, label.as_str()) {
-                    (1, "gpu temperature") => { o.gpu_t.get_or_insert(v); }
-                    (7, "gpu core load") => { o.gpu_load.get_or_insert(v); }
+                    // NVIDIA, AMD and Intel name some readings differently
+                    (1, "gpu temperature" | "gpu core temperature") => { o.gpu_t.get_or_insert(v); }
+                    (7, "gpu core load" | "gpu utilization" | "gpu usage" | "gpu d3d usage" | "gpu load") => { o.gpu_load.get_or_insert(v); }
                     (_, "gpu memory allocated") => o.vram_mb = Some(v),
-                    (_, "gpu d3d memory dedicated") => { o.vram_mb.get_or_insert(v); }
-                    (5, "gpu power") => { o.gpu_pwr.get_or_insert(v); }
-                    (6, "gpu clock") => { o.gpu_clk.get_or_insert(v); }
+                    (_, "gpu d3d memory dedicated" | "gpu memory usage" | "gpu memory used") => { o.vram_mb.get_or_insert(v); }
+                    (5, "gpu power" | "total board power (tbp)" | "total board power" | "gpu asic power" | "gpu ppt"
+                        | "total graphics power" | "gpu total power" | "gpu package power") => {
+                        // the whole card first, the chip alone after
+                        let r = match label.as_str() {
+                            "gpu power" | "total board power (tbp)" | "total board power" | "total graphics power" | "gpu total power" => 0,
+                            _ => 1,
+                        };
+                        if o.gpu_pwr.is_none() || r < gpu_pwr_rank {
+                            o.gpu_pwr = Some(v);
+                            gpu_pwr_rank = r;
+                        }
+                    }
+                    (6, "gpu clock" | "gpu core clock" | "gpu gfx clock") => { o.gpu_clk.get_or_insert(v); }
                     (6, "gpu memory clock") => { o.mem_clk.get_or_insert(v); }
                     (7 | 8, l) if l.starts_with("gpu fan") => { o.gpu_fan.get_or_insert(v); }
                     _ => {}
+                }
+            }
+            // memory sticks: "SPD Hub Temperature" under each DIMM, or a DIMM temperature
+            let dimm = ls.contains("dimm") || ls.contains("ddr5") || ls.contains("ddr4") || ls.contains("spd");
+            if kind == 1 && !is_gpu && !label.contains("gpu")
+                && (label.contains("spd hub") || label.starts_with("dimm") || (dimm && label.contains("temperature"))) {
+                o.ram_t.push(b + 284);
+            }
+            // memory bandwidth: "DRAM Read Bandwidth", "DRAM Write Bandwidth"
+            if !is_gpu && label.contains("bandwidth") && (label.contains("dram") || label.contains("memory"))
+                && !label.contains("vram") && !label.contains("gpu") {
+                let unit = s.text(b + 268, 16);
+                if label.contains("read") && o.ram_rd.is_none() {
+                    o.ram_rd = Some(b + 284);
+                    *RAM_BW_UNIT.lock().unwrap() = unit;
+                } else if label.contains("write") && o.ram_wr.is_none() {
+                    o.ram_wr = Some(b + 284);
                 }
             }
             // the CPU's clocks: each core ("Core 3 Clock (perf #2/2)") and their
@@ -727,12 +951,16 @@ fn temp(v: f64) -> Option<f64> {
 pub struct Sampler {
     nvml: Option<Nvml>,
     nvml_tried: Option<Instant>,
+    card: String, // the graphics card the readings were last described for
+    adl: Option<crate::amd::Adl>,
+    adl_tried: Option<Instant>,
     hw: Option<(Shm, Offs)>,
     ab: Option<(Shm, Offs)>,
     gz: Option<(Shm, GpuZ)>,
     drive: Option<Drive>,
     drive_tried: bool,
     cores_prev: Vec<(i64, i64)>, // per core (idle, total)
+    threads_now: Vec<f64>,       // each thread's use over the last interval
     disk: Option<(f64, f64)>,
     disk_t: Option<Instant>,
     logged: Option<String>,
@@ -742,6 +970,61 @@ pub struct Sampler {
 
 fn ft(f: FILETIME) -> u64 {
     ((f.dwHighDateTime as u64) << 32) | f.dwLowDateTime as u64
+}
+
+/// Each CPU thread's use, checked four times a second on a thread of its own
+/// so the overlay's thread bars can move like Steam's: percent busy, one per
+/// logical processor. Uses Windows' per processor counters only.
+pub fn thread_loads() -> Vec<f64> {
+    static S: std::sync::OnceLock<std::sync::Mutex<Vec<f64>>> = std::sync::OnceLock::new();
+    let m = S.get_or_init(|| {
+        std::thread::spawn(|| {
+            let mut prev: Vec<(i64, i64)> = Vec::new();
+            loop {
+                if let Some(now) = cpu_times() {
+                    if prev.len() == now.len() {
+                        let v: Vec<f64> = prev.iter().zip(&now).map(|(a, b)| {
+                            let (di, dt) = (b.0 - a.0, b.1 - a.1);
+                            if dt > 0 { (100.0 * (1.0 - di as f64 / dt as f64)).clamp(0.0, 100.0) } else { 0.0 }
+                        }).collect();
+                        if let Some(s) = S.get() {
+                            *s.lock().unwrap() = v;
+                        }
+                    }
+                    prev = now;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(250));
+            }
+        });
+        std::sync::Mutex::new(Vec::new())
+    });
+    let v = m.lock().unwrap().clone();
+    // for testing the layout on a PC with fewer threads
+    if let Some(n) = std::env::var("FLFPS_FAKE_THREADS").ok().and_then(|n| n.parse::<usize>().ok()) {
+        if !v.is_empty() {
+            return (0..n).map(|i| v[i % v.len()] * (((i * 37) % 11) as f64 / 10.0)).collect();
+        }
+    }
+    v
+}
+
+/// Each logical processor's (idle, total) time so far.
+fn cpu_times() -> Option<Vec<(i64, i64)>> {
+    type Query = unsafe extern "system" fn(u32, *mut c_void, u32, *mut u32) -> i32;
+    static Q: std::sync::OnceLock<Option<usize>> = std::sync::OnceLock::new();
+    let q = (*Q.get_or_init(|| unsafe {
+        let lib = LoadLibraryW(wide("ntdll.dll").as_ptr());
+        GetProcAddress(lib, b"NtQuerySystemInformation\0".as_ptr()).map(|p| p as usize)
+    }))?;
+    let q: Query = unsafe { std::mem::transmute(q) };
+    let mut buf = vec![0u8; 48 * 256];
+    let mut got = 0u32;
+    if unsafe { q(8, buf.as_mut_ptr() as *mut c_void, buf.len() as u32, &mut got) } != 0 {
+        return None;
+    }
+    let n = got as usize / 48;
+    let rd = |o: usize| i64::from_le_bytes(buf[o..o + 8].try_into().unwrap());
+    Some((0..n).map(|i| (rd(i * 48), rd(i * 48 + 8) + rd(i * 48 + 16))).collect())
 }
 
 impl Sampler {
@@ -764,13 +1047,15 @@ impl Sampler {
         let rd = |o: usize| i64::from_le_bytes(buf[o..o + 8].try_into().unwrap());
         let now: Vec<(i64, i64)> = (0..n).map(|i| (rd(i * 48), rd(i * 48 + 8) + rd(i * 48 + 16))).collect();
         let mut best: Option<f64> = None;
+        self.threads_now.clear();
         if self.cores_prev.len() == now.len() {
             for (a, b) in self.cores_prev.iter().zip(&now) {
                 let (di, dt) = (b.0 - a.0, b.1 - a.1);
+                let u = if dt > 0 { (100.0 * (1.0 - di as f64 / dt as f64)).clamp(0.0, 100.0) } else { 0.0 };
                 if dt > 0 {
-                    let u = (100.0 * (1.0 - di as f64 / dt as f64)).clamp(0.0, 100.0);
                     best = Some(best.map_or(u, |x: f64| x.max(u)));
                 }
+                self.threads_now.push(u);
             }
         }
         self.cores_prev = now;
@@ -778,7 +1063,7 @@ impl Sampler {
     }
 
     pub fn new() -> Sampler {
-        Sampler { nvml: None, nvml_tried: None, hw: None, ab: None, gz: None, drive: None, drive_tried: false, cores_prev: Vec::new(), disk: None, disk_t: None, logged: None, scanned: None, cpu_prev: None }
+        Sampler { nvml: None, nvml_tried: None, card: String::new(), adl: None, adl_tried: None, hw: None, ab: None, gz: None, drive: None, drive_tried: false, cores_prev: Vec::new(), threads_now: Vec::new(), disk: None, disk_t: None, logged: None, scanned: None, cpu_prev: None }
     }
 
     pub fn read(&mut self) -> Readings {
@@ -791,8 +1076,57 @@ impl Sampler {
             self.nvml = Nvml::open();
         }
         let mut rn = Readings::default();
-        if let Some(n) = &self.nvml {
+        // NVIDIA's library only for an NVIDIA card in use: on a laptop whose
+        // game runs on the built-in graphics, asking would wake the sleeping
+        // NVIDIA chip (and drain the battery)
+        let main = crate::winsens::main_adapter();
+        let make = main.as_ref().map(|a| a.make()).unwrap_or("");
+        let use_nvml = make == "NVIDIA" || make.is_empty();
+        if let (Some(n), true) = (&self.nvml, use_nvml) {
             n.read(&mut rn);
+        }
+        // the card changed (the game moved to the other GPU of a laptop):
+        // its name, memory and driver for the headings
+        if let Some(a) = &main {
+            if self.card != a.name && !self.card.is_empty() {
+                let mut hw = hardware().lock().unwrap();
+                hw.gpu_full = a.name.clone();
+                hw.driver = a.driver.clone();
+                hw.gpu_vram_gb = (a.vram > 0).then(|| (a.vram as f64 / 1024f64.powi(3)).round());
+                hw.gpu_power_limit = None;
+                if let (Some(n), true) = (&self.nvml, use_nvml) {
+                    n.describe(&mut hw);
+                }
+            }
+            self.card = a.name.clone();
+        }
+        // an AMD card: AMD's own driver library, the counterpart of NVML
+        if main.as_ref().map_or(false, |a| a.make() == "AMD") {
+            if self.adl.is_none() && self.adl_tried.map_or(true, |t| t.elapsed() > Duration::from_secs(60)) {
+                self.adl_tried = Some(Instant::now());
+                self.adl = crate::amd::Adl::open();
+            }
+            if let Some(a) = &self.adl {
+                let v = a.read();
+                rn.gpu_util = rn.gpu_util.or(v.util);
+                rn.gpu_temp = rn.gpu_temp.or(v.temp);
+                rn.gpu_hot = rn.gpu_hot.or(v.hot);
+                rn.gpu_mem_t = rn.gpu_mem_t.or(v.mem_t);
+                rn.gpu_power = rn.gpu_power.or(v.power);
+                rn.gpu_clk = rn.gpu_clk.or(v.clk);
+                rn.mem_clk = rn.mem_clk.or(v.mem_clk);
+                rn.gpu_fan = rn.gpu_fan.or(v.fan);
+            }
+        }
+        // Windows' own readouts, any make: the last resort for each reading
+        let mut rw = Readings::default();
+        {
+            let w = crate::winsens::read();
+            rw.gpu_util = w.util;
+            rw.gpu_temp = w.temp;
+            rw.vram_used = w.vram_used;
+            rw.mem_clk = w.mem_clk;
+            rw.vram_total = w.vram_total;
         }
         // HWiNFO / Afterburner: opened and scanned every 10 s (so a sensor tool
         // started or closed later is noticed), read every time
@@ -819,8 +1153,9 @@ impl Sampler {
                 }
             }
             let first = self.logged.is_none();
-            let found = format!("sources: NVML {}, HWiNFO {}, GPU-Z {}",
+            let found = format!("sources: NVML {}, AMD ADL {}, HWiNFO {}, GPU-Z {}",
                                 if self.nvml.is_some() { "yes" } else { "no" },
+                                if self.adl.is_some() { "yes" } else { "no" },
                                 if self.hw.is_some() { "yes" } else { "no" },
                                 match &self.gz {
                                     Some((_, g)) => format!("yes (records of {} bytes, hotspot {}, memory temp {})",
@@ -855,8 +1190,19 @@ impl Sampler {
             rh.gpu_clk = rd(o.gpu_clk).filter(|v| *v < 10000.0);
             rh.mem_clk = rd(o.mem_clk).filter(|v| *v < 40000.0);
             rh.gpu_fan = o.gpu_fan.map(|v| s.f64(v)).filter(|v| (0.0..=100.0).contains(v));
-            rh.pin_v = rd(o.pin_v).filter(|v| *v > 5.0 && *v < 15.0);
-            rh.pin_w = rd(o.pin_w).filter(|v| *v < 1000.0);
+            // the cables: the lowest plug's voltage (the one sagging matters),
+            // and all plugs' power together
+            let _ = (o.pin_v, o.pin_w);
+            let vs: Vec<f64> = o.plugs.iter().filter_map(|p| rd(p.v)).filter(|v| *v > 5.0 && *v < 15.0).collect();
+            rh.pin_v = vs.iter().cloned().fold(None, |m: Option<f64>, v| Some(m.map_or(v, |m| m.min(v))));
+            let ws: Vec<f64> = o.plugs.iter().filter_map(|p| rd(p.w)).filter(|v| *v < 1000.0).collect();
+            rh.pin_w = (!ws.is_empty()).then(|| ws.iter().sum());
+            let c = cables_of(&o.plugs);
+            let mut g = CABLES.lock().unwrap();
+            if *g != c && c.is_some() {
+                crate::log(&format!("power cables: {}", c.as_ref().map_or("", |c| c.name.as_str())));
+                *g = c;
+            }
             let cores: Vec<f64> = o.cpu_clk.iter().map(|v| s.f64(*v)).filter(|v| v.is_finite() && *v > 100.0 && *v < 8000.0).collect();
             rh.cpu_clk = cores.iter().cloned().fold(None, |m: Option<f64>, v| Some(m.map_or(v, |m| m.max(v))));
             rh.cpu_clk_avg = rd(o.cpu_clk_avg).filter(|v| *v > 100.0 && *v < 8000.0)
@@ -865,6 +1211,11 @@ impl Sampler {
             rh.rad_fans = rd(o.rad).filter(|v| *v < 10000.0);
             let cases: Vec<f64> = o.case.iter().map(|v| s.f64(*v)).filter(|v| v.is_finite() && *v > 100.0 && *v < 10000.0).collect();
             rh.case_fans = (!cases.is_empty()).then(|| cases.iter().sum::<f64>() / cases.len() as f64);
+            // the hottest stick
+            rh.ram_temp = o.ram_t.iter().filter_map(|v| temp(s.f64(*v))).fold(None, |m: Option<f64>, v| Some(m.map_or(v, |m| m.max(v))));
+            let bw = |o: Option<usize>| o.map(|v| s.f64(v)).filter(|v| v.is_finite() && *v >= 0.0 && *v < 100000.0);
+            rh.ram_read = bw(o.ram_rd);
+            rh.ram_write = bw(o.ram_wr);
         }
         let mut rg = Readings::default();
         if let Some((s, g)) = &self.gz {
@@ -888,12 +1239,13 @@ impl Sampler {
         for o in &order {
             match o.as_str() {
                 "hwinfo" => srcs.push((&rh, "HWiNFO64")),
-                "nvidia" => srcs.push((&rn, "NVIDIA driver")),
+                "nvidia" => srcs.push((&rn, "GPU driver")),
                 "gpuz" => srcs.push((&rg, "GPU-Z")),
                 "afterburner" => srcs.push((&ra, "Afterburner")),
                 _ => {}
             }
         }
+        srcs.push((&rw, "Windows"));
         // (key, how to read the field from a source)
         let pick = |get: &dyn Fn(&Readings) -> Option<f64>| -> Option<(f64, &'static str)> {
             srcs.iter().find_map(|(rr, name)| get(rr).map(|v| (v, *name)))
@@ -926,18 +1278,30 @@ impl Sampler {
         take!("pump", pump);
         take!("rad_fans", rad_fans);
         take!("case_fans", case_fans);
-        r.vram_total = rn.vram_total;
+        take!("ram_t", ram_temp);
+        take!("ram_rd", ram_read);
+        take!("ram_wr", ram_write);
+        r.vram_total = rn.vram_total.or(rw.vram_total);
         if !self.drive_tried {
             self.drive_tried = true;
             self.drive = Drive::open();
             crate::log(&format!("system drive: {}", if self.drive.is_some() { "found" } else { "not readable" }));
             // what this PC is, once
             let mut hw = hardware().lock().unwrap();
-            if let Some(n) = &self.nvml {
+            if let (Some(n), true) = (&self.nvml, use_nvml) {
                 n.describe(&mut hw);
             }
             if hw.gpu_full.is_empty() {
                 hw.gpu_full = full_gpu_name().unwrap_or("GPU".into());
+            }
+            // any make: the driver version and video memory from Windows
+            if let Some(a) = crate::winsens::main_adapter() {
+                if hw.driver.is_empty() && !a.driver.is_empty() {
+                    hw.driver = a.driver.clone();
+                }
+                if hw.gpu_vram_gb.is_none() && a.vram > 0 {
+                    hw.gpu_vram_gb = Some((a.vram as f64 / 1024f64.powi(3)).round());
+                }
             }
             hw.cpu_full = cpu_full_name().unwrap_or("CPU".into());
             let (c, t) = cpu_counts();
@@ -954,7 +1318,9 @@ impl Sampler {
                 }
                 use windows_sys::Win32::Graphics::Gdi::{GetDC, GetDeviceCaps, ReleaseDC, VREFRESH};
                 let dc = GetDC(std::ptr::null_mut());
-                hw.refresh_hz = GetDeviceCaps(dc, VREFRESH as i32).max(0) as u32;
+                // 0 and 1 mean "the hardware's default": not a rate we know
+                let v = GetDeviceCaps(dc, VREFRESH as i32);
+                hw.refresh_hz = if v > 1 { v as u32 } else { 0 };
                 ReleaseDC(std::ptr::null_mut(), dc);
             }
         }
@@ -969,7 +1335,7 @@ impl Sampler {
         }
         {
             let mut fd = found().lock().unwrap();
-            *fd = Found { nvml: self.nvml.is_some(), hwinfo: self.hw.is_some(), gpuz: self.gz.is_some(),
+            *fd = Found { nvml: self.nvml.is_some() || self.adl.is_some(), hwinfo: self.hw.is_some(), gpuz: self.gz.is_some(),
                           afterburner: self.ab.is_some(), drive: self.drive.is_some(), from: from.clone() };
         }
         // CPU utilisation: share of time not idle since the last reading
@@ -993,6 +1359,7 @@ impl Sampler {
             }
         }
         r.cpu_max = self.busiest_core();
+        r.threads = self.threads_now.clone();
         // free space on the system drive, every 10 s
         if self.disk_t.map_or(true, |t| t.elapsed() > Duration::from_secs(10)) {
             self.disk_t = Some(Instant::now());
@@ -1008,9 +1375,21 @@ impl Sampler {
             r.free_gb = Some(f);
             r.disk_gb = Some(t);
         }
+        learn_idle(&r);
         r.sys_pwr = system_power(r.gpu_power, r.cpu_power);
+        if let Some(b) = battery() {
+            r.battery = Some(b.pct);
+            from.push(("battery", "Windows"));
+        }
+        // ping: hidden while the game isn't online (if set so)
+        let n = crate::net::now();
+        if n.online || !crate::settings::get_normal().ping_online {
+            r.ping = n.ping;
+            r.jitter = n.jitter;
+            r.loss = n.loss;
+        }
         if r.sys_pwr.is_some() {
-            from.push(("sys_pwr", "estimate"));
+            from.push(("sys_pwr", if crate::settings::get_normal().pc_idle_w > 0 { "your idle + live CPU and GPU" } else { "estimate" }));
         }
         for k in ["cpu_max", "ssd_free", "clock"] {
             from.push((k, "Windows"));
@@ -1037,7 +1416,19 @@ fn short_name(s: &str) -> String {
         .join(" ")
 }
 
+/// A separate graphics card by its name, any make: NVIDIA, Radeon RX or Pro,
+/// Intel Arc (not the processor's own "Radeon Graphics" or "UHD / Iris").
+fn discrete_name(l: &str) -> bool {
+    l.contains("nvidia") || l.contains("geforce") || l.contains("rtx") || l.contains("radeon rx")
+        || l.contains("radeon pro") || ["arc(tm) a", "arc(tm) b", "arc a", "arc b"].iter().any(|x| l.contains(x))
+}
+
 fn gpu_name() -> Option<String> {
+    if let Some(a) = crate::winsens::main_adapter() {
+        if !a.name.is_empty() {
+            return Some(short_name(&a.name));
+        }
+    }
     use windows_sys::Win32::Graphics::Gdi::{EnumDisplayDevicesW, DISPLAY_DEVICEW};
     let mut found: Vec<String> = Vec::new();
     for i in 0..16 {
@@ -1052,10 +1443,10 @@ fn gpu_name() -> Option<String> {
             found.push(name);
         }
     }
-    // the NVIDIA card first (an integrated Radeon may be listed too)
+    // a separate card first (the processor's own graphics may be listed too)
     found.sort_by_key(|n| {
         let l = n.to_lowercase();
-        !(l.contains("nvidia") || l.contains("geforce") || l.contains("rtx"))
+        !discrete_name(&l)
     });
     found.into_iter().find(|n| !n.to_lowercase().contains("basic")).map(|n| short_name(&n))
 }
@@ -1080,17 +1471,31 @@ fn cpu_name() -> Option<String> {
 
 /// (GPU name, CPU name), worked out once
 pub fn names() -> &'static (String, String) {
-    static N: std::sync::OnceLock<(String, String)> = std::sync::OnceLock::new();
-    N.get_or_init(|| {
-        let g = gpu_name().filter(|n| !n.is_empty()).unwrap_or("GPU".into());
-        let c = cpu_name().unwrap_or("CPU".into());
-        crate::log(&format!("names: GPU {g}, CPU {c}"));
-        (g, c)
-    })
+    // looked up once, and again when the readings move to another graphics
+    // card (a laptop game on its other GPU); the old pair is kept, it's tiny
+    static N: std::sync::Mutex<Option<(String, &'static (String, String))>> = std::sync::Mutex::new(None);
+    let card = crate::winsens::main_adapter().map(|a| a.name).unwrap_or_default();
+    let mut g = N.lock().unwrap();
+    if let Some((c, v)) = g.as_ref() {
+        if *c == card {
+            return v;
+        }
+    }
+    let gn = gpu_name().filter(|n| !n.is_empty()).unwrap_or("GPU".into());
+    let cn = cpu_name().unwrap_or("CPU".into());
+    crate::log(&format!("names: GPU {gn}, CPU {cn}"));
+    let v: &'static (String, String) = Box::leak(Box::new((gn, cn)));
+    *g = Some((card, v));
+    v
 }
 
 
 fn full_gpu_name() -> Option<String> {
+    if let Some(a) = crate::winsens::main_adapter() {
+        if !a.name.is_empty() {
+            return Some(a.name.clone());
+        }
+    }
     use windows_sys::Win32::Graphics::Gdi::{EnumDisplayDevicesW, DISPLAY_DEVICEW};
     let mut found: Vec<String> = Vec::new();
     for i in 0..16 {
@@ -1107,7 +1512,7 @@ fn full_gpu_name() -> Option<String> {
     }
     found.sort_by_key(|n| {
         let l = n.to_lowercase();
-        !(l.contains("nvidia") || l.contains("geforce") || l.contains("rtx"))
+        !discrete_name(&l)
     });
     found.into_iter().find(|n| !n.to_lowercase().contains("basic"))
 }
@@ -1184,11 +1589,103 @@ fn psu_eff(dc: f64) -> f64 {
     PSU_GOLD_230[5].1
 }
 
+/// What the CPU and GPU draw with the PC idle (on the desktop, both near
+/// unused), learned as it runs: DC watts, CPU with its regulator loss.
+static IDLE_CG: std::sync::Mutex<f64> = std::sync::Mutex::new(0.0);
+
+fn learn_idle(r: &Readings) {
+    let (Some(g), Some(c)) = (r.gpu_power, r.cpu_power) else { return };
+    let quiet = r.gpu_util.map_or(false, |u| u < 8.0) && r.cpu_util.map_or(false, |u| u < 12.0);
+    if !quiet || crate::frames::current(0.0).0.is_some() {
+        return;
+    }
+    let x = g + c * CPU_VRM_LOSS;
+    let mut m = IDLE_CG.lock().unwrap();
+    // follows the lowest quickly and drifts up slowly, so one quiet moment
+    // doesn't stick for good
+    *m = if *m <= 0.0 || x < *m { x } else { *m + (x - *m) * 0.01 };
+}
+
+/// CPU and GPU draw now, if the PC is idle enough to count (for when the user
+/// types their idle watts): DC watts, or None in a game or under load.
+pub fn idle_cg_now() -> Option<f64> {
+    let r = crate::readings().lock().unwrap().clone();
+    let (g, c) = (r.gpu_power?, r.cpu_power?);
+    let quiet = r.gpu_util.map_or(false, |u| u < 15.0) && r.cpu_util.map_or(false, |u| u < 20.0);
+    (quiet && crate::frames::current(0.0).0.is_none()).then_some(g + c * CPU_VRM_LOSS)
+}
+
 pub fn system_power(gpu: Option<f64>, cpu: Option<f64>) -> Option<f64> {
     let (g, c) = (gpu?, cpu?);
     let ((x0, y0), (x1, y1)) = (SYS_REST[0], SYS_REST[1]);
     let k = ((y1 - y0) / (x1 - x0)).clamp(0.0, 0.15);
+    let idle_w = crate::settings::get_normal().pc_idle_w as f64;
+    if idle_w > 0.0 {
+        // the user's own idle figure (at the wall): the rest of the PC (board,
+        // RAM, fans, drives) is that, less the power supply's loss and what
+        // the CPU and GPU drew at idle; the live CPU and GPU go on top
+        let st = crate::settings::get_normal();
+        let learned = *IDLE_CG.lock().unwrap();
+        let base = if st.pc_idle_cg > 0.0 { st.pc_idle_cg } else if learned > 0.0 { learned } else { 35.0 };
+        let mut dc_idle = idle_w * 0.85;
+        for _ in 0..5 {
+            dc_idle = idle_w * psu_eff(dc_idle);
+        }
+        let rest0 = (dc_idle - base).max(5.0);
+        let live = g + c * CPU_VRM_LOSS;
+        let dc = live + rest0 + k * (live - base).max(0.0);
+        return Some(dc / psu_eff(dc));
+    }
     let rest = (y0 + k * (g + c - x0)).max(5.0);
     let dc = g + c * CPU_VRM_LOSS + rest;
     Some(dc / psu_eff(dc))
+}
+
+/// Everything FrameLens can see about this PC's sensors, as text, so someone
+/// with a different PC (an AMD or Intel card, say) can send it in when a
+/// reading looks wrong. Names and values only: nothing personal.
+pub fn sensor_list() -> String {
+    let mut out = format!("FrameLens FPS {} sensor list\n\n", crate::VERSION);
+    let hw = hardware().lock().unwrap().clone();
+    out += &format!("CPU: {} ({} cores, {} threads)\nRAM: {:?} GB\n", hw.cpu_full, hw.cpu_cores, hw.cpu_threads, hw.ram_gb);
+    out += &format!("GPU: {} | VRAM {:?} GB | driver {}\n\n", hw.gpu_full, hw.gpu_vram_gb, hw.driver);
+    out += "GRAPHICS ADAPTERS (Windows)\n";
+    out += &crate::winsens::describe();
+    let fd = found().lock().unwrap().clone();
+    out += &format!("\nSOURCES: GPU driver library {}, HWiNFO {}, GPU-Z {}, Afterburner {}\n",
+                    if fd.nvml { "yes" } else { "no" }, if fd.hwinfo { "yes" } else { "no" },
+                    if fd.gpuz { "yes" } else { "no" }, if fd.afterburner { "yes" } else { "no" });
+    out += "\nWHERE EACH READING COMES FROM\n";
+    for (k, s) in &fd.from {
+        out += &format!("  {k}: {s}\n");
+    }
+    if crate::winsens::main_adapter().map_or(false, |a| a.make() == "AMD") {
+        if let Some(a) = crate::amd::Adl::open() {
+            out += &format!("\nAMD ADL NOW: {:?}\n", a.read());
+        } else {
+            out += "\nAMD ADL: not available\n";
+        }
+    }
+    out += "\nHWiNFO READINGS (sensor | reading | value unit)\n";
+    let mut any = false;
+    for name in ["Global\\HWiNFO_SENS_SM2", "HWiNFO_SENS_SM2"] {
+        let Some(s) = Shm::open(name) else { continue };
+        if s.u32(0) != HWINFO_SIG {
+            continue;
+        }
+        any = true;
+        let (so, ss, sn) = (s.u32(20) as usize, s.u32(24) as usize, (s.u32(28) as usize).min(512));
+        let (ro, rs, rn) = (s.u32(32) as usize, s.u32(36) as usize, (s.u32(40) as usize).min(8192));
+        let sensors: Vec<String> = (0..sn).map(|i| s.text(so + i * ss + 8, 128)).collect();
+        for i in 0..rn {
+            let b = ro + i * rs;
+            let sensor = sensors.get(s.u32(b + 4) as usize).cloned().unwrap_or_default();
+            out += &format!("  {} | {} | {:.2} {}\n", sensor, s.text(b + 12, 128), s.f64(b + 284), s.text(b + 268, 16));
+        }
+        break;
+    }
+    if !any {
+        out += "  HWiNFO isn't running (or Shared Memory Support is off)\n";
+    }
+    out
 }

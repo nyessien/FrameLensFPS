@@ -9,14 +9,26 @@
 #![windows_subsystem = "windows"]
 
 mod alerts;
+mod polish;
 mod draw;
 mod frames;
 mod history;
+mod bench;
+mod art;
+mod clues;
+mod apps;
 mod patches;
+mod games;
+mod winsens;
+mod amd;
+mod hwchange;
 mod hud;
 mod overlay;
+mod rtss;
 mod sensors;
 mod settings;
+mod net;
+mod screen;
 
 use std::collections::HashMap;
 use std::ffi::c_void;
@@ -38,7 +50,7 @@ use windows_sys::Win32::System::Pipes::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 pub const APP: &str = "FrameLens FPS";
-pub const VERSION: &str = "1.20";
+pub const VERSION: &str = "1.93";
 
 /// The process whose window is in front.
 pub fn foreground_pid() -> u32 {
@@ -72,7 +84,10 @@ pub fn game_title(pid: u32, exe: &str) -> String {
         GetWindowThreadProcessId(h, &mut pid);
         if pid == f.pid && IsWindowVisible(h) != 0 && GetWindow(h, GW_OWNER).is_null() {
             let mut buf = [0u16; 256];
-            let n = GetWindowTextW(h, buf.as_mut_ptr(), 256);
+            // InternalGetWindowText reads the title Windows already has; GetWindowText
+            // would ask the game's window, and a game busy loading can keep that
+            // waiting (and the overlay with it)
+            let n = windows_sys::Win32::UI::WindowsAndMessaging::InternalGetWindowText(h, buf.as_mut_ptr(), 256);
             if n > 0 {
                 let t = String::from_utf16_lossy(&buf[..n as usize]);
                 if t.len() > f.title.len() {
@@ -85,6 +100,13 @@ pub fn game_title(pid: u32, exe: &str) -> String {
     let mut find = Find { pid, title: String::new() };
     unsafe { EnumWindows(Some(each), &mut find as *mut Find as LPARAM) };
     let mut title = find.title.trim().to_string();
+    if title.is_empty() {
+        // no window title yet (still loading): the launcher's name for the game
+        let key = crate::history::key_of(exe);
+        if let Some(g) = crate::games::list().iter().find(|g| !g.launcher.is_empty() && g.exes.iter().any(|e| *e == key)) {
+            title = g.title.clone();
+        }
+    }
     if title.is_empty() {
         let stem = exe.trim_end_matches(".exe").trim_end_matches(".EXE");
         let mut out = String::new();
@@ -150,6 +172,22 @@ fn sensor_thread() {
 fn set_status(s: &str) {
     frames::shared().lock().unwrap().status = s.to_string();
     log(s);
+}
+
+/// Write a file so a crash or power cut mid-save can't leave it empty or half
+/// written: the new text goes to a side file first, then takes the old one's
+/// place in one step (Windows replaces it whole).
+pub fn write_safe(path: &std::path::Path, data: impl AsRef<[u8]>) -> std::io::Result<()> {
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(".new");
+    let tmp = std::path::PathBuf::from(tmp);
+    {
+        use std::io::Write;
+        let mut f = std::fs::File::create(&tmp)?;
+        f.write_all(data.as_ref())?;
+        f.sync_all()?;
+    }
+    std::fs::rename(&tmp, path)
 }
 
 /// A diagnostics file: %APPDATA%\FrameLens FPS\debug.txt
@@ -290,18 +328,118 @@ fn reader_thread(exe: PathBuf) {
     // PresentMon refuses the option and quits, and with some versions it
     // never gets going: then it runs without it (latency then comes from
     // PresentMon's display latency).
+    // A single failed start (another tool tracking at the same time, the PC
+    // waking up) no longer switches PC latency off for good: only two failed
+    // starts in a row do, and even then it is tried again 10 minutes later.
+    // Only PresentMon quitting by itself counts as a failed start: going quiet
+    // on an idle desktop (nothing drawing) and being stopped by FrameLens don't.
     let mut pcl = true;
+    let mut fails = 0u32;
+    let mut dropped: Option<std::time::Instant> = None;
     loop {
         let (res, started) = run_presentmon(&exe, job, pcl);
         if let Err(e) = res {
             set_status(&e);
         }
-        if pcl && !started {
-            pcl = false;
-            log("PresentMon did not start with PC latency tracking: running without it");
+        let stopped_by_us = PM_KILLED.swap(false, std::sync::atomic::Ordering::Relaxed);
+        let reflex_only = settings::get().lat_from == 1;
+        if started || stopped_by_us {
+            if started {
+                fails = 0;
+            }
+        } else if pcl {
+            // twice in a row: this PresentMon can't track PC latency. Stop
+            // asking; try again when a game starts or after 10 minutes
+            fails += 1;
+            if fails >= 2 {
+                pcl = false;
+                dropped = Some(std::time::Instant::now());
+                log(if reflex_only {
+                    "PresentMon quit twice when asked to track PC latency: running without it for now (latency set to REFLEX, so it shows -- until then)"
+                } else {
+                    "PresentMon quit twice when asked to track PC latency: running without it for now (latency from display latency)"
+                });
+            } else {
+                log("PresentMon quit when asked to track PC latency: trying again with it");
+            }
+        }
+        let asked = PM_TRY_PCL.swap(false, std::sync::atomic::Ordering::Relaxed);
+        if !pcl && (asked || dropped.map_or(false, |t| t.elapsed() >= Duration::from_secs(600))) {
+            pcl = true;
+            fails = 0;
+            log("trying PC latency tracking again");
         }
         std::thread::sleep(Duration::from_secs(3)); // PresentMon stopped: start it again
     }
+}
+
+/// Set when FrameLens itself ended PresentMon (the watchdog or a restart), so
+/// the end isn't taken for PresentMon refusing PC latency tracking.
+static PM_KILLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Start PresentMon with PC latency tracking now, if it's running without it.
+pub fn need_pcl_now(why: &str) {
+    if PM_NO_PCL_SINCE.load(std::sync::atomic::Ordering::Relaxed) > 0 {
+        restart_presentmon(&format!("trying PC latency tracking again: {why}"));
+    }
+}
+
+/// Set when PresentMon is restarted on purpose: the next start tries PC latency again.
+static PM_TRY_PCL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// PresentMon's process id while it runs (0 when not running).
+static PM_PID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+/// When PresentMon last started without PC latency tracking (seconds since
+/// the app started, 0 if it is running with it).
+static PM_NO_PCL_SINCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Ends the running PresentMon so the reader starts a fresh one (after the
+/// PC wakes from sleep, or to try PC latency tracking again). Only ever
+/// ends FrameLens' own PresentMon.
+pub fn restart_presentmon(why: &str) {
+    use windows_sys::Win32::System::Threading::{OpenProcess, TerminateProcess, PROCESS_TERMINATE};
+    let pid = PM_PID.load(std::sync::atomic::Ordering::Relaxed);
+    if pid == 0 {
+        return;
+    }
+    log(&format!("restarting PresentMon: {why}"));
+    PM_TRY_PCL.store(true, std::sync::atomic::Ordering::Relaxed);
+    PM_KILLED.store(true, std::sync::atomic::Ordering::Relaxed);
+    unsafe {
+        let p = OpenProcess(PROCESS_TERMINATE, 0, pid);
+        if !p.is_null() {
+            TerminateProcess(p, 0);
+            CloseHandle(p);
+        }
+    }
+}
+
+/// Every minute: if PresentMon has been running without PC latency
+/// tracking for 10 minutes and no game is in front, start it afresh so it
+/// tries with PC latency again (never during a game).
+/// Also tries again as soon as a new game starts (a second's gap at its start,
+/// never in the middle of play).
+fn pcl_retry_thread() {
+    std::thread::spawn(|| {
+        let mut last_game = String::new();
+        let mut ticks = 0u32;
+        loop {
+            std::thread::sleep(Duration::from_secs(5));
+            ticks += 1;
+            let since = PM_NO_PCL_SINCE.load(std::sync::atomic::Ordering::Relaxed);
+            let game = frames::current(0.0).0.map(|f| f.exe).unwrap_or_default();
+            if !game.is_empty() && game != last_game && since > 0 {
+                need_pcl_now(&format!("{game} started"));
+            } else if ticks % 12 == 0 && since > 0 && uptime_secs().saturating_sub(since) >= 600 && game.is_empty() {
+                restart_presentmon("trying PC latency tracking again while no game is running");
+            }
+            last_game = game;
+        }
+    });
+}
+
+fn uptime_secs() -> u64 {
+    static T0: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    T0.get_or_init(std::time::Instant::now).elapsed().as_secs().max(1)
 }
 
 /// Ends PresentMon if it hasn't sent its column line within 30 s, and frees
@@ -311,6 +449,10 @@ fn watchdog(proc_handle: usize, pipe_name: String, started: Arc<std::sync::atomi
         std::thread::sleep(Duration::from_secs(30));
         if !started.load(std::sync::atomic::Ordering::Relaxed) {
             unsafe {
+                // still running (just nothing drawing yet): ending it is FrameLens' doing
+                if windows_sys::Win32::System::Threading::WaitForSingleObject(proc_handle as HANDLE, 0) == 0x102 {
+                    PM_KILLED.store(true, std::sync::atomic::Ordering::Relaxed);
+                }
                 windows_sys::Win32::System::Threading::TerminateProcess(proc_handle as HANDLE, 1);
                 let h = CreateFileW(wide(&pipe_name).as_ptr(), 0x4000_0000, 0, null(), OPEN_EXISTING, 0,
                                     null_mut());
@@ -325,6 +467,7 @@ fn watchdog(proc_handle: usize, pipe_name: String, started: Arc<std::sync::atomi
 fn run_presentmon(exe: &PathBuf, job: HANDLE, pcl: bool) -> (Result<(), String>, bool) {
     let started = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let r = run_presentmon_inner(exe, job, pcl, started.clone());
+    PM_PID.store(0, std::sync::atomic::Ordering::Relaxed);
     (r, started.load(std::sync::atomic::Ordering::Relaxed))
 }
 
@@ -377,6 +520,8 @@ fn run_presentmon_inner(exe: &PathBuf, job: HANDLE, pcl: bool,
     unsafe {
         use std::os::windows::io::AsRawHandle;
         AssignProcessToJobObject(job, child.as_raw_handle() as HANDLE);
+        PM_PID.store(child.id(), std::sync::atomic::Ordering::Relaxed);
+        PM_NO_PCL_SINCE.store(if pcl { 0 } else { uptime_secs() }, std::sync::atomic::Ordering::Relaxed);
         watchdog(child.as_raw_handle() as usize, name.clone(), started.clone());
     }
     // wait for PresentMon to open the pipe
@@ -390,8 +535,11 @@ fn run_presentmon_inner(exe: &PathBuf, job: HANDLE, pcl: bool,
     let file = unsafe { File::from_raw_handle(pipe as *mut c_void) };
     let mut reader = Lines { src: file, utf16: None, pend: Vec::new(), text: String::new() };
     let mut cols: Option<(usize, usize, usize)> = None; // app, pid, ms
+    let mut lat_from = settings::get().lat_from;
+    let mut lat_at = std::time::Instant::now();
     let (mut pcl_col, mut disp_col, mut shown_col, mut type_col, mut sim_col) = (None, None, None, None, None);
-    let (mut gb_col, mut cb_col) = (None, None);
+    let mut until_col: Option<usize> = None;
+    let (mut gb_col, mut cb_col, mut anim_col) = (None, None, None);
     let (mut time_col, mut time_scale) = (None, 1.0f64);
     let mut rows = 0u64;
     while let Some(line) = reader.next_line() {
@@ -403,14 +551,18 @@ fn run_presentmon_inner(exe: &PathBuf, job: HANDLE, pcl: bool,
                     let app = at(&["Application"]);
                     let pid = at(&["ProcessID"]);
                     let ms = at(&["MsBetweenPresents", "msBetweenPresents", "FrameTime"]);
-                    log(&format!("columns: {}", line.chars().take(300).collect::<String>()));
+                    log(&format!("columns: {line}"));
                     pcl_col = at(&["MsPCLatency", "PCLatency"]);
                     disp_col = at(&["MsDisplayLatency", "DisplayLatency"]);
+                    // PresentMon 2.x often has no display latency column: then it is
+                    // the CPU's work on the frame plus the wait from Present() to display
+                    until_col = at(&["MsUntilDisplayed"]);
                     shown_col = at(&["MsBetweenDisplayChange", "msBetweenDisplayChange", "DisplayedTime"]);
                     type_col = at(&["FrameType"]);
                     sim_col = at(&["MsBetweenSimulationStart"]);
                     gb_col = at(&["MsGPUBusy", "GPUBusy", "msGPUActive", "MsGPUActive"]);
                     cb_col = at(&["MsCPUBusy", "CPUBusy"]);
+                    anim_col = at(&["MsAnimationError", "AnimationError"]);
                     // PresentMon's own clock for each frame, so the graph is evenly spaced
                     if let Some(c) = at(&["TimeInMs", "CPUStartTimeInMs"]) {
                         time_col = Some(c);
@@ -441,9 +593,39 @@ fn run_presentmon_inner(exe: &PathBuf, job: HANDLE, pcl: bool,
                 // else the time from the frame's start until it was shown
                 let num = |c: Option<usize>| c.and_then(|c| f.get(c)).and_then(|v| v.parse::<f64>().ok())
                     .filter(|v| *v > 0.0 && *v < 2000.0);
-                let lat = num(pcl_col).or_else(|| num(disp_col)).map(|v| v as f32).unwrap_or(f32::NAN);
+                // latency: PC latency (Reflex and similar games), else display latency,
+                // else worked out from the CPU's work plus the wait until shown
+                let disp_lat = num(disp_col).or_else(|| match (num(cb_col), num(until_col)) {
+                    (Some(c), Some(u)) => Some(c + u),
+                    _ => None,
+                });
+                if lat_at.elapsed() >= Duration::from_secs(1) {
+                    lat_from = settings::get().lat_from;
+                    lat_at = std::time::Instant::now();
+                }
+                let (lat, lat_src) = match (lat_from, num(pcl_col), disp_lat) {
+                    // REFLEX only: nothing ("--") when the game sends no Reflex markers
+                    (1, Some(p), _) => (p as f32, 1u8),
+                    (1, None, _) => (f32::NAN, 0u8),
+                    // PRESENTMON only
+                    (2, _, Some(d)) => (d as f32, 2u8),
+                    (2, _, None) => (f32::NAN, 0u8),
+                    // AUTO
+                    (_, Some(p), _) => (p as f32, 1u8),
+                    (_, None, Some(d)) => (d as f32, 2u8),
+                    _ => (f32::NAN, 0u8),
+                };
                 // which frames the game made itself and which were generated
                 let t = type_col.and_then(|c| f.get(c)).map(|v| v.to_lowercase()).unwrap_or_default();
+                // each new frame type PresentMon reports goes in the debug log once
+                {
+                    static SEEN: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+                    let mut s = SEEN.lock().unwrap();
+                    if s.len() < 20 && !s.contains(&t) {
+                        s.push(t.clone());
+                        log(&format!("frame type seen: \"{t}\" ({app})"));
+                    }
+                }
                 let kind = if t == "application" {
                     1
                 } else if t.is_empty() || ["notset", "unspecified", "repeated", "na"].contains(&t.as_str()) {
@@ -455,10 +637,13 @@ fn run_presentmon_inner(exe: &PathBuf, job: HANDLE, pcl: bool,
                 };
                 let nan = |c: Option<usize>| c.and_then(|c| f.get(c)).and_then(|v| v.parse::<f32>().ok())
                     .filter(|v| *v > 0.0).unwrap_or(f32::NAN);
+                // animation error keeps its sign: + shown too soon, - too late
+                let anim = anim_col.and_then(|c| f.get(c)).and_then(|v| v.parse::<f32>().ok())
+                    .filter(|v| v.is_finite() && v.abs() < 1000.0).unwrap_or(f32::NAN);
                 let pm = time_col.and_then(|c| f.get(c)).and_then(|v| v.parse::<f64>().ok())
                     .filter(|v| v.is_finite() && *v >= 0.0).map(|v| v * time_scale).unwrap_or(f64::NAN);
                 frames::push(pid, app, frames::Frame { ms: ms as f32, disp: nan(shown_col), kind, sim: nan(sim_col),
-                                                       lat, gpu_busy: nan(gb_col), cpu_busy: nan(cb_col), end: 0.0, pm },
+                                                       lat, gpu_busy: nan(gb_col), cpu_busy: nan(cb_col), end: 0.0, pm, anim, lat_src },
                              if kind == 2 { &t } else { "" });
             }
         }
@@ -474,7 +659,57 @@ fn message(text: &str) {
     unsafe { MessageBoxW(null_mut(), t.as_ptr(), c.as_ptr(), MB_OK | MB_ICONINFORMATION) };
 }
 
+/// Only one FrameLens at a time: another copy still running (say an older
+/// version left in the tray) is asked to close, and ended if it doesn't
+/// within a few seconds. Only FrameLens's own windows are looked for.
+fn close_other_copies() {
+    use windows_sys::Win32::Foundation::{CloseHandle, HWND, LPARAM, BOOL};
+    use windows_sys::Win32::System::Threading::{GetCurrentProcessId, OpenProcess, TerminateProcess, WaitForSingleObject,
+                                                PROCESS_TERMINATE, PROCESS_SYNCHRONIZE};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{EnumWindows, GetClassNameW, GetWindowThreadProcessId, PostMessageW};
+    unsafe extern "system" fn each(h: HWND, lp: LPARAM) -> BOOL {
+        let mut buf = [0u16; 64];
+        let n = GetClassNameW(h, buf.as_mut_ptr(), 64);
+        if String::from_utf16_lossy(&buf[..n.max(0) as usize]) == "FrameLensFPSSettings" {
+            let mut pid = 0u32;
+            GetWindowThreadProcessId(h, &mut pid);
+            if pid != GetCurrentProcessId() {
+                let v = &mut *(lp as *mut Vec<(HWND, u32)>);
+                v.push((h, pid));
+            }
+        }
+        1
+    }
+    let mut found: Vec<(HWND, u32)> = Vec::new();
+    unsafe { EnumWindows(Some(each), &mut found as *mut _ as LPARAM) };
+    for (h, pid) in found {
+        unsafe {
+            // newer copies close themselves tidily on this message
+            PostMessageW(h, crate::hud::WM_EXIT_APP, 0, 0);
+            let p = OpenProcess(PROCESS_TERMINATE | PROCESS_SYNCHRONIZE, 0, pid);
+            if p.is_null() {
+                continue;
+            }
+            // older copies don't know it: end them after 4 seconds
+            if WaitForSingleObject(p, 4000) != 0 {
+                TerminateProcess(p, 0);
+                WaitForSingleObject(p, 3000);
+                log(&format!("another copy of FrameLens was still running (pid {pid}): ended it"));
+            } else {
+                log(&format!("another copy of FrameLens was still running (pid {pid}): it closed"));
+            }
+            CloseHandle(p);
+        }
+    }
+}
+
 fn main() {
+    // testing only: print the automatic CPU limits for some names
+    if let Ok(list) = std::env::var("FLFPS_CPUTEST") {
+        for n in list.split(';') {
+            crate::log(&crate::alerts::test_cpu(n));
+        }
+    }
     // if anything goes wrong, say where in the debug log before closing
     std::panic::set_hook(Box::new(|info| {
         let at = info.location().map(|l| format!("{}:{}", l.file(), l.line())).unwrap_or_default();
@@ -496,6 +731,7 @@ fn main() {
         SetUnhandledExceptionFilter(Some(filter));
     }
     log(&format!("{APP} {VERSION} started"));
+    close_other_copies();
     // a heartbeat every 60 s: if the app vanishes, the last one says how it was doing
     std::thread::spawn(|| loop {
         std::thread::sleep(std::time::Duration::from_secs(60));
@@ -512,6 +748,8 @@ fn main() {
     });
     match find_presentmon() {
         Some(pm) => {
+            uptime_secs();
+            pcl_retry_thread();
             std::thread::spawn(move || reader_thread(pm));
         }
         None => {
@@ -522,7 +760,22 @@ fn main() {
         }
     }
     std::thread::spawn(sensor_thread);
+    // uninstalled games: checked a little after start, then every half hour
+    // (a game must be missing on two checks 5 minutes apart, so the second
+    // comes 5 minutes after the first)
+    std::thread::spawn(|| {
+        std::thread::sleep(Duration::from_secs(20));
+        settings::rescan();
+        std::thread::sleep(Duration::from_secs(305));
+        loop {
+            settings::rescan();
+            std::thread::sleep(Duration::from_secs(1800));
+        }
+    });
     std::thread::spawn(history::run);
+    clues::start();
+    net::start();
+    hwchange::start();
     unsafe {
         draw::load_fonts();
     }

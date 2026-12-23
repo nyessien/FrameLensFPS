@@ -1,0 +1,705 @@
+// Installed games: what each launcher says is on this PC, joined with the
+// games FrameLens has seen you play, plus each Steam game's store details
+// (release date, developer, system requirements).
+//
+// Nothing here touches any game. The list comes from the files launchers
+// keep on disk (Steam's app manifests, Epic's manifests, the Xbox app's
+// game folders, GOG's registry entries). Store details come from Steam's
+// public store service, which is only told the game's Steam number, and are
+// kept for a week in %APPDATA%\FrameLens FPS\games.
+
+use std::collections::HashMap;
+use std::fs;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant, SystemTime};
+
+use windows_sys::Win32::System::Registry::HKEY_LOCAL_MACHINE as HKLM;
+
+#[derive(Clone, Default, Debug)]
+pub struct Game {
+    pub key: String,      // History key when played, else "steam 123" / the exe's key
+    pub title: String,
+    pub launcher: String, // Steam, Epic, Xbox, GOG ("" when only seen played)
+    pub appid: String,
+    pub version: String,
+    pub size_gb: Option<f64>,
+    pub folder: String,
+    pub played: f32, // seconds
+    pub last: i64,   // last played (0: never with FrameLens)
+    pub exes: Vec<String>, // every exe the launcher lists for it, as keys
+}
+
+// ---- the list ------------------------------------------------------------------------------
+
+struct Scan {
+    at: Option<Instant>,
+    busy: bool,
+    list: Arc<Vec<Game>>,
+}
+
+fn scan_state() -> &'static Mutex<Scan> {
+    static S: OnceLock<Mutex<Scan>> = OnceLock::new();
+    S.get_or_init(|| Mutex::new(Scan { at: None, busy: false, list: Arc::new(Vec::new()) }))
+}
+
+/// Installed games, played most recently first, then by name. The launchers'
+/// files are read again in the background at most once a minute.
+pub fn list() -> Arc<Vec<Game>> {
+    let mut s = scan_state().lock().unwrap();
+    if !s.busy && s.at.map_or(true, |t| t.elapsed() > Duration::from_secs(60)) {
+        s.busy = true;
+        std::thread::spawn(|| {
+            let v = build_list();
+            let mut s = scan_state().lock().unwrap();
+            s.list = Arc::new(v);
+            s.at = Some(Instant::now());
+            s.busy = false;
+        });
+    }
+    s.list.clone()
+}
+
+/// Read the launchers' files again on the next look (after an uninstall check).
+pub fn refresh() {
+    scan_state().lock().unwrap().at = None;
+}
+
+pub fn scanning() -> bool {
+    let s = scan_state().lock().unwrap();
+    s.busy && s.at.is_none()
+}
+
+fn build_list() -> Vec<Game> {
+    let mut found = scan_installed();
+    // games played with FrameLens: their History key, play time and title
+    let mut out: Vec<Game> = Vec::new();
+    for h in crate::history::games().iter() {
+        if h.key.is_empty() || crate::settings::is_gone(&h.key) {
+            continue;
+        }
+        let ss = crate::history::load(&h.key);
+        let last = ss.last();
+        let exe = last.map(|s| s.exe.clone()).unwrap_or_default();
+        let appid = ss.iter().rev().map(|s| s.appid.clone()).find(|a| !a.is_empty()).unwrap_or_default();
+        // the launcher's entry for it, by Steam number or exe name
+        let ek = crate::history::key_of(&exe);
+        let pos = found.iter().position(|f| (!appid.is_empty() && f.appid == appid)
+            || (!exe.is_empty() && (f.key == ek || f.exes.contains(&ek))))
+            // the same game under the same launcher, by its name
+            .or_else(|| {
+                let gv = crate::patches::find(&exe);
+                found.iter().position(|f| !gv.launcher.is_empty() && f.launcher == gv.launcher && same_title(&f.title, &h.title))
+            });
+        let mut g = match pos {
+            Some(i) => found.remove(i),
+            None => {
+                let gv = crate::patches::find(&exe);
+                Game {
+                    launcher: gv.launcher.clone(),
+                    appid: if appid.is_empty() { gv.appid.clone() } else { appid.clone() },
+                    version: if !gv.version.is_empty() { gv.version.clone() } else { gv.exe_ver.clone() },
+                    ..Default::default()
+                }
+            }
+        };
+        g.key = h.key.clone();
+        g.title = h.title.clone();
+        g.played = h.secs;
+        g.last = h.last;
+        if !exe.is_empty() {
+            crate::art::note_exe(&exe);
+        }
+        out.push(g);
+    }
+    found.sort_by(|a, b| a.title.to_lowercase().cmp(&b.title.to_lowercase()));
+    out.extend(found);
+    // every game in the list has its own key, so a click opens that game
+    let mut seen: Vec<String> = Vec::new();
+    for g in out.iter_mut() {
+        let mut k = g.key.clone();
+        let mut n = 2;
+        while seen.contains(&k) {
+            k = format!("{} {n}", g.key);
+            n += 1;
+        }
+        g.key = k.clone();
+        seen.push(k);
+    }
+    out
+}
+
+/// Steam tools and runtimes that aren't games.
+fn steam_tool(appid: &str, name: &str) -> bool {
+    const IDS: [&str; 8] = ["228980", "1070560", "1391110", "1628350", "1493710", "250820", "1826330", "2180100"];
+    let n = name.to_lowercase();
+    IDS.contains(&appid) || n.contains("redistributable") || n.contains("steam linux runtime") || n.starts_with("proton")
+        || n.contains("steamworks") || n == "steamvr" || n.contains("dedicated server")
+}
+
+pub(crate) fn scan_installed() -> Vec<Game> {
+    let mut out = Vec::new();
+    // Steam: every library's app manifests
+    let root = crate::patches::steam_root();
+    let mut libs = vec![root.clone()];
+    if let Ok(t) = fs::read_to_string(root.join("steamapps").join("libraryfolders.vdf")) {
+        for (k, v) in crate::patches::vdf_values(&t) {
+            if k == "path" {
+                libs.push(PathBuf::from(v));
+            }
+        }
+    }
+    let mut seen_libs: Vec<String> = Vec::new();
+    for lib in libs {
+        let id = lib.to_string_lossy().to_lowercase().trim_end_matches('\\').to_string();
+        if seen_libs.contains(&id) {
+            continue;
+        }
+        seen_libs.push(id);
+        let apps = lib.join("steamapps");
+        let Ok(rd) = fs::read_dir(&apps) else { continue };
+        for e in rd.flatten() {
+            let n = e.file_name().to_string_lossy().to_string();
+            if !(n.starts_with("appmanifest_") && n.ends_with(".acf")) {
+                continue;
+            }
+            let Ok(t) = fs::read_to_string(e.path()) else { continue };
+            let v: HashMap<String, String> = crate::patches::vdf_values(&t).into_iter().map(|(a, b)| (a.to_lowercase(), b)).collect();
+            let appid = v.get("appid").cloned().unwrap_or_default();
+            let name = v.get("name").cloned().unwrap_or_default();
+            if appid.is_empty() || name.is_empty() || steam_tool(&appid, &name) {
+                continue;
+            }
+            let folder = v.get("installdir").map(|d| apps.join("common").join(d).to_string_lossy().to_string()).unwrap_or_default();
+            out.push(Game {
+                key: format!("steam {appid}"),
+                title: name,
+                launcher: "Steam".into(),
+                version: v.get("buildid").map(|b| format!("build {b}")).unwrap_or_default(),
+                size_gb: v.get("sizeondisk").and_then(|s| s.parse::<f64>().ok()).filter(|s| *s > 0.0).map(|s| s / 1e9),
+                folder,
+                appid,
+                ..Default::default()
+            });
+        }
+    }
+    // Epic: its manifests
+    if let Ok(rd) = fs::read_dir(r"C:\ProgramData\Epic\EpicGamesLauncher\Data\Manifests") {
+        for e in rd.flatten() {
+            if !e.file_name().to_string_lossy().ends_with(".item") {
+                continue;
+            }
+            let Ok(t) = fs::read_to_string(e.path()) else { continue };
+            let title = crate::patches::json_str(&t, "DisplayName").unwrap_or_default();
+            let exe = crate::patches::json_str(&t, "LaunchExecutable").unwrap_or_default();
+            if title.is_empty() || exe.is_empty() {
+                continue;
+            }
+            let exe_name = exe.replace('/', "\\").rsplit('\\').next().unwrap_or("").to_string();
+            crate::art::note_exe(&exe_name);
+            out.push(Game {
+                key: crate::history::key_of(&exe_name),
+                title,
+                launcher: "Epic".into(),
+                version: crate::patches::json_str(&t, "AppVersionString").unwrap_or_default(),
+                size_gb: json_num(&t, "InstallSize").filter(|s| *s > 0.0).map(|s| s / 1e9),
+                folder: crate::patches::json_str(&t, "InstallLocation").unwrap_or_default(),
+                ..Default::default()
+            });
+        }
+    }
+    // Xbox app: X:\XboxGames\<game>\Content
+    for d in b'C'..=b'Z' {
+        let root = PathBuf::from(format!("{}:\\XboxGames", d as char));
+        let Ok(rd) = fs::read_dir(&root) else { continue };
+        for e in rd.flatten() {
+            let content = e.path().join("Content");
+            let cfg = fs::read_to_string(content.join("MicrosoftGame.config")).unwrap_or_default();
+            let man = fs::read_to_string(content.join("appxmanifest.xml")).unwrap_or_default();
+            if cfg.is_empty() && man.is_empty() {
+                continue;
+            }
+            // every exe the game lists; Xbox games usually start with a small
+            // launcher (gamelaunchhelper.exe) before the game itself
+            let mut all: Vec<String> = xml_attrs(&cfg, "<Executable ", "Name");
+            all.extend(xml_attrs(&man, "<Application ", "Executable"));
+            let all: Vec<String> = all.iter().map(|e| e.replace('/', "\\").rsplit('\\').next().unwrap_or("").to_string())
+                .filter(|e| !e.is_empty()).collect();
+            let exe_name = all.iter().find(|e| !is_helper(e)).or_else(|| all.first()).cloned().unwrap_or_default();
+            let exes: Vec<String> = all.iter().filter(|e| !is_helper(e)).map(|e| crate::history::key_of(e)).collect();
+            let mut title = xml_attr(&cfg, "<ShellVisuals", "DefaultDisplayName").unwrap_or_default();
+            if title.is_empty() || title.starts_with("ms-resource") {
+                title = e.file_name().to_string_lossy().to_string();
+            }
+            if !exe_name.is_empty() {
+                crate::art::note_exe(&exe_name);
+            }
+            out.push(Game {
+                key: if exe_name.is_empty() { format!("xbox {}", e.file_name().to_string_lossy().to_lowercase()) } else { crate::history::key_of(&exe_name) },
+                title,
+                launcher: "Xbox".into(),
+                version: xml_attr(&man, "<Identity", "Version").or_else(|| xml_attr(&cfg, "<Identity", "Version")).unwrap_or_default(),
+                folder: content.to_string_lossy().to_string(),
+                exes,
+                ..Default::default()
+            });
+        }
+    }
+    // GOG: its registry entries
+    let base = r"SOFTWARE\WOW6432Node\GOG.com\Games";
+    for id in crate::patches::reg_subkeys(HKLM, base) {
+        let k = format!(r"{base}\{id}");
+        let title = crate::patches::reg_str(HKLM, &k, "gameName").unwrap_or_default();
+        let exe = crate::patches::reg_str(HKLM, &k, "exe").unwrap_or_default();
+        if title.is_empty() {
+            continue;
+        }
+        let exe_name = exe.rsplit('\\').next().unwrap_or("").to_string();
+        if !exe_name.is_empty() {
+            crate::art::note_exe(&exe_name);
+        }
+        out.push(Game {
+            key: if exe_name.is_empty() { format!("gog {id}") } else { crate::history::key_of(&exe_name) },
+            title,
+            launcher: "GOG".into(),
+            version: crate::patches::reg_str(HKLM, &k, "ver").unwrap_or_default(),
+            folder: crate::patches::reg_str(HKLM, &k, "path").unwrap_or_default(),
+            ..Default::default()
+        });
+    }
+    out
+}
+
+fn json_num(text: &str, key: &str) -> Option<f64> {
+    let k = format!("\"{key}\"");
+    let i = text.find(&k)? + k.len();
+    let rest = text[i..].trim_start().strip_prefix(':')?.trim_start();
+    let n: String = rest.chars().take_while(|c| c.is_ascii_digit() || *c == '.').collect();
+    n.parse().ok()
+}
+
+/// Every value of `attr` on every `tag` element.
+fn xml_attrs(text: &str, tag: &str, attr: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut rest = text;
+    while let Some(i) = rest.find(tag) {
+        let tail = &rest[i..];
+        if let Some(v) = xml_attr(tail, tag, attr) {
+            out.push(v);
+        }
+        rest = &tail[tag.len()..];
+    }
+    out
+}
+
+/// Small launchers that start the real game, never the game itself.
+fn is_helper(exe: &str) -> bool {
+    let e = exe.to_lowercase();
+    e == "gamelaunchhelper.exe" || e == "gamelaunchhelper"
+}
+
+/// Titles compared loosely: "Gears of War: E-Day" = "gears of war e day".
+pub fn same_title(a: &str, b: &str) -> bool {
+    let n = |s: &str| s.to_lowercase().chars().filter(|c| c.is_alphanumeric()).collect::<String>();
+    let (a, b) = (n(a), n(b));
+    !a.is_empty() && a == b
+}
+
+fn xml_attr(text: &str, tag: &str, attr: &str) -> Option<String> {
+    let i = text.find(tag)?;
+    let tail = &text[i..];
+    let end = tail.find('>').unwrap_or(tail.len());
+    let el = &tail[..end];
+    let a = format!("{attr}=\"");
+    let j = el.find(&a)? + a.len();
+    let v = el[j..].split('"').next()?.to_string();
+    (!v.is_empty()).then_some(v)
+}
+
+// ---- Steam store details --------------------------------------------------------------------
+
+#[derive(Clone, Default, Debug)]
+pub struct Details {
+    pub release: String,
+    pub developer: String,
+    pub publisher: String,
+    pub min: Vec<(String, String)>, // (label, text)
+    pub rec: Vec<(String, String)>,
+}
+
+enum Slot {
+    Waiting,
+    Done(Option<Arc<Details>>),
+}
+
+fn details_state() -> &'static Mutex<HashMap<String, Slot>> {
+    static S: OnceLock<Mutex<HashMap<String, Slot>>> = OnceLock::new();
+    S.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn queue() -> &'static Mutex<(std::collections::VecDeque<String>, bool)> {
+    static Q: OnceLock<Mutex<(std::collections::VecDeque<String>, bool)>> = OnceLock::new();
+    Q.get_or_init(|| Mutex::new((std::collections::VecDeque::new(), false)))
+}
+
+/// Ask for a game's details: `now` puts it first in line.
+fn ask(appid: &str, now: bool) {
+    let mut m = details_state().lock().unwrap();
+    if m.contains_key(appid) {
+        if now {
+            // already waiting in line: move it to the front
+            let mut q = queue().lock().unwrap();
+            if let Some(i) = q.0.iter().position(|x| x == appid) {
+                let id = q.0.remove(i).unwrap();
+                q.0.push_front(id);
+            }
+        }
+        return;
+    }
+    m.insert(appid.to_string(), Slot::Waiting);
+    let mut q = queue().lock().unwrap();
+    if now { q.0.push_front(appid.to_string()) } else { q.0.push_back(appid.to_string()) }
+    if !q.1 {
+        q.1 = true;
+        std::thread::spawn(|| loop {
+            let next = queue().lock().unwrap().0.pop_front();
+            let Some(id) = next else {
+                std::thread::sleep(Duration::from_millis(300));
+                continue;
+            };
+            let (d, asked_steam) = fetch(&id);
+            details_state().lock().unwrap().insert(id, Slot::Done(d.map(Arc::new)));
+            if asked_steam {
+                // gently: Steam's store allows a couple of hundred asks every few minutes
+                std::thread::sleep(Duration::from_millis(1500));
+            }
+        });
+    }
+}
+
+/// A Steam game's store details: Some(None) when Steam has none, None while
+/// they're being fetched (the window redraws, so they appear once ready).
+pub fn details(appid: &str) -> Option<Option<Arc<Details>>> {
+    if appid.is_empty() || !appid.chars().all(|c| c.is_ascii_digit()) {
+        return Some(None);
+    }
+    if let Some(Slot::Done(d)) = details_state().lock().unwrap().get(appid) {
+        return Some(d.clone());
+    }
+    ask(appid, true);
+    None
+}
+
+/// The details if already known; otherwise they're fetched in the background,
+/// after anything asked for directly.
+pub fn peek(appid: &str) -> Option<Arc<Details>> {
+    if appid.is_empty() || !appid.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    if let Some(Slot::Done(d)) = details_state().lock().unwrap().get(appid) {
+        return d.clone();
+    }
+    ask(appid, false);
+    None
+}
+
+fn cache_file(appid: &str) -> Option<PathBuf> {
+    std::env::var("APPDATA").ok().map(|a| PathBuf::from(a).join("FrameLens FPS").join("games").join(format!("steam {appid}.json")))
+}
+
+/// The details, and whether Steam was asked (rather than the saved copy).
+fn fetch(appid: &str) -> (Option<Details>, bool) {
+    let Some(f) = cache_file(appid) else { return (None, false) };
+    let mut asked = false;
+    let fresh = fs::metadata(&f).and_then(|m| m.modified()).ok()
+        .and_then(|t| SystemTime::now().duration_since(t).ok()).map_or(false, |d| d < Duration::from_secs(7 * 86400));
+    let mut text = if fresh { fs::read_to_string(&f).unwrap_or_default() } else { String::new() };
+    if text.is_empty() {
+        asked = true;
+        let path = format!("/api/appdetails?appids={appid}&l=english&cc=gb");
+        if let Some(b) = crate::patches::https_bytes("store.steampowered.com", &path, true) {
+            text = String::from_utf8_lossy(&b).to_string();
+            if text.contains("\"success\":true") {
+                if let Some(d) = f.parent() {
+                    let _ = fs::create_dir_all(d);
+                }
+                let _ = crate::write_safe(&f, &text);
+            }
+        }
+        if text.is_empty() {
+            // offline: an older copy is better than nothing
+            text = fs::read_to_string(&f).unwrap_or_default();
+        }
+    }
+    (parse_details(&text), asked)
+}
+
+pub fn parse_details(text: &str) -> Option<Details> {
+    if !text.contains("\"success\":true") {
+        return None;
+    }
+    let after = |key: &str| text.find(&format!("\"{key}\"")).map(|i| &text[i..]);
+    let mut d = Details::default();
+    if let Some(t) = after("release_date") {
+        d.release = crate::patches::json_str(t, "date").unwrap_or_default();
+    }
+    d.developer = after("developers").and_then(first_in_array).unwrap_or_default();
+    d.publisher = after("publishers").and_then(first_in_array).unwrap_or_default();
+    if let Some(t) = after("pc_requirements") {
+        // only inside the PC object (mac and linux follow it)
+        let end = t.find("\"mac_requirements\"").or_else(|| t.find("\"linux_requirements\"")).unwrap_or(t.len());
+        let t = &t[..end];
+        if let Some(h) = crate::patches::json_str(t, "minimum") {
+            d.min = req_rows(&h);
+        }
+        if let Some(h) = crate::patches::json_str(t, "recommended") {
+            d.rec = req_rows(&h);
+        }
+    }
+    Some(d)
+}
+
+fn first_in_array(t: &str) -> Option<String> {
+    let i = t.find('[')?;
+    let rest = t[i + 1..].trim_start().strip_prefix('"')?;
+    Some(crate::patches::unescape(rest).0)
+}
+
+/// The store's requirements (a small HTML list) as label and text rows.
+fn req_rows(html: &str) -> Vec<(String, String)> {
+    let h = html.replace("<br>", "\n").replace("<br/>", "\n").replace("<br />", "\n").replace("</li>", "\n");
+    let mut plain = String::new();
+    let mut in_tag = false;
+    for c in h.chars() {
+        match c {
+            '<' => in_tag = true,
+            '>' => in_tag = false,
+            _ if !in_tag => plain.push(c),
+            _ => {}
+        }
+    }
+    let plain = plain.replace("&amp;", "&").replace("&quot;", "\"").replace("&#39;", "'").replace("&lt;", "<")
+        .replace("&gt;", ">").replace("&nbsp;", " ").replace("&reg;", "\u{ae}").replace("&trade;", "\u{2122}");
+    let mut rows: Vec<(String, String)> = Vec::new();
+    for line in plain.lines() {
+        let l = line.trim();
+        if l.is_empty() {
+            continue;
+        }
+        let low = l.to_lowercase();
+        // said for nearly every game: not worth a row
+        if low.starts_with("requires a 64-bit processor") {
+            continue;
+        }
+        if low.starts_with("minimum") || low.starts_with("recommended") {
+            // "Minimum:" heading, or "Requires a 64-bit processor..." note after it
+            if let Some((_, rest)) = l.split_once(':') {
+                let r = rest.trim();
+                if !r.is_empty() {
+                    rows.push(("Notes".into(), r.to_string()));
+                }
+            }
+            continue;
+        }
+        match l.split_once(':') {
+            Some((a, b)) if a.len() <= 22 && !b.trim().is_empty() => rows.push((label(a.trim()), b.trim().to_string())),
+            _ => rows.push(("Notes".into(), l.to_string())),
+        }
+    }
+    // one notes row at most, at the end
+    let notes: Vec<String> = rows.iter().filter(|r| r.0 == "Notes").map(|r| r.1.clone()).collect();
+    rows.retain(|r| r.0 != "Notes");
+    if !notes.is_empty() {
+        rows.push(("Notes".into(), notes.join(" ")));
+    }
+    rows
+}
+
+fn label(a: &str) -> String {
+    match a.to_lowercase().as_str() {
+        "os" | "os *" | "operating system" => "OS".into(),
+        "processor" | "cpu" => "Processor".into(),
+        "memory" | "ram" | "system memory" => "Memory".into(),
+        "graphics" | "video card" | "video" | "gpu" => "Graphics".into(),
+        "storage" | "hard drive" | "hard disk space" | "disk space" => "Storage".into(),
+        "sound card" | "sound" => "Sound".into(),
+        "additional notes" => "Notes".into(),
+        _ => a.to_string(),
+    }
+}
+
+/// The rows to show, in a fixed order: (label, minimum, recommended).
+pub fn rows(d: &Details) -> Vec<(String, String, String)> {
+    let order = ["OS", "Processor", "Memory", "Graphics", "DirectX", "Storage", "Network", "Sound", "Notes"];
+    let mut out = Vec::new();
+    let get = |v: &Vec<(String, String)>, l: &str| v.iter().find(|r| r.0 == l).map(|r| r.1.clone()).unwrap_or_default();
+    for l in order {
+        let (a, b) = (get(&d.min, l), get(&d.rec, l));
+        if !a.is_empty() || !b.is_empty() {
+            out.push((l.to_string(), a, b));
+        }
+    }
+    for r in d.min.iter().chain(d.rec.iter()) {
+        if !order.contains(&r.0.as_str()) && !out.iter().any(|o| o.0 == r.0) {
+            out.push((r.0.clone(), get(&d.min, &r.0), get(&d.rec, &r.0)));
+        }
+    }
+    out
+}
+
+// ---- against your PC --------------------------------------------------------------------------
+
+/// What your PC has for a row, and whether it meets the text: Some(true)
+/// meets, Some(false) falls short, None when FrameLens can't be sure (a
+/// different make of chip, or a name it can't read).
+pub fn yours(labelv: &str, need: &str) -> (String, Option<bool>) {
+    let hw = crate::sensors::hardware().lock().unwrap().clone();
+    match labelv {
+        "Processor" => (short_cpu(&hw.cpu_full), if need.is_empty() { None } else { cpu_meets(&hw.cpu_full, need) }),
+        "Graphics" => (short_gpu(&hw.gpu_full, hw.gpu_vram_gb), if need.is_empty() { None } else { gpu_meets(&hw.gpu_full, hw.gpu_vram_gb, need) }),
+        "Memory" => {
+            let have = hw.ram_gb;
+            let want = gb_in(need);
+            (have.map(|g| format!("{g:.0} GB")).unwrap_or_default(), match (have, want) { (Some(h), Some(w)) => Some(h + 0.6 >= w), _ => None })
+        }
+        "OS" => {
+            let b: u32 = crate::patches::os_build().split('.').next().and_then(|s| s.parse().ok()).unwrap_or(0);
+            let name = if b >= 22000 { "Windows 11" } else if b > 0 { "Windows 10" } else { "" };
+            let n = need.to_lowercase();
+            let ok = if b == 0 || n.is_empty() { None } else if n.contains("11") && !n.contains("10") { Some(b >= 22000) }
+                else if n.contains("windows") { Some(true) } else { None };
+            (name.into(), ok)
+        }
+        "DirectX" => {
+            let v: Option<u32> = need.chars().filter(|c| c.is_ascii_digit()).collect::<String>().get(..2).and_then(|s| s.parse().ok())
+                .or_else(|| need.chars().find(|c| c.is_ascii_digit()).and_then(|c| c.to_digit(10)));
+            ("DirectX 12".into(), v.map(|v| v <= 12))
+        }
+        _ => (String::new(), None),
+    }
+}
+
+fn gb_in(t: &str) -> Option<f64> {
+    let low = t.to_lowercase();
+    let i = low.find("gb")?;
+    let num: String = low[..i].trim_end().chars().rev().take_while(|c| c.is_ascii_digit() || *c == '.').collect::<String>().chars().rev().collect();
+    num.parse().ok()
+}
+
+fn short_cpu(full: &str) -> String {
+    full.replace("AMD ", "").replace("Intel(R) ", "").replace("(R)", "").replace("(TM)", "").replace(" Processor", "").trim().to_string()
+}
+fn short_gpu(full: &str, vram: Option<f64>) -> String {
+    let n = full.replace("NVIDIA ", "").replace("AMD ", "").trim().to_string();
+    match vram { Some(v) => format!("{n}, {v:.0} GB"), None => n }
+}
+
+/// Numbers in a chip name: "RTX 5080" -> (50, 80); "GTX 970" -> (9, 70);
+/// "RX 6700 XT" -> (67, 0) style handled by the callers.
+fn nv_model(t: &str) -> Option<(u32, u32)> {
+    let up = t.to_uppercase();
+    for tag in ["RTX ", "GTX "] {
+        if let Some(i) = up.find(tag) {
+            let d: String = up[i + 4..].chars().take_while(|c| c.is_ascii_digit()).collect();
+            return match d.len() {
+                4 => Some((d[..2].parse().ok()?, d[2..].parse().ok()?)),
+                3 => Some((d[..1].parse().ok()?, d[1..].parse().ok()?)),
+                _ => None,
+            };
+        }
+    }
+    None
+}
+fn amd_gpu_model(t: &str) -> Option<(u32, u32)> {
+    let up = t.to_uppercase();
+    let i = up.find("RX ")?;
+    let d: String = up[i + 3..].chars().take_while(|c| c.is_ascii_digit()).collect();
+    match d.len() {
+        4 => Some((d[..1].parse().ok()?, d[1..3].parse().ok()?)), // 6700 -> (6, 70)
+        3 => Some((0, d[..2].parse().ok()?)),                     // RX 580 -> older than any 4 digit
+        _ => None,
+    }
+}
+
+/// The part of a requirement naming the same make as yours ("NVIDIA ... or AMD ...").
+fn same_make_part<'a>(need: &'a str, nvidia: bool) -> &'a str {
+    let up = need.to_uppercase();
+    let a = if nvidia { up.find("RTX").or_else(|| up.find("GTX")) } else { up.find("RX ") };
+    match a {
+        Some(i) => &need[i..],
+        None => "",
+    }
+}
+
+fn gpu_meets(mine: &str, vram: Option<f64>, need: &str) -> Option<bool> {
+    let nvidia = mine.to_uppercase().contains("NVIDIA") || nv_model(mine).is_some();
+    let part = same_make_part(need, nvidia);
+    let (m, r) = if nvidia { (nv_model(mine)?, nv_model(part)?) } else { (amd_gpu_model(mine)?, amd_gpu_model(part)?) };
+    let vram_ok = match (vram, gb_in(need)) { (Some(h), Some(w)) if need.to_lowercase().contains("vram") => h + 0.5 >= w, _ => true };
+    // newer or the same generation, and the same tier or above
+    if m.0 >= r.0 && m.1 >= r.1 {
+        return Some(vram_ok);
+    }
+    // two or more generations newer, at most one tier down
+    let step = if nvidia { 20 } else { 2 };
+    if m.0 >= r.0 + step && m.1 + 10 >= r.1 {
+        return Some(vram_ok);
+    }
+    if m.0 <= r.0 && m.1 < r.1 {
+        return Some(false);
+    }
+    None
+}
+
+/// "Ryzen 7 9800X3D" -> (9, 7); "i7-8700K" -> (8, 7); "i5-12400" -> (12, 5).
+fn cpu_model(t: &str, amd: bool) -> Option<(u32, u32)> {
+    let up = t.to_uppercase();
+    if amd {
+        let i = up.find("RYZEN ")?;
+        let rest = &up[i + 6..];
+        let tier: u32 = rest.chars().next()?.to_digit(10)?;
+        let num: String = rest[1..].trim_start().chars().take_while(|c| c.is_ascii_digit()).collect();
+        if num.len() == 4 {
+            return Some((num[..1].parse().ok()?, tier));
+        }
+        None
+    } else {
+        let i = up.find(" I3").or_else(|| up.find(" I5")).or_else(|| up.find(" I7")).or_else(|| up.find(" I9"))
+            .or_else(|| if up.starts_with('I') { Some(0) } else { None })?;
+        let rest = up[i..].trim_start();
+        let tier: u32 = rest.chars().nth(1)?.to_digit(10)?;
+        let num: String = rest[2..].trim_start_matches(['-', ' ']).chars().take_while(|c| c.is_ascii_digit()).collect();
+        match num.len() {
+            4 => Some((num[..1].parse().ok()?, tier)),
+            5 => Some((num[..2].parse().ok()?, tier)),
+            _ => None,
+        }
+    }
+}
+
+fn cpu_meets(mine: &str, need: &str) -> Option<bool> {
+    let amd = mine.to_uppercase().contains("AMD") || mine.to_uppercase().contains("RYZEN");
+    let up = need.to_uppercase();
+    let part = if amd { up.find("RYZEN").map(|i| &need[i..]) } else {
+        up.find("I3").or_else(|| up.find("I5")).or_else(|| up.find("I7")).or_else(|| up.find("I9")).map(|i| &need[i.saturating_sub(1)..])
+    }?;
+    let m = cpu_model(mine, amd)?;
+    let r = cpu_model(&format!(" {part}"), amd).or_else(|| cpu_model(part, amd))?;
+    if m.0 >= r.0 && m.1 >= r.1 {
+        return Some(true);
+    }
+    if m.0 >= r.0 + 3 && m.1 + 2 >= r.1 {
+        return Some(true);
+    }
+    if m.0 <= r.0 && m.1 < r.1 {
+        return Some(false);
+    }
+    None
+}
+
+/// A game known only by its launcher number, not its exe (a Steam game not
+/// played yet): profiles follow the exe, so it can't have one yet.
+pub fn exe_unknown(key: &str) -> bool {
+    ["steam ", "xbox ", "gog "].iter().any(|p| key.strip_prefix(p).map_or(false, |r| !r.is_empty() && !r.contains('.')
+        && (r.chars().all(|c| c.is_ascii_digit()) || *p != "steam ")))
+}

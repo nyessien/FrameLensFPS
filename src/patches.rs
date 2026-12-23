@@ -26,8 +26,8 @@ fn wide(s: &str) -> Vec<u16> {
 
 // ---- the registry ------------------------------------------------------------------
 
-fn reg_str(root: windows_sys::Win32::System::Registry::HKEY, key: &str, name: &str) -> Option<String> {
-    use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY, RRF_RT_REG_SZ};
+pub(crate) fn reg_str(root: windows_sys::Win32::System::Registry::HKEY, key: &str, name: &str) -> Option<String> {
+    use windows_sys::Win32::System::Registry::{RegGetValueW, RRF_RT_REG_SZ};
     let mut buf = vec![0u16; 1024];
     let mut len = (buf.len() * 2) as u32;
     let r = unsafe {
@@ -42,7 +42,7 @@ fn reg_str(root: windows_sys::Win32::System::Registry::HKEY, key: &str, name: &s
 }
 
 fn reg_dword(root: windows_sys::Win32::System::Registry::HKEY, key: &str, name: &str) -> Option<u32> {
-    use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY, RRF_RT_REG_DWORD};
+    use windows_sys::Win32::System::Registry::{RegGetValueW, RRF_RT_REG_DWORD};
     let mut v = 0u32;
     let mut len = 4u32;
     let r = unsafe {
@@ -52,7 +52,7 @@ fn reg_dword(root: windows_sys::Win32::System::Registry::HKEY, key: &str, name: 
     (r == 0).then_some(v)
 }
 
-fn reg_subkeys(root: windows_sys::Win32::System::Registry::HKEY, key: &str) -> Vec<String> {
+pub(crate) fn reg_subkeys(root: windows_sys::Win32::System::Registry::HKEY, key: &str) -> Vec<String> {
     use windows_sys::Win32::System::Registry::{RegCloseKey, RegEnumKeyExW, RegOpenKeyExW, HKEY, KEY_READ};
     let mut out = Vec::new();
     unsafe {
@@ -116,7 +116,7 @@ fn find_file(dir: &Path, name: &str) -> Option<PathBuf> {
 }
 
 /// Values of a Steam text file ("key"  "value" pairs).
-fn vdf_values(text: &str) -> Vec<(String, String)> {
+pub(crate) fn vdf_values(text: &str) -> Vec<(String, String)> {
     let mut out = Vec::new();
     for line in text.lines() {
         let parts: Vec<&str> = line.split('"').collect();
@@ -176,7 +176,7 @@ pub fn json_str(text: &str, key: &str) -> Option<String> {
 }
 
 /// Read a JSON string body (after its opening quote): the text and its length.
-fn unescape(s: &str) -> (String, usize) {
+pub(crate) fn unescape(s: &str) -> (String, usize) {
     let mut out = String::new();
     let mut it = s.char_indices();
     while let Some((i, c)) = it.next() {
@@ -254,7 +254,7 @@ fn xbox(exe: &str) -> Option<(GameVer, PathBuf)> {
 }
 
 /// The version written in an exe file's details (Properties > Details).
-fn file_version(p: &Path) -> String {
+pub(crate) fn file_version(p: &Path) -> String {
     use windows_sys::Win32::Storage::FileSystem::{GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW, VS_FIXEDFILEINFO};
     let w = wide(&p.to_string_lossy());
     unsafe {
@@ -280,24 +280,46 @@ fn file_version(p: &Path) -> String {
 /// A game's launcher, version and Steam number, found from its exe name
 /// (looked up again at most every 10 minutes).
 pub fn find(exe: &str) -> GameVer {
-    static C: OnceLock<Mutex<HashMap<String, (Instant, GameVer)>>> = OnceLock::new();
-    let c = C.get_or_init(|| Mutex::new(HashMap::new()));
+    find_with_path(exe).0
+}
+
+/// The same, with where the game's exe is on disk (when a launcher knows).
+fn found_cache() -> &'static Mutex<HashMap<String, (Instant, GameVer, Option<PathBuf>)>> {
+    static C: OnceLock<Mutex<HashMap<String, (Instant, GameVer, Option<PathBuf>)>>> = OnceLock::new();
+    C.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Look again now, not from the last ten minutes (for the uninstall check).
+pub fn find_fresh(exe: &str) -> (GameVer, Option<PathBuf>) {
+    found_cache().lock().unwrap().remove(&exe.to_lowercase());
+    find_with_path(exe)
+}
+
+pub fn find_with_path(exe: &str) -> (GameVer, Option<PathBuf>) {
+    let c = found_cache();
     let key = exe.to_lowercase();
-    if let Some((at, v)) = c.lock().unwrap().get(&key) {
+    if let Some((at, v, p)) = c.lock().unwrap().get(&key) {
         if at.elapsed() < Duration::from_secs(600) {
-            return v.clone();
+            return (v.clone(), p.clone());
         }
     }
     let found = steam(exe).or_else(|| epic(exe)).or_else(|| xbox(exe)).or_else(|| gog(exe));
-    let v = match found {
+    let (v, path) = match found {
         Some((mut g, path)) => {
             g.exe_ver = file_version(&path);
-            g
+            (g, Some(path))
         }
-        None => GameVer::default(),
+        None => (GameVer::default(), None),
     };
-    c.lock().unwrap().insert(key, (Instant::now(), v.clone()));
-    v
+    c.lock().unwrap().insert(key, (Instant::now(), v.clone(), path.clone()));
+    (v, path)
+}
+
+/// Where Steam is installed.
+pub fn steam_root() -> PathBuf {
+    PathBuf::from(reg_str(HKCU, r"Software\Valve\Steam", "SteamPath")
+        .map(|p| p.replace('/', "\\"))
+        .unwrap_or_else(|| r"C:\Program Files (x86)\Steam".into()))
 }
 
 // ---- Steam patch notes ----------------------------------------------------------------
@@ -331,6 +353,11 @@ pub fn parse_news(json: &str) -> Vec<Note> {
 
 /// GET over HTTPS (WinHTTP, Windows' own), the body as text.
 fn https_get(host: &str, path: &str) -> Option<String> {
+    https_bytes(host, path, false).map(|b| String::from_utf8_lossy(&b).to_string())
+}
+
+/// GET over HTTPS, the body as bytes; with `ok_only`, only a 200 answer.
+pub fn https_bytes(host: &str, path: &str, ok_only: bool) -> Option<Vec<u8>> {
     use windows_sys::Win32::Networking::WinHttp::*;
     unsafe {
         let s = WinHttpOpen(wide("FrameLens FPS").as_ptr(), WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, std::ptr::null(), std::ptr::null(), 0);
@@ -344,12 +371,17 @@ fn https_get(host: &str, path: &str) -> Option<String> {
             let r = WinHttpOpenRequest(c, wide("GET").as_ptr(), wide(path).as_ptr(), std::ptr::null(), std::ptr::null(),
                                        std::ptr::null(), WINHTTP_FLAG_SECURE);
             if !r.is_null() {
+                let mut status = 0u32;
+                let mut sl = 4u32;
                 if WinHttpSendRequest(r, std::ptr::null(), 0, std::ptr::null(), 0, 0, 0) != 0
-                    && WinHttpReceiveResponse(r, std::ptr::null_mut()) != 0 {
+                    && WinHttpReceiveResponse(r, std::ptr::null_mut()) != 0
+                    && (!ok_only || (WinHttpQueryHeaders(r, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, std::ptr::null(),
+                                                          &mut status as *mut u32 as *mut _, &mut sl, std::ptr::null_mut()) != 0
+                                     && status == 200)) {
                     let mut out: Vec<u8> = Vec::new();
                     loop {
                         let mut n = 0u32;
-                        if WinHttpQueryDataAvailable(r, &mut n) == 0 || n == 0 || out.len() > 4_000_000 {
+                        if WinHttpQueryDataAvailable(r, &mut n) == 0 || n == 0 || out.len() > 12_000_000 {
                             break;
                         }
                         let mut buf = vec![0u8; n as usize];
@@ -359,7 +391,7 @@ fn https_get(host: &str, path: &str) -> Option<String> {
                         }
                         out.extend_from_slice(&buf[..got as usize]);
                     }
-                    body = Some(String::from_utf8_lossy(&out).to_string());
+                    body = Some(out);
                 }
                 WinHttpCloseHandle(r);
             }

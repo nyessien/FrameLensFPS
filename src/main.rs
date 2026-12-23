@@ -50,7 +50,7 @@ use windows_sys::Win32::System::Pipes::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 pub const APP: &str = "FrameLens FPS";
-pub const VERSION: &str = "1.93";
+pub const VERSION: &str = "1.94";
 
 /// The process whose window is in front.
 pub fn foreground_pid() -> u32 {

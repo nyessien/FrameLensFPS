@@ -5148,7 +5148,8 @@ fn summary_picture(st: &Settings) -> Option<Canvas> {
     let (c, until) = TRACK.lock().unwrap().as_ref().and_then(|t| t.card.clone())?;
     let k = little_k(st);
     let px = |v: f64| (v * k).round() as i32;
-    let (w, h) = (px(560.0), px(if c.tip.is_some() { 144.0 } else { 124.0 }));
+    let mark = if st.credit_mark { px(20.0) } else { 0 };
+    let (w, h) = (px(560.0), px(if c.tip.is_some() { 144.0 } else { 124.0 }) + mark);
     let mut cv = Canvas::new(w, h);
     cv.fill(0, 0, w, h, 0x0A0D12, if st.background == 2 { 0.96 } else { 0.92 });
     // the frame cap tip, under everything (only when it applies)
@@ -5215,11 +5216,32 @@ fn summary_picture(st: &Settings) -> Option<Canvas> {
         }
         _ => cv.text(x, fy, aw, px(16.0), "No alerts while you played", Face::OMedium, px(9.5), HEAD, LEFT),
     }
+    if mark > 0 {
+        // the FrameLens mark, under a thin line above the countdown bar
+        let my = h - mark - px(3.0);
+        cv.fill(px(3.0), my, w - px(3.0), 1, 0xFFFFFF, 0.06);
+        credit_mark(&mut cv, x, my + px(2.0), iw, mark - px(3.0), k);
+    }
     let total = st.summary_secs.clamp(15, 180) as f64;
     let f = (left as f64 / total).clamp(0.0, 1.0);
     cv.fill(px(3.0), h - px(3.0), w - px(3.0), px(2.0), 0xFFFFFF, 0.08);
     cv.fill(px(3.0), h - px(3.0), ((w - px(3.0)) as f64 * f) as i32, px(2.0), st.accent(), 1.0);
     Some(cv)
+}
+
+/// The small FrameLens mark on result cards: the lens logo and the name, faint,
+/// right-aligned in the box given.
+pub fn credit_mark(cv: &mut Canvas, x: i32, y: i32, w: i32, h: i32, k: f64) {
+    let px = |v: f64| ((v * k).round() as i32).max(1);
+    let fp = px(9.5);
+    let t = "FrameLens FPS";
+    let tw = draw::measure(t, Face::OSemi, fp).0;
+    let d = px(10.0);
+    let tx = x + w - tw;
+    let (cx, cy) = ((tx - px(5.0) - d / 2) as f32, (y + h / 2) as f32);
+    cv.ring(cx, cy, d as f32 / 2.0, (1.4 * k as f32).max(1.0), 1.0, 0xE6EDF3, 0xE6EDF3, 0.0);
+    cv.round_rect(cx as i32 - px(1.7), cy as i32 - px(1.7), px(3.4), px(3.4), px(1.7) as f32, 0xC6F432, 0.9);
+    cv.text_a(tx, y, tw + px(2.0), h, t, Face::OSemi, fp, 0xE6EDF3, LEFT, 0.55, false);
 }
 
 /// Draw a quiet, strip or summary picture in the overlay's own spot and hide

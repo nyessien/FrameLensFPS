@@ -98,6 +98,7 @@ enum Act {
     ShowScreen(i32),
     ShowSize(i32),
     VrrTip,
+    CreditMark,
     VrrMin(i32),
     ClkWhy,
     PingTo(i32),
@@ -2910,6 +2911,7 @@ fn run_act_on(act: Act) {
         Act::ShowScreen(i) => settings::update(|s| { s.show_on = if i > 0 { 1 } else { 0 }; if i > 0 { s.show_mon = i; } }),
         Act::ShowSize(i) => settings::update(|s| s.show_size = i),
         Act::VrrTip => settings::update(|s| s.vrr_tip = !s.vrr_tip),
+        Act::CreditMark => settings::update(|s| s.credit_mark = !s.credit_mark),
         Act::VrrMin(v) => settings::update(|s| s.vrr_min = v),
         Act::ClkWhy => settings::update(|s| s.clk_why = !s.clk_why),
         Act::PingTo(v) => settings::update(|s| s.ping_to = v),
@@ -5932,6 +5934,10 @@ fn tab_app(p: &mut P, st: &Settings, ed: &Editing) {
             let sub = if sc.hz > 0 { format!("When FPS stays above {} Hz: cap at {} (beside the overlay once a game, and in the summary)", sc.hz, crate::screen::cap(sc.hz)) }
                       else { "When FPS goes above the refresh rate".into() };
             tick_row(p, y + 104.0, st.vrr_tip, "Frame cap tip", &sub, Act::VrrTip, false);
+            y += 162.0;
+            card(p, y, 70.0);
+            tick_row(p, y + 18.0, st.credit_mark, "Show the FrameLens mark on result cards",
+                     "benchmark results, the summary after a game and saved benchmark pictures; never on the overlay while you play", Act::CreditMark, false);
         }
         1 => {
             card(p, y, 84.0);
@@ -6176,7 +6182,7 @@ fn tab_app(p: &mut P, st: &Settings, ed: &Editing) {
             }
         }
         _ => {
-            card(p, y, 192.0);
+            card(p, y, 212.0);
             p.text(x + 16.0, y + 14.0, w - 32.0, 26.0, &format!("{APP} {VERSION}"), Face::Bold, 18.0, TEXT, LEFT);
             // a game drawing frames now says so; otherwise PresentMon's own state
             let (fs, _, status) = crate::frames::current(0.0);
@@ -6192,6 +6198,8 @@ fn tab_app(p: &mut P, st: &Settings, ed: &Editing) {
             p.text(x + 16.0, y + 132.0, w - 32.0, 20.0, "Fonts are under the SIL Open Font License; their licences are in the fonts folder of the source.",
                    Face::Medium, 11.5, FAINT, LEFT);
             p.text(x + 16.0, y + 152.0, w - 32.0, 20.0, "PresentMon is made by Intel and shared under the MIT License; its licence comes with FrameLens.",
+                   Face::Medium, 11.5, FAINT, LEFT);
+            p.text(x + 16.0, y + 172.0, w - 32.0, 20.0, "FrameLens is open source under the MIT License: github.com/nyessien/FrameLensFPS",
                    Face::Medium, 11.5, FAINT, LEFT);
         }
     }

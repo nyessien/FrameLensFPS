@@ -49,6 +49,10 @@ cargo build --release --target x86_64-pc-windows-gnu
 
 The app is `target/x86_64-pc-windows-gnu/release/framelensfps.exe`. Put `PresentMon-2.6.1-x64.exe` from [PresentMon's releases](https://github.com/GameTechDev/PresentMon/releases) next to it.
 
+## Using FrameLens in a video?
+
+You're welcome to, free, in any video, sponsored or not. A mention or a link to this page in the description helps the project grow. Result cards carry a small FrameLens mark; it can be turned off in App settings, Overlay.
+
 ## Folders
 
 - `src` the app (overlay, settings window, sensors, benchmarks, history)
@@ -59,3 +63,7 @@ The app is `target/x86_64-pc-windows-gnu/release/framelensfps.exe`. Put `Present
 ## Credits
 
 Created by Nyeneime Ibokessien. Uses Intel PresentMon (MIT licence) and fonts under the SIL Open Font Licence: see [THIRD-PARTY.md](THIRD-PARTY.md).
+
+## Licence
+
+FrameLens FPS is open source under the [MIT License](LICENSE).

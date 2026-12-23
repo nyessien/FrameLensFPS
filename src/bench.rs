@@ -561,9 +561,14 @@ pub fn picture(k: f64, mon: (i32, i32, i32, i32), overlay_rect: Option<(i32, i32
             } else {
                 String::new()
             };
-            let (w, h) = (px(250.0), px(126.0));
+            let mark = crate::settings::get_normal().credit_mark;
+            let (w, h) = (px(250.0), px(if mark { 146.0 } else { 126.0 }));
             let mut cv = Canvas::new(w, h);
             cv.round_rect(0, 0, w, h, px(9.0) as f32, PANEL, 0.95);
+            if mark {
+                cv.fill(px(10.0), px(122.0), w - px(20.0), 1, 0xFFFFFF, 0.07);
+                crate::overlay::credit_mark(&mut cv, px(14.0), px(124.0), w - px(28.0), px(18.0), k);
+            }
             cv.text(px(14.0), px(10.0), w, px(14.0), &format!("RUN SAVED \u{b7} {:.0} s", r.secs), Face::OBold, px(10.0), ACC, 0);
             cv.text(px(14.0), px(24.0), w - px(20.0), px(20.0), &r.label, Face::OBold, px(13.0), TEXT, 0);
             let cw = (w - px(20.0)) / 3;

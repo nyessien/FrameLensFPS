@@ -1382,3 +1382,16 @@ that uses its own fonts), COMPACT (with no style marked C), screen arrows
 (one screen), VRR lowest (no refresh rate found), and START RUN, RUN 3
 TIMES and SAVE PICTURE on the Benchmark tab (no game, no runs yet).
 ```
+
+## 1.94
+
+```text
+FrameLens is now open source under the MIT License (LICENSE, in the zip
+and on GitHub). The About page says so.
+A small FrameLens mark on result cards: the benchmark result card, the
+summary after a game and saved benchmark pictures. It's faint, at the
+bottom right, and never on the overlay while you play. Turn it off in
+App settings, Overlay: "Show the FrameLens mark on result cards".
+The website and the readme have a short "Using FrameLens in a video?"
+note for creators.
+```

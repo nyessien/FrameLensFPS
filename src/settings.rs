@@ -278,6 +278,7 @@ pub struct Settings {
     pub ping_to: i32,         // 0 auto (game server), 1 router, 2 1.1.1.1
     pub ping_online: bool,    // network readings only while the game is online
     pub vrr_tip: bool,        // VRR range and frame cap tip
+    pub credit_mark: bool,    // the small FrameLens mark on result cards
     pub vrr_min: i32,         // the screen's lowest VRR rate (0: found automatically)
     pub pc_idle_w: i32,       // the whole PC at the wall when idle, typed by the user (0: estimate)
     pub pc_idle_cg: f64,      // CPU and GPU draw when that was typed, W (0: learned)
@@ -361,7 +362,7 @@ impl Default for Settings {
             game_name: true, hw_names: 1, place: 0, patch_notes: true, split: false, split_at: [1, 0, 0, 2, 2, 5], gap: 20, nudge_x: 0, nudge_y: 0, only_in_game: false,
             game_mode: 0, quiet_alerts: 2, quiet_drops: true, quiet_hold: true, desk_mode: 0, strip_parts: 7,
             desk_summary: false, summary_secs: 60, summary_skip: true, peek_key: (0x0002 | 0x0001, 0x51), units_sup: false, font_figures: false,
-            clk_why: true, ping_to: 0, ping_online: true, vrr_tip: true, vrr_min: 0, pc_idle_w: 0, pc_idle_cg: 0.0, show_on: 0, show_mon: 1, show_size: 1,
+            clk_why: true, ping_to: 0, ping_online: true, vrr_tip: true, credit_mark: true, vrr_min: 0, pc_idle_w: 0, pc_idle_cg: 0.0, show_on: 0, show_mon: 1, show_size: 1,
             hotkey: (0x0002 | 0x0004, 0x4F), overlay: true, limits, notify_popup: true, notify_windows: true,
             notify_colour: true, notify_sound: false, bench_labels: BTreeMap::new(),
             clk_fast: true, clk_avg: false, vram_gb: true, vram_pct: true, ram_gb: true, ram_pct: true,
@@ -487,6 +488,7 @@ impl Settings {
                 "ping_to" => s.ping_to = n.unwrap_or(0).clamp(0, 2),
                 "ping_online" => s.ping_online = b,
                 "vrr_tip" => s.vrr_tip = b,
+                "credit_mark" => s.credit_mark = b,
                 "vrr_min" => s.vrr_min = n.unwrap_or(0).clamp(0, 240),
                 "pc_idle_w" => s.pc_idle_w = n.unwrap_or(0).clamp(0, 2000),
                 "pc_idle_cg" => s.pc_idle_cg = v.trim().parse::<f64>().unwrap_or(0.0).clamp(0.0, 1500.0),
@@ -658,6 +660,7 @@ impl Settings {
         put("ping_to", self.ping_to.to_string());
         put("ping_online", b(self.ping_online).into());
         put("vrr_tip", b(self.vrr_tip).into());
+        put("credit_mark", b(self.credit_mark).into());
         put("vrr_min", self.vrr_min.to_string());
         put("pc_idle_w", self.pc_idle_w.to_string());
         put("pc_idle_cg", format!("{:.1}", self.pc_idle_cg));

@@ -240,8 +240,12 @@ fn share_card(title: &str, runs: &[crate::bench::Run]) -> Canvas {
             cv.text(px(x - 45.0), y, px(90.0), px(row - 8.0), v, Face::OMono, px(17.0), *c, 1);
         }
     }
-    cv.text(px(28.0), h - px(28.0), w - px(56.0), px(18.0), &format!("Measured with FrameLens FPS {} \u{b7} {}", crate::VERSION, today()),
-            Face::OMedium, px(10.0), 0x6B7680, 0);
+    if crate::settings::get_normal().credit_mark {
+        cv.text(px(28.0), h - px(28.0), w - px(56.0), px(18.0), &format!("Measured with FrameLens FPS {} \u{b7} {}", crate::VERSION, today()),
+                Face::OMedium, px(10.0), 0x6B7680, 0);
+    } else {
+        cv.text(px(28.0), h - px(28.0), w - px(56.0), px(18.0), &today(), Face::OMedium, px(10.0), 0x6B7680, 0);
+    }
     cv
 }
 

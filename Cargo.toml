@@ -18,3 +18,7 @@ opt-level = "s"
 lto = true
 panic = "abort"
 strip = true
+
+[features]
+# test switches (FLFPS_ variables), for test builds only
+testhooks = []

@@ -47,7 +47,9 @@ rustup target add x86_64-pc-windows-gnu
 cargo build --release --target x86_64-pc-windows-gnu
 ```
 
-The app is `target/x86_64-pc-windows-gnu/release/framelensfps.exe`. Put `PresentMon-2.6.1-x64.exe` from [PresentMon's releases](https://github.com/GameTechDev/PresentMon/releases) next to it.
+The app is `target/x86_64-pc-windows-gnu/release/framelensfps.exe`.
+
+Test builds add `--features testhooks`, which turns on the `FLFPS_` test switches (fake readings, opening on a given tab and so on). Release builds leave it off, so the app never reads them. Put `PresentMon-2.6.1-x64.exe` from [PresentMon's releases](https://github.com/GameTechDev/PresentMon/releases) next to it.
 
 ## Using FrameLens in a video?
 

@@ -58,7 +58,7 @@ use windows_sys::Win32::System::Pipes::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 pub const APP: &str = "FrameLens FPS";
-pub const VERSION: &str = "2.43";
+pub const VERSION: &str = "2.45";
 
 /// The process whose window is in front.
 pub fn foreground_pid() -> u32 {
@@ -721,16 +721,29 @@ fn close_other_copies() {
     }
 }
 
+/// Test switches (FLFPS_ environment variables) are read only in test builds
+/// (cargo --features testhooks); a release build never looks at them, and
+/// the code behind them drops out.
+#[cfg(feature = "testhooks")]
+pub fn testenv(k: &str) -> Result<String, std::env::VarError> {
+    std::env::var(k)
+}
+#[cfg(not(feature = "testhooks"))]
+#[inline(always)]
+pub fn testenv(_k: &str) -> Result<String, std::env::VarError> {
+    Err(std::env::VarError::NotPresent)
+}
+
 fn main() {
     // testing only: print the automatic CPU limits for some names
-    if let Ok(list) = std::env::var("FLFPS_CPUTEST") {
+    if let Ok(list) = crate::testenv("FLFPS_CPUTEST") {
         for n in list.split(';') {
             crate::log(&crate::alerts::test_cpu(n));
         }
     }
     // testing only: FLFPS_CYCLE=<file> applies "style horizontal place compact"
     // from that file whenever it changes, so a script can walk every style
-    if let Ok(f) = std::env::var("FLFPS_CYCLE") {
+    if let Ok(f) = crate::testenv("FLFPS_CYCLE") {
         std::thread::spawn(move || {
             let mut last = String::new();
             loop {

@@ -2136,3 +2136,16 @@ purpose, so a stopped fan doesn't alert.
 - The Frame card on Sensors is titled "Frame timing" (the game's name shows once, in the Now playing bar).
 - The Text edge row on the Look tab shows only for the No panel style, where it does something.
 ```
+
+## 2.45
+
+```text
+- With the Glass background, the frosted blur now sits only behind the panel and the alert pop-ups. Before, a pop-up wider than the panel (a long game name, say) made the blur fill the empty space beside the panel too.
+- The red stutter frame (the "whole overlay" flash) now goes round each panel and pop-up.
+- App settings is shorter: ten sidebar pages down to eight, with every setting kept.
+- "When it shows" joins While gaming and On the desktop, side by side. The peek key is named there and set on the Hotkeys page.
+- "Games" joins Game detection and Game info: recognising the game, then reading about it.
+- Sources lists only the tools that are running; the optional ones that aren't fold into one line, and so does the hardware changes list. Its sidebar tag says ALL OK, or what needs a look.
+- The test switches used while building FrameLens are no longer inside the release app.
+- Under the hood: the settings window and overlay code are split into smaller files. Nothing changes in how the app works.
+```

@@ -55,7 +55,7 @@ pub fn cap(hz: u32) -> u32 {
 fn refresh_hz() -> u32 {
     use windows_sys::Win32::Graphics::Gdi::*;
     // testing: FLFPS_FAKE_HZ=180 pretends the screen runs at that rate
-    if let Some(h) = std::env::var("FLFPS_FAKE_HZ").ok().and_then(|v| v.parse::<u32>().ok()) {
+    if let Some(h) = crate::testenv("FLFPS_FAKE_HZ").ok().and_then(|v| v.parse::<u32>().ok()) {
         return h;
     }
     use windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow;

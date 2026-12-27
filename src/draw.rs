@@ -782,7 +782,7 @@ impl Canvas {
             // shadow or outline is wanted (text over pictures and scenes)
             let ct = self.cleartype && !shadow;
             // testing only: FLFPS_CUTS=1 logs window text too long for its room
-            if self.cleartype && std::env::var("FLFPS_CUTS").is_ok() {
+            if self.cleartype && crate::testenv("FLFPS_CUTS").is_ok() {
                 let tw = measure(s, face, px).0;
                 if tw > w + 1 {
                     crate::log(&format!("CUT {:?} needs {} has {} px {}", s, tw, w, px));

@@ -443,7 +443,7 @@ fn now_secs() -> u64 {
 /// Asking keeps the reader running; it stops 10 seconds after the last ask.
 pub fn cpu_threads() -> Vec<ThreadReading> {
     // test builds only: made-up readings when FLFPS_FAKE_THREADS is set
-    if let Some(n) = std::env::var("FLFPS_FAKE_THREADS").ok().and_then(|v| v.parse::<usize>().ok()) {
+    if let Some(n) = crate::testenv("FLFPS_FAKE_THREADS").ok().and_then(|v| v.parse::<usize>().ok()) {
         return (0..n).map(|i| (5200.0 - (i % 5) as f64 * 75.0, ((i * 37) % 95) as f64 + 3.0)).collect();
     }
     static STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);

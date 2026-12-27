@@ -1013,7 +1013,7 @@ pub fn thread_loads() -> Vec<f64> {
     });
     let v = m.lock().unwrap().clone();
     // for testing the layout on a PC with fewer threads
-    if let Some(n) = std::env::var("FLFPS_FAKE_THREADS").ok().and_then(|n| n.parse::<usize>().ok()) {
+    if let Some(n) = crate::testenv("FLFPS_FAKE_THREADS").ok().and_then(|n| n.parse::<usize>().ok()) {
         if !v.is_empty() {
             return (0..n).map(|i| v[i % v.len()] * (((i * 37) % 11) as f64 / 10.0)).collect();
         }
@@ -1313,7 +1313,7 @@ impl Sampler {
         }
         // testing only: FLFPS_FAKE_GPU=1 swings the GPU readings between long
         // figures for 2 s and short ones for 8 s
-        if std::env::var("FLFPS_FAKE_GPU").is_ok() {
+        if crate::testenv("FLFPS_FAKE_GPU").is_ok() {
             let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
             let hi = t % 10 < 2;
             r.gpu_util = Some(if hi { 100.0 } else { 5.0 });

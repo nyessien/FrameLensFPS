@@ -1423,7 +1423,7 @@ pub fn of(exe: &str, hint: Option<&str>, running: bool) -> Option<UpMode> {
         return None;
     }
     // testing: FLFPS_FAKE_UP=DLSS,Q pretends the game is set to that
-    if let Ok(f) = std::env::var("FLFPS_FAKE_UP") {
+    if let Ok(f) = crate::testenv("FLFPS_FAKE_UP") {
         let (u, m) = f.split_once(',').unwrap_or((f.as_str(), ""));
         return Some(UpMode { up: u.into(), mode: (!m.is_empty()).then(|| m.to_string()), reflex: Some("On + Boost"), rr: Some(true),
                              limit: Some(Some(60.0)), vsync: Some(false), window: Some("Borderless"), hdr: Some(false), rt: Some(true),

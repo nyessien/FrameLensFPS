@@ -8,7 +8,6 @@ use std::sync::Mutex;
 
 /// Where a newer FrameLens would be published (a GitHub "owner/repo").
 /// Empty: the update check is hidden until an address is set.
-pub const UPDATE_REPO: &str = "";
 
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
@@ -304,36 +303,3 @@ fn png(cv: &Canvas) -> Vec<u8> {
     out
 }
 
-// ---- update check ------------------------------------------------------------------
-
-/// Ask GitHub for the latest release, in the background; the answer shows as a note.
-pub fn check_update() {
-    if UPDATE_REPO.is_empty() {
-        return;
-    }
-    note("Checking for a newer FrameLens...".into());
-    std::thread::spawn(|| {
-        let path = format!("/repos/{UPDATE_REPO}/releases/latest");
-        let Some(b) = crate::patches::https_bytes("api.github.com", &path, true) else {
-            note("Couldn't reach the update server".into());
-            return;
-        };
-        let text = String::from_utf8_lossy(&b).to_string();
-        let Some(tag) = crate::patches::json_str(&text, "tag_name") else {
-            note("No releases found".into());
-            return;
-        };
-        let latest = tag.trim_start_matches(['v', 'V']).to_string();
-        let num = |s: &str| -> Vec<u32> { s.split('.').map(|p| p.trim().parse().unwrap_or(0)).collect() };
-        if num(&latest) > num(crate::VERSION) {
-            note(format!("FrameLens {latest} is out (you have {}). Opening the download page.", crate::VERSION));
-            let url = format!("https://github.com/{UPDATE_REPO}/releases/latest");
-            unsafe {
-                windows_sys::Win32::UI::Shell::ShellExecuteW(std::ptr::null_mut(), wide("open").as_ptr(), wide(&url).as_ptr(),
-                    std::ptr::null(), std::ptr::null(), windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL);
-            }
-        } else {
-            note(format!("You have the latest FrameLens ({})", crate::VERSION));
-        }
-    });
-}

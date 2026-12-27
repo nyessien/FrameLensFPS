@@ -39,7 +39,10 @@ pub fn range(st: &crate::settings::Settings) -> Option<(u32, u32)> {
     }
     let (lo, hi) = s.vrr.unwrap_or((48, s.hz));
     let lo = if st.vrr_min > 0 { st.vrr_min as u32 } else { lo };
-    Some((lo.min(hi), hi.min(s.hz.max(hi))))
+    // the top of the range can't be above the refresh rate the screen runs at
+    // now (a 240 Hz monitor set to 165 Hz reports 240)
+    let hi = hi.min(s.hz);
+    Some((lo.min(hi), hi))
 }
 
 /// The frame cap that keeps G-Sync / FreeSync working smoothly: a little
@@ -51,6 +54,10 @@ pub fn cap(hz: u32) -> u32 {
 
 fn refresh_hz() -> u32 {
     use windows_sys::Win32::Graphics::Gdi::*;
+    // testing: FLFPS_FAKE_HZ=180 pretends the screen runs at that rate
+    if let Some(h) = std::env::var("FLFPS_FAKE_HZ").ok().and_then(|v| v.parse::<u32>().ok()) {
+        return h;
+    }
     use windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
     unsafe {
         let mon = MonitorFromWindow(GetForegroundWindow(), MONITOR_DEFAULTTOPRIMARY);
@@ -123,6 +130,10 @@ fn ranges() -> Vec<(u32, u32)> {
 }
 
 fn edid_range(e: &[u8]) -> Option<(u32, u32)> {
+    // a short or broken EDID from the registry: nothing to read
+    if e.len() < 126 {
+        return None;
+    }
     for off in [54usize, 72, 90, 108] {
         let d = &e[off..off + 18];
         if d[0] == 0 && d[1] == 0 && d[2] == 0 && d[3] == 0xFD {

@@ -9,6 +9,8 @@
 #![windows_subsystem = "windows"]
 
 mod alerts;
+mod autostart;
+mod fansrc;
 mod polish;
 mod draw;
 mod frames;
@@ -28,7 +30,13 @@ mod rtss;
 mod sensors;
 mod settings;
 mod net;
+mod selfuse;
 mod screen;
+mod tech;
+mod upmode;
+mod online;
+mod nvdrs;
+mod update;
 
 use std::collections::HashMap;
 use std::ffi::c_void;
@@ -50,7 +58,7 @@ use windows_sys::Win32::System::Pipes::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 pub const APP: &str = "FrameLens FPS";
-pub const VERSION: &str = "1.94";
+pub const VERSION: &str = "2.43";
 
 /// The process whose window is in front.
 pub fn foreground_pid() -> u32 {
@@ -387,7 +395,7 @@ pub fn need_pcl_now(why: &str) {
 /// Set when PresentMon is restarted on purpose: the next start tries PC latency again.
 static PM_TRY_PCL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// PresentMon's process id while it runs (0 when not running).
-static PM_PID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+pub(crate) static PM_PID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 /// When PresentMon last started without PC latency tracking (seconds since
 /// the app started, 0 if it is running with it).
 static PM_NO_PCL_SINCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -540,6 +548,7 @@ fn run_presentmon_inner(exe: &PathBuf, job: HANDLE, pcl: bool,
     let (mut pcl_col, mut disp_col, mut shown_col, mut type_col, mut sim_col) = (None, None, None, None, None);
     let mut until_col: Option<usize> = None;
     let (mut gb_col, mut cb_col, mut anim_col) = (None, None, None);
+    let (mut sync_col, mut tear_col, mut mode_col) = (None, None, None);
     let (mut time_col, mut time_scale) = (None, 1.0f64);
     let mut rows = 0u64;
     while let Some(line) = reader.next_line() {
@@ -563,6 +572,11 @@ fn run_presentmon_inner(exe: &PathBuf, job: HANDLE, pcl: bool,
                     gb_col = at(&["MsGPUBusy", "GPUBusy", "msGPUActive", "MsGPUActive"]);
                     cb_col = at(&["MsCPUBusy", "CPUBusy"]);
                     anim_col = at(&["MsAnimationError", "AnimationError"]);
+                    // how each frame reached the screen: what the game asks for
+                    // (V-Sync), whether tearing is allowed, and the present mode
+                    sync_col = at(&["SyncInterval"]);
+                    tear_col = at(&["AllowsTearing"]);
+                    mode_col = at(&["PresentMode"]);
                     // PresentMon's own clock for each frame, so the graph is evenly spaced
                     if let Some(c) = at(&["TimeInMs", "CPUStartTimeInMs"]) {
                         time_col = Some(c);
@@ -642,8 +656,12 @@ fn run_presentmon_inner(exe: &PathBuf, job: HANDLE, pcl: bool,
                     .filter(|v| v.is_finite() && v.abs() < 1000.0).unwrap_or(f32::NAN);
                 let pm = time_col.and_then(|c| f.get(c)).and_then(|v| v.parse::<f64>().ok())
                     .filter(|v| v.is_finite() && *v >= 0.0).map(|v| v * time_scale).unwrap_or(f64::NAN);
+                let sync = sync_col.and_then(|c| f.get(c)).and_then(|v| v.parse::<i32>().ok()).filter(|v| (0..=4).contains(v)).map_or(255, |v| v as u8);
+                let tear = tear_col.and_then(|c| f.get(c)).and_then(|v| v.parse::<i32>().ok()).map_or(255, |v| (v != 0) as u8);
+                let mode = mode_col.and_then(|c| f.get(c)).map_or(0, |v| frames::present_kind(v));
                 frames::push(pid, app, frames::Frame { ms: ms as f32, disp: nan(shown_col), kind, sim: nan(sim_col),
-                                                       lat, gpu_busy: nan(gb_col), cpu_busy: nan(cb_col), end: 0.0, pm, anim, lat_src },
+                                                       lat, gpu_busy: nan(gb_col), cpu_busy: nan(cb_col), end: 0.0, pm, anim, lat_src,
+                                                       sync, tear, mode },
                              if kind == 2 { &t } else { "" });
             }
         }
@@ -710,6 +728,33 @@ fn main() {
             crate::log(&crate::alerts::test_cpu(n));
         }
     }
+    // testing only: FLFPS_CYCLE=<file> applies "style horizontal place compact"
+    // from that file whenever it changes, so a script can walk every style
+    if let Ok(f) = std::env::var("FLFPS_CYCLE") {
+        std::thread::spawn(move || {
+            let mut last = String::new();
+            loop {
+                std::thread::sleep(std::time::Duration::from_millis(250));
+                let Ok(t) = std::fs::read_to_string(&f) else { continue };
+                if t == last {
+                    continue;
+                }
+                last = t.clone();
+                let n: Vec<i32> = t.split_whitespace().filter_map(|v| v.parse().ok()).collect();
+                if n.len() >= 4 {
+                    settings::update(|s| {
+                        s.style_all = n[0].clamp(0, settings::STYLES.len() as i32 - 1) as _;
+                        s.horizontal = n[1] != 0;
+                        s.place = n[2].clamp(0, 8) as _;
+                        s.compact = n[3] != 0;
+                    });
+                    crate::overlay::refresh(true);
+                    std::thread::sleep(std::time::Duration::from_millis(1300));
+                    crate::log(&format!("RECTS {} :: {}", t.trim(), crate::overlay::test_rects()));
+                }
+            }
+        });
+    }
     // if anything goes wrong, say where in the debug log before closing
     std::panic::set_hook(Box::new(|info| {
         let at = info.location().map(|l| format!("{}:{}", l.file(), l.line())).unwrap_or_default();
@@ -732,6 +777,7 @@ fn main() {
     }
     log(&format!("{APP} {VERSION} started"));
     close_other_copies();
+    selfuse::start();
     // a heartbeat every 60 s: if the app vanishes, the last one says how it was doing
     std::thread::spawn(|| loop {
         std::thread::sleep(std::time::Duration::from_secs(60));

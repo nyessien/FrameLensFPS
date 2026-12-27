@@ -169,6 +169,8 @@ fn run() {
     let mut online = false;
     let mut looked: Option<Instant> = None;
     let mut rtts: VecDeque<Option<f64>> = VecDeque::new();
+    // a game server that ignored our pings: left alone until the game moves on
+    let mut ignores: Option<(u32, u32)> = None; // (game pid, server)
     loop {
         let st = crate::settings::get_normal();
         let on = |k: &str| st.on[crate::settings::metric(k)];
@@ -176,6 +178,9 @@ fn run() {
         if !(on("ping") || on("jitter") || on("loss") || alert) {
             *NOW.lock().unwrap() = None;
             target = None;
+            ignores = None;
+            // look up where to ping as soon as it's turned on again
+            looked = None;
             rtts.clear();
             std::thread::sleep(Duration::from_secs(1));
             continue;
@@ -187,12 +192,15 @@ fn run() {
             let pid = crate::frames::GAME_PID.load(std::sync::atomic::Ordering::Relaxed);
             let (server, on_line) = game_server(&a, pid);
             online = on_line;
+            let ignored = st.ping_to == 0 && server.is_some() && ignores == Some((pid, server.unwrap_or(0)));
             let pick = match st.ping_to {
                 1 => router(&a).map(|r| (r, format!("your router {}", ip_text(r)))),
                 2 => None,
+                _ if ignored => None,
                 _ => server.map(|s| (s, format!("game server {}", ip_text(s)))),
             };
             let pick = pick.unwrap_or((CLOUDFLARE, match st.ping_to {
+                0 if ignored => "1.1.1.1 (the server ignores pings)".to_string(),
                 0 if pid != 0 => "1.1.1.1 (game server not shown)".to_string(),
                 1 => "1.1.1.1 (router not found)".to_string(),
                 _ => "1.1.1.1".to_string(),
@@ -203,7 +211,11 @@ fn run() {
             }
             target = Some(pick);
         }
-        let (addr, label) = target.clone().unwrap();
+        let Some((addr, label)) = target.clone() else {
+            looked = None;
+            std::thread::sleep(Duration::from_millis(500));
+            continue;
+        };
         let r = ping(&a, addr);
         // a game server that never answers: fall back to 1.1.1.1
         rtts.push_back(r);
@@ -211,6 +223,9 @@ fn run() {
             rtts.pop_front();
         }
         if rtts.len() >= 6 && rtts.iter().all(|v| v.is_none()) && addr != CLOUDFLARE {
+            if st.ping_to == 0 {
+                ignores = Some((crate::frames::GAME_PID.load(std::sync::atomic::Ordering::Relaxed), addr));
+            }
             target = Some((CLOUDFLARE, "1.1.1.1 (the server ignores pings)".into()));
             rtts.clear();
         }

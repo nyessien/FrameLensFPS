@@ -353,6 +353,31 @@ fn items(c: isize) -> Vec<(String, f64)> {
     }
 }
 
+/// FrameLens's own GPU use and PresentMon's (%, the busiest engine each uses,
+/// as Task Manager shows per app), from the same Windows counters.
+static OWN_GPU: Mutex<(Option<f64>, Option<f64>)> = Mutex::new((None, None));
+
+fn note_own_gpu(all: &[(String, f64)]) {
+    let busiest = |pid: u32| -> Option<f64> {
+        if pid == 0 {
+            return None;
+        }
+        let tag = format!("pid_{pid}_");
+        all.iter().filter(|(n, _)| n.to_lowercase().starts_with(&tag)).map(|(_, v)| *v).fold(None, |a: Option<f64>, v| Some(a.map_or(v, |x| x.max(v))))
+    };
+    let own = busiest(std::process::id()).or(Some(0.0));
+    let pm = busiest(crate::PM_PID.load(std::sync::atomic::Ordering::Relaxed));
+    *OWN_GPU.lock().unwrap() = (own, pm);
+}
+
+/// (FrameLens, PresentMon) GPU use in %; None before the counters are read.
+pub fn own_gpu() -> (Option<f64>, Option<f64>) {
+    if pdh().lock().unwrap().is_none() {
+        return (None, None);
+    }
+    *OWN_GPU.lock().unwrap()
+}
+
 /// (3D engine utilisation, dedicated memory in use in bytes) for the card.
 fn counters(a: &Adapter) -> (Option<f64>, Option<f64>) {
     use windows_sys::Win32::System::Performance::PdhCollectQueryData;
@@ -365,6 +390,7 @@ fn counters(a: &Adapter) -> (Option<f64>, Option<f64>) {
     let mut engines: std::collections::HashMap<String, f64> = std::collections::HashMap::new();
     let all = items(p.engine);
     follow_game(&all);
+    note_own_gpu(&all);
     for (n, v) in all {
         let l = n.to_lowercase();
         if !l.contains(&id) || !l.contains("engtype_3d") {

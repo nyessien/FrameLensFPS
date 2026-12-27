@@ -13,7 +13,7 @@ use windows_sys::Win32::Graphics::Gdi::*;
 
 use crate::wide;
 
-// ---- fonts (Chakra Petch and JetBrains Mono, SIL Open Font License, carried
+// ---- fonts (Barlow, Roboto Mono, Chakra Petch and JetBrains Mono, SIL Open Font License, carried
 // inside the app so nothing has to be installed) ----
 
 static CHAKRA_MED: &[u8] = include_bytes!("../fonts/ChakraPetch-Medium.ttf");
@@ -21,6 +21,18 @@ static CHAKRA_SEMI: &[u8] = include_bytes!("../fonts/ChakraPetch-SemiBold.ttf");
 static CHAKRA_BOLD: &[u8] = include_bytes!("../fonts/ChakraPetch-Bold.ttf");
 static MONO_BOLD: &[u8] = include_bytes!("../fonts/JetBrainsMono-Bold.ttf");
 static VT323: &[u8] = include_bytes!("../fonts/VT323-Regular.ttf");
+// the settings window's font: Barlow, with arrows and triangles added (see OFL-Barlow.txt)
+static BARLOW_REG: &[u8] = include_bytes!("../fonts/BarlowFL-400.ttf");
+static BARLOW_SEMI: &[u8] = include_bytes!("../fonts/BarlowFL-600.ttf");
+static BARLOW_BOLD: &[u8] = include_bytes!("../fonts/BarlowFL-700.ttf");
+// the overlay's own font: Barlow Semi Condensed for names, Roboto Mono for figures
+// (symbols added; see OFL-Barlow.txt and OFL-RobotoMono.txt)
+static BSC_MED: &[u8] = include_bytes!("../fonts/BarlowSCFL-500.ttf");
+static BSC_SEMI: &[u8] = include_bytes!("../fonts/BarlowSCFL-600.ttf");
+static BSC_BOLD: &[u8] = include_bytes!("../fonts/BarlowSCFL-700.ttf");
+static ROBOTO_MONO: &[u8] = include_bytes!("../fonts/RobotoMonoFL-700.ttf");
+/// The overlay's default font (its Windows name).
+pub const OVERLAY_DEFAULT: &str = "Barlow SC FL";
 // the themed overlay styles' fonts (SIL Open Font License or Apache 2.0, see
 // fonts\themes), registered as "FLT Face 1" .. "FLT Face 12"
 static THEME_FONTS: [&[u8]; 15] = [
@@ -61,7 +73,7 @@ pub const TF_EINK_SEMI: u8 = 14;
 pub const TF_EINK_BOLD: u8 = 15;
 
 pub unsafe fn load_fonts() {
-    for f in [CHAKRA_MED, CHAKRA_SEMI, CHAKRA_BOLD, MONO_BOLD, VT323].into_iter().chain(THEME_FONTS) {
+    for f in [CHAKRA_MED, CHAKRA_SEMI, CHAKRA_BOLD, MONO_BOLD, VT323, BARLOW_REG, BARLOW_SEMI, BARLOW_BOLD, BSC_MED, BSC_SEMI, BSC_BOLD, ROBOTO_MONO].into_iter().chain(THEME_FONTS) {
         let mut n = 0u32;
         AddFontMemResourceEx(f.as_ptr() as *const c_void, f.len() as u32, null_mut(), &mut n);
     }
@@ -69,7 +81,7 @@ pub unsafe fn load_fonts() {
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Face {
-    // the settings window: Segoe UI Variable (Windows 11), else Segoe UI
+    // the settings window: Barlow FL (ships with FrameLens)
     Medium,
     Semi,
     Bold,
@@ -89,7 +101,7 @@ static FONT_GEN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::ne
 
 fn overlay_font() -> &'static Mutex<String> {
     static F: OnceLock<Mutex<String>> = OnceLock::new();
-    F.get_or_init(|| Mutex::new("Chakra Petch".into()))
+    F.get_or_init(|| Mutex::new(OVERLAY_DEFAULT.into()))
 }
 
 /// Choose the overlay's font.
@@ -103,7 +115,7 @@ pub fn set_overlay_font(name: &str) {
 
 /// Whether Windows has a font of this name (the built in ones always count).
 pub fn font_installed(name: &str) -> bool {
-    if name == "Chakra Petch" || name == "JetBrains Mono" {
+    if name == "Chakra Petch" || name == "JetBrains Mono" || name == OVERLAY_DEFAULT {
         return true;
     }
     static CACHE: OnceLock<Mutex<HashMap<String, bool>>> = OnceLock::new();
@@ -127,20 +139,12 @@ pub fn font_installed(name: &str) -> bool {
     ok
 }
 
-/// The settings window's fonts: (body, labels, titles). Bahnschrift comes with
-/// Windows 10 and 11; Segoe UI if it is missing.
-fn app_fonts() -> (&'static str, &'static str, &'static str) {
-    static F: OnceLock<(&'static str, &'static str, &'static str)> = OnceLock::new();
-    *F.get_or_init(|| {
-        if font_installed("Bahnschrift") {
-            let light = if font_installed("Bahnschrift SemiLight") { "Bahnschrift SemiLight" } else { "Bahnschrift" };
-            let bold = if font_installed("Bahnschrift SemiBold") { "Bahnschrift SemiBold" } else { "Bahnschrift" };
-            (light, "Bahnschrift", bold)
-        } else {
-            ("Segoe UI", "Segoe UI", "Segoe UI")
-        }
-    })
-}
+/// The settings window's fonts: (body, labels, titles). Barlow FL ships with
+/// FrameLens, so the window looks the same on every PC; body text at a normal
+/// weight, which holds up at small sizes.
+const APP_BODY: &str = "Barlow FL";
+const APP_LABEL: &str = "Barlow FL SemiBold";
+const APP_TITLE: &str = "Barlow FL";
 
 /// A Bahnschrift variant that carries its own weight in its name.
 fn named_weight(name: &str) -> bool {
@@ -148,22 +152,35 @@ fn named_weight(name: &str) -> bool {
 }
 
 fn font(face: Face, px: i32) -> HFONT {
-    static CACHE: OnceLock<Mutex<HashMap<(Face, i32, u32), usize>>> = OnceLock::new();
+    font_q(face, px, false)
+}
+
+/// A font, with ClearType smoothing (the settings window's solid background)
+/// or grey (everything laid on see-through panels). ClearType here keeps the
+/// same letter widths as grey, so text measures the same either way.
+fn font_q(face: Face, px: i32, cleartype: bool) -> HFONT {
+    static CACHE: OnceLock<Mutex<HashMap<(Face, i32, u32, bool), usize>>> = OnceLock::new();
     let c = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
     let gen = FONT_GEN.load(std::sync::atomic::Ordering::Relaxed);
-    if let Some(f) = c.lock().unwrap().get(&(face, px, gen)).copied() {
+    if let Some(f) = c.lock().unwrap().get(&(face, px, gen, cleartype)).copied() {
         return f as HFONT;
     }
-    let (app_body, app_label, app_title) = app_fonts();
-    let bahn = app_label == "Bahnschrift";
+    // CLEARTYPE_QUALITY (5) or ANTIALIASED_QUALITY (4)
+    let q: u32 = if cleartype { 5 } else { 4 };
     let ovl = overlay_font().lock().unwrap().clone();
-    let ovl = if font_installed(&ovl) { ovl } else { "Chakra Petch".to_string() };
+    let ovl = if font_installed(&ovl) { ovl } else { OVERLAY_DEFAULT.to_string() };
     let chakra = ovl == "Chakra Petch";
+    let barlow = ovl == OVERLAY_DEFAULT;
     let (name, weight): (String, i32) = match face {
-        Face::Medium => (app_body.into(), 400),
-        Face::Semi => (app_label.into(), if bahn { 400 } else { 600 }),
-        Face::Bold => (app_title.into(), if bahn { 400 } else { 700 }),
-        Face::Mono => (app_label.into(), if bahn { 400 } else { 600 }),
+        Face::Medium => (APP_BODY.into(), 400),
+        Face::Semi => (APP_LABEL.into(), 600),
+        Face::Bold => (APP_TITLE.into(), 700),
+        Face::Mono => (APP_LABEL.into(), 600),
+        // Barlow Semi Condensed comes as one family per weight
+        Face::OMedium if barlow => ("Barlow SC FL Medium".to_string(), 500),
+        Face::OSemi if barlow => ("Barlow SC FL SemiBold".to_string(), 600),
+        Face::OBold if barlow => (OVERLAY_DEFAULT.to_string(), 700),
+        Face::OMono if barlow => ("Roboto Mono FL".to_string(), 700),
         Face::OMedium => (ovl.clone(), 500),
         Face::OSemi => (ovl.clone(), 600),
         Face::OBold => (ovl.clone(), 700),
@@ -178,9 +195,43 @@ fn font(face: Face, px: i32) -> HFONT {
     // a Light or SemiBold Bahnschrift keeps the weight in its name
     let weight = if matches!(face, Face::OMedium | Face::OSemi | Face::OBold | Face::OMono) && named_weight(&name) { 400 } else { weight };
     // grey antialiasing (4): text is laid on see-through panels
-    let f = unsafe { CreateFontW(-px.max(6), 0, 0, 0, weight, 0, 0, 0, 1, 0, 0, 4, 0, wide(&name).as_ptr()) };
-    c.lock().unwrap().insert((face, px, gen), f as usize);
+    let mut f = unsafe { CreateFontW(-px.max(6), 0, 0, 0, weight, 0, 0, 0, 1, 0, 0, q, 0, wide(&name).as_ptr()) };
+    // Some Windows builds give plain Bahnschrift spread-out digits at some
+    // sizes (digits far wider than letters). Checked once per size; such a
+    // font is swapped for SemiBold, whose digits come out right.
+    if name == "Bahnschrift" && digits_spread(f) {
+        let alt = if font_installed("Bahnschrift SemiBold") { "Bahnschrift SemiBold" } else { "Segoe UI" };
+        let f2 = unsafe { CreateFontW(-px.max(6), 0, 0, 0, if alt == "Segoe UI" { 600 } else { 400 }, 0, 0, 0, 1, 0, 0, q, 0, wide(alt).as_ptr()) };
+        if !f2.is_null() {
+            unsafe { DeleteObject(f as HGDIOBJ) };
+            f = f2;
+        }
+    }
+    c.lock().unwrap().insert((face, px, gen, cleartype), f as usize);
     f
+}
+
+/// Digits much wider than letters: "0123456789" against "nnnnnnnnnn"
+/// (normally about the same width in Bahnschrift).
+fn digits_spread(f: HFONT) -> bool {
+    unsafe {
+        // its own DC: measuring elsewhere may be using the shared one
+        let dc = CreateCompatibleDC(null_mut());
+        if dc.is_null() {
+            return false;
+        }
+        let old = SelectObject(dc, f as HGDIOBJ);
+        let w = |s: &str| {
+            let t: Vec<u16> = s.encode_utf16().collect();
+            let mut sz = SIZE { cx: 0, cy: 0 };
+            GetTextExtentPoint32W(dc, t.as_ptr(), t.len() as i32, &mut sz);
+            sz.cx
+        };
+        let (d, n) = (w("0123456789"), w("nnnnnnnnnn"));
+        SelectObject(dc, old);
+        DeleteDC(dc);
+        n > 0 && d as f64 > n as f64 * 1.35
+    }
 }
 
 /// One DC with a 1×1 bitmap, for measuring text.
@@ -224,7 +275,7 @@ fn split_unit(s: &str) -> Option<(&str, &str)> {
         if let Some(num) = t.strip_suffix(u) {
             let num = num.trim_end();
             let ok = !num.is_empty() && num.chars().any(|c| c.is_ascii_digit())
-                && num.chars().all(|c| c.is_ascii_digit() || matches!(c, '.' | ',' | '-' | '+' | '\u{2212}' | ':'));
+                && num.chars().all(|c| c.is_ascii_digit() || matches!(c, '.' | ',' | '-' | '+' | '\u{2212}' | ':' | ' ' | '\u{b7}'));
             if ok {
                 return Some((num, u));
             }
@@ -291,6 +342,9 @@ pub const LEFT: u8 = 0;
 pub const CENTRE: u8 = 1;
 pub const RIGHT: u8 = 2;
 
+/// Text shadows drawn as a thin outline instead (No panel's choice).
+pub static OUTLINE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 pub struct Canvas {
     pub w: i32,
     pub h: i32,
@@ -299,6 +353,10 @@ pub struct Canvas {
     mask_bmp: HBITMAP,
     mask: *mut u32,
     cover: Vec<f32>,
+    /// The settings window in its light theme: colours swap as they're drawn
+    pub light: bool,
+    /// Text with ClearType smoothing: only on a solid background (the settings window)
+    pub cleartype: bool,
 }
 
 unsafe impl Send for Canvas {}
@@ -331,6 +389,12 @@ fn rgb_of(c: u32) -> (f32, f32, f32) {
 }
 
 impl Canvas {
+    /// A colour as this canvas draws it: itself, or its light-theme version.
+    #[inline]
+    fn tc(&self, rgb: u32, kind: u8) -> u32 {
+        if self.light { light_of(rgb, kind) } else { rgb }
+    }
+
     pub fn new(w: i32, h: i32) -> Canvas {
         let (w, h) = (w.max(1), h.max(1));
         let (mask_bmp, mask) = dib(w, h);
@@ -341,11 +405,25 @@ impl Canvas {
             SetTextColor(dc, 0x00FF_FFFF);
             dc
         };
-        Canvas { w, h, px: vec![0; (w * h) as usize], dc, mask_bmp, mask, cover: Vec::new() }
+        Canvas { w, h, px: vec![0; (w * h) as usize], dc, mask_bmp, mask, cover: Vec::new(), light: false, cleartype: false }
     }
 
     /// Blend one pixel (a = 0..1 coverage × opacity).
     #[inline]
+    /// One pixel with its own cover for red, green and blue (ClearType text).
+    fn put3(&mut self, x: i32, y: i32, c: (f32, f32, f32), a: (f32, f32, f32)) {
+        if x < 0 || y < 0 || x >= self.w || y >= self.h {
+            return;
+        }
+        let d = &mut self.px[(y * self.w + x) as usize];
+        let ch = |v: u32, sh: u32, s: f32, a: f32| -> u32 {
+            let a = a.clamp(0.0, 1.0);
+            let o = ((v >> sh) & 255) as f32;
+            ((s * a + o * (1.0 - a)).round().clamp(0.0, 255.0) as u32) << sh
+        };
+        *d = 0xFF00_0000 | ch(*d, 16, c.0, a.0) | ch(*d, 8, c.1, a.1) | ch(*d, 0, c.2, a.2);
+    }
+
     fn put(&mut self, x: i32, y: i32, c: (f32, f32, f32), a: f32) {
         if a <= 0.0 || x < 0 || y < 0 || x >= self.w || y >= self.h {
             return;
@@ -361,6 +439,7 @@ impl Canvas {
 
     /// Paint everything one solid colour.
     pub fn clear(&mut self, rgb: u32) {
+        let rgb = self.tc(rgb, 0);
         let v = 0xFF00_0000 | (rgb & 0xFF_FFFF);
         for p in self.px.iter_mut() {
             *p = v;
@@ -372,6 +451,7 @@ impl Canvas {
         if pts.len() < 3 {
             return;
         }
+        let rgb = self.tc(rgb, 0);
         let c = rgb_of(rgb);
         let miny = pts.iter().map(|p| p.1).fold(f32::MAX, f32::min).floor().max(0.0) as i32;
         let maxy = pts.iter().map(|p| p.1).fold(f32::MIN, f32::max).ceil().min(self.h as f32) as i32;
@@ -497,6 +577,7 @@ impl Canvas {
     }
 
     pub fn fade(&mut self, x: i32, y: i32, w: i32, h: i32, rgb: u32, from: f32, to: f32, down: bool) {
+        let rgb = self.tc(rgb, 0);
         let c = rgb_of(rgb);
         for yy in y.max(0)..(y + h).min(self.h) {
             for xx in x.max(0)..(x + w).min(self.w) {
@@ -507,6 +588,7 @@ impl Canvas {
     }
 
     pub fn fill(&mut self, x: i32, y: i32, w: i32, h: i32, rgb: u32, alpha: f32) {
+        let rgb = self.tc(rgb, 0);
         if alpha >= 1.0 {
             let v = 0xFF00_0000 | (rgb & 0xFF_FFFF);
             for yy in y.max(0)..(y + h).min(self.h) {
@@ -534,6 +616,7 @@ impl Canvas {
 
     /// A panel with rounded corners (soft edges).
     pub fn round_rect(&mut self, x: i32, y: i32, w: i32, h: i32, r: f32, rgb: u32, alpha: f32) {
+        let rgb = self.tc(rgb, 0);
         if w <= 0 || h <= 0 {
             return;
         }
@@ -554,6 +637,7 @@ impl Canvas {
 
     /// A rounded outline `t` pixels thick.
     pub fn round_frame(&mut self, x: i32, y: i32, w: i32, h: i32, r: f32, t: f32, rgb: u32, alpha: f32) {
+        let rgb = self.tc(rgb, 0);
         if w <= 0 || h <= 0 {
             return;
         }
@@ -639,6 +723,7 @@ impl Canvas {
 
     /// A shape with one corner cut off (the HUD look): cut at bottom right.
     pub fn cut_rect(&mut self, x: i32, y: i32, w: i32, h: i32, cut: i32, rgb: u32, alpha: f32) {
+        let rgb = self.tc(rgb, 0);
         let c = rgb_of(rgb);
         for yy in y.max(0)..(y + h).min(self.h) {
             for xx in x.max(0)..(x + w).min(self.w) {
@@ -680,6 +765,7 @@ impl Canvas {
                 return;
             }
         }
+        let rgb = self.tc(rgb, 1);
         let (rx0, ry0) = ((x - 2).max(0), (y - 2).max(0));
         let (rx1, ry1) = ((x + w + 3).min(self.w), (y + h + 3).min(self.h));
         if rx1 <= rx0 || ry1 <= ry0 {
@@ -692,7 +778,17 @@ impl Canvas {
                     mask[(yy * self.w + xx) as usize] = 0;
                 }
             }
-            SelectObject(self.dc, font(face, px) as HGDIOBJ);
+            // ClearType on the window's solid background; grey wherever a
+            // shadow or outline is wanted (text over pictures and scenes)
+            let ct = self.cleartype && !shadow;
+            // testing only: FLFPS_CUTS=1 logs window text too long for its room
+            if self.cleartype && std::env::var("FLFPS_CUTS").is_ok() {
+                let tw = measure(s, face, px).0;
+                if tw > w + 1 {
+                    crate::log(&format!("CUT {:?} needs {} has {} px {}", s, tw, w, px));
+                }
+            }
+            SelectObject(self.dc, font_q(face, px, ct) as HGDIOBJ);
             let t = wide(s);
             let mut rc = RECT { left: x, top: y, right: x + w, bottom: y + h };
             let fl = DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS
@@ -701,7 +797,21 @@ impl Canvas {
             GdiFlush();
             let c = rgb_of(rgb);
             let sh = (px / 14).max(1);
-            if shadow {
+            // dark text (on a chip) never gets the outline
+            let light = ((rgb >> 16) & 255) * 3 + ((rgb >> 8) & 255) * 6 + (rgb & 255) > 900;
+            if shadow && light && OUTLINE.load(std::sync::atomic::Ordering::Relaxed) {
+                // a thin dark outline all round: reads over bright scenes
+                for yy in ry0..ry1 {
+                    for xx in rx0..rx1 {
+                        let m = (mask[(yy * self.w + xx) as usize] & 255) as f32 / 255.0;
+                        if m > 0.0 {
+                            for (dx, dy) in [(-1, 0), (1, 0), (0, -1), (0, 1), (-1, -1), (1, 1), (-1, 1), (1, -1)] {
+                                self.put(xx + dx, yy + dy, (0.0, 0.0, 0.0), m * 0.9 * alpha);
+                            }
+                        }
+                    }
+                }
+            } else if shadow {
                 for yy in ry0..ry1 {
                     for xx in rx0..rx1 {
                         let m = (mask[(yy * self.w + xx) as usize] & 255) as f32 / 255.0;
@@ -711,6 +821,18 @@ impl Canvas {
                         }
                     }
                 }
+            }
+            if ct {
+                for yy in ry0..ry1 {
+                    for xx in rx0..rx1 {
+                        let v = mask[(yy * self.w + xx) as usize];
+                        if v & 0xFF_FFFF != 0 {
+                            let f = |sh: u32| ((v >> sh) & 255) as f32 / 255.0 * alpha;
+                            self.put3(xx, yy, c, (f(16), f(8), f(0)));
+                        }
+                    }
+                }
+                return;
             }
             for yy in ry0..ry1 {
                 for xx in rx0..rx1 {
@@ -725,6 +847,7 @@ impl Canvas {
 
     /// A smooth line through points (graphs, tick marks).
     pub fn polyline(&mut self, pts: &[(f32, f32)], width: f32, rgb: u32, alpha: f32) {
+        let rgb = self.tc(rgb, 2);
         if pts.len() < 2 {
             return;
         }
@@ -784,6 +907,7 @@ impl Canvas {
 
     /// A ring gauge: a faint full track and an arc from the top, clockwise.
     pub fn ring(&mut self, cx: f32, cy: f32, r: f32, thick: f32, frac: f32, rgb: u32, track: u32, track_a: f32) {
+        let (rgb, track) = (self.tc(rgb, 2), self.tc(track, 0));
         let (c, tc) = (rgb_of(rgb), rgb_of(track));
         let frac = frac.clamp(0.0, 1.0);
         let x0 = ((cx - r - thick).floor() as i32).max(0);
@@ -895,4 +1019,82 @@ pub unsafe fn present_layered(hwnd: HWND, c: &Canvas, x: i32, y: i32) {
     DeleteObject(bmp as HGDIOBJ);
     DeleteDC(dc);
     ReleaseDC(null_mut(), screen);
+}
+
+
+/// A colour's light-theme version. `kind`: 0 a surface (fill, border), 1 text,
+/// 2 a line or ring. The window's own greys follow the mockup's table; the
+/// rest by rule: dark surfaces turn light (keeping a hint of their colour),
+/// light text turns near black, bright text and lines get a deeper shade,
+/// bright fills (accent, brand, alerts) stay as they are.
+pub fn light_of(rgb: u32, kind: u8) -> u32 {
+    let rgb = rgb & 0xFF_FFFF;
+    match (kind, rgb) {
+        (0, 0x07090C) => return 0xEEF1F5,
+        (0 | 2, 0x0E1319) | (0 | 2, 0x0B0F14) => return 0xFFFFFF,
+        (0 | 2, 0x0A0D11) => return 0xF5F7FA,
+        (0 | 2, 0x1E2630) => return 0xD5DBE2,
+        (0 | 2, 0x2A3440) => return 0xC3CBD4,
+        (0 | 2, 0x161C24) => return 0xE3E8EE,
+        (1, 0xE6EDF3) => return 0x0E141B,
+        (1, 0x8B98A5) => return 0x4F5B67,
+        (1, 0x5C6775) => return 0x7E8A96,
+        (1, 0xC9D3DC) => return 0x2B3540,
+        _ => {}
+    }
+    let (r, g, b) = (((rgb >> 16) & 255) as f32 / 255.0, ((rgb >> 8) & 255) as f32 / 255.0, (rgb & 255) as f32 / 255.0);
+    let (mx, mn) = (r.max(g).max(b), r.min(g).min(b));
+    let l = (mx + mn) / 2.0;
+    let d = mx - mn;
+    let s = if d == 0.0 { 0.0 } else { d / (1.0 - (2.0 * l - 1.0).abs()).max(1e-4) };
+    let h = if d == 0.0 { 0.0 } else if mx == r { 60.0 * (((g - b) / d) % 6.0) } else if mx == g { 60.0 * ((b - r) / d + 2.0) } else { 60.0 * ((r - g) / d + 4.0) };
+    let h = if h < 0.0 { h + 360.0 } else { h };
+    let neutral = s < 0.2 || d < 0.06;
+    let (s2, l2) = match kind {
+        // text: dark ink stays; light greys turn dark; colours get deeper
+        1 => {
+            if l < 0.25 {
+                return rgb;
+            }
+            if neutral {
+                (s, (1.0 - l).clamp(0.06, 0.62))
+            } else {
+                let cap = if (40.0..=95.0).contains(&h) { 0.30 } else { 0.40 };
+                (s.min(0.95), l.min(cap))
+            }
+        }
+        _ => {
+            // dark ink lines (a tick or a cross on a bright button) stay dark
+            if kind == 2 && neutral && l < 0.08 {
+                return rgb;
+            }
+            if neutral {
+                // dark surfaces light, light overlays (white at low opacity) dark
+                (s.min(0.15), if l < 0.5 { 0.97 - l * 0.6 } else { 1.0 - l })
+            } else if l < 0.3 {
+                (s.min(0.6), 0.97 - l * 0.6)
+            } else if kind == 2 && l > 0.6 {
+                (s, 0.45)
+            } else {
+                return rgb;
+            }
+        }
+    };
+    hsl_rgb(h, s2, l2)
+}
+
+fn hsl_rgb(h: f32, s: f32, l: f32) -> u32 {
+    let c = (1.0 - (2.0 * l - 1.0).abs()) * s;
+    let x = c * (1.0 - ((h / 60.0) % 2.0 - 1.0).abs());
+    let m = l - c / 2.0;
+    let (r, g, b) = match (h / 60.0) as i32 {
+        0 => (c, x, 0.0),
+        1 => (x, c, 0.0),
+        2 => (0.0, c, x),
+        3 => (0.0, x, c),
+        4 => (x, 0.0, c),
+        _ => (c, 0.0, x),
+    };
+    let q = |v: f32| (((v + m) * 255.0).round().clamp(0.0, 255.0)) as u32;
+    (q(r) << 16) | (q(g) << 8) | q(b)
 }

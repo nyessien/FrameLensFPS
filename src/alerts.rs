@@ -121,7 +121,7 @@ fn suffix(cpu: &str) -> String {
     model_word(cpu).trim_start_matches(|c: char| c.is_ascii_digit()).to_string()
 }
 
-#[allow(dead_code)]
+/// Testing only (FLFPS_CPUTEST): the limits worked out for a CPU name.
 pub fn test_cpu(name: &str) -> String {
     let c = name.to_lowercase();
     format!("{name}: power {:?}, temp {:?}", cpu_power_limit(&c).map(|v| v.round()), cpu_temp_limits(&c))
@@ -224,8 +224,10 @@ pub fn value(key: &str, r: &Readings, fs: Option<&Stats>) -> Option<(f64, String
         // only while unplugged: a low battery on the charger is no worry
         "ping" => r.ping,
         "battery" => r.battery.filter(|_| crate::sensors::battery().map_or(false, |b| !b.plugged)),
-        "rad_fans" => r.rad_fans,
-        "pump" => r.pump,
+        // the slowest fan that's spinning: a fan at 0 may be resting on purpose
+        // (zero-RPM modes), which nothing can tell from a stopped one
+        "fan_slow" => r.fans.iter().flatten().cloned().filter(|v| *v > 0.0)
+            .fold(None, |m: Option<f64>, v| Some(m.map_or(v, |m| m.min(v)))),
         "ssd_free" => r.free_gb,
         _ => None,
     }?;

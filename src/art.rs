@@ -118,6 +118,27 @@ pub fn first(key: &str, kinds: &[Kind]) -> Option<(Kind, Arc<Img>)> {
     out
 }
 
+/// Look again for one game's pictures (a store match was found or answered);
+/// `wipe` also drops the pictures already kept, so the letters tile returns.
+pub fn refresh(key: &str, wipe: bool) {
+    let kinds = [Kind::Cover, Kind::Banner, Kind::Hero, Kind::Logo, Kind::Icon];
+    {
+        let mut st = state().lock().unwrap();
+        st.slots.retain(|(k, _), _| k != key);
+        st.queue.retain(|(k, _)| k != key);
+    }
+    for kind in kinds {
+        if let Some(f) = file_of(key, kind, "none") {
+            let _ = fs::remove_file(f);
+        }
+        if wipe && kind != Kind::Icon {
+            if let Some(f) = file_of(key, kind, "img") {
+                let _ = fs::remove_file(f);
+            }
+        }
+    }
+}
+
 /// Forget pictures (after the setting changes, or Refresh pictures).
 pub fn reset(delete_files: bool) {
     let mut st = state().lock().unwrap();
@@ -194,6 +215,18 @@ fn search(key: &str, kind: Kind) -> Option<Img> {
     let (gv, path) = if exe.is_empty() { (Default::default(), None) } else { crate::patches::find_with_path(&exe) };
     if appid.is_empty() {
         appid = gv.appid.clone();
+    }
+    // Epic, Xbox and GOG games: the store's own picture, then the Steam match
+    let online = crate::settings::get().game_art >= 2;
+    if appid.is_empty() && kind != Kind::Icon && online {
+        for u in crate::online::picture_urls(key, kind) {
+            if let Some(i) = url_img(&u) {
+                return Some(i);
+            }
+        }
+        if let Some(a) = crate::online::steam_appid(key) {
+            appid = a;
+        }
     }
     if !appid.is_empty() && kind != Kind::Icon {
         if let Some(i) = steam_disk(&appid, kind) {
@@ -279,6 +312,17 @@ fn steam_web(appid: &str, kind: Kind) -> Option<Img> {
         }
     }
     None
+}
+
+/// A picture from a store's image server (https only, known stores only).
+fn url_img(u: &str) -> Option<Img> {
+    let rest = u.strip_prefix("https://")?;
+    let (host, path) = rest.split_once('/')?;
+    let ok = ["epicgames.com", "unrealengine.com", "gog-statics.com", "gog.com", "s-microsoft.com", "steamstatic.com"];
+    if !ok.iter().any(|h| host == *h || host.ends_with(&format!(".{h}"))) {
+        return None;
+    }
+    decode(&crate::patches::https_bytes(host, &format!("/{path}"), true)?)
 }
 
 /// Xbox / Game Pass games list their tiles in appxmanifest.xml.

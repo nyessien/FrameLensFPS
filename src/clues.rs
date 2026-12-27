@@ -14,6 +14,8 @@ use std::time::{Duration, Instant};
 
 pub const CAUSES: [&str; 6] = ["Loading or shader compiling", "Another app busy", "VRAM nearly full",
                                "GPU slowing down", "CPU limited", "Unknown"];
+/// The same, as short tags (the frame pacing panel's stutter marks).
+pub const CAUSE_TAGS: [&str; 6] = ["LOADING", "OTHER APP", "VRAM", "GPU SLOWING", "CPU", "UNKNOWN"];
 pub const CAUSE_RGB: [u32; 6] = [0xCE93D8, 0xFFB74D, 0xFF8A65, 0xFF5252, 0x4FC3F7, 0x8B98A5];
 
 /// What a cause usually means, as a short tip.
@@ -235,7 +237,9 @@ impl ProcTimes {
             let name_len = u16::from_le_bytes(buf[off + 56..off + 58].try_into().unwrap()) as usize;
             let name_ptr = rd64(64) as usize;
             let pid = rd64(80) as u32;
-            let name = if name_ptr != 0 && name_len > 0 && name_len < 1024 {
+            // the name sits inside the same buffer: read it only if it does
+            let (lo, hi) = (buf.as_ptr() as usize, buf.as_ptr() as usize + buf.len());
+            let name = if name_ptr != 0 && name_len > 0 && name_len < 1024 && name_ptr >= lo && name_ptr + name_len <= hi {
                 let w = unsafe { std::slice::from_raw_parts(name_ptr as *const u16, name_len / 2) };
                 String::from_utf16_lossy(w)
             } else {

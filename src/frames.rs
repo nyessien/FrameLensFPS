@@ -21,6 +21,23 @@ pub struct Frame {
     pub pm: f64,   // PresentMon's own time for it, ms (NaN if not reported)
     pub anim: f32, // animation error, ms: + shown too soon, - too late (NaN if not reported)
     pub lat_src: u8, // where lat came from: 0 none, 1 PC latency, 2 display latency
+    pub sync: u8,    // the sync interval the game asked for: 0 V-Sync off, 1+ on, 255 not reported
+    pub tear: u8,    // tearing allowed: 0 no, 1 yes, 255 not reported
+    pub mode: u8,    // how it reached the screen: 0 not reported, 1 straight to the screen, 2 through the desktop, 3 other
+}
+
+/// PresentMon's present mode, in three kinds.
+pub fn present_kind(v: &str) -> u8 {
+    let l = v.to_lowercase();
+    if l.is_empty() || l == "unknown" || l == "na" {
+        0
+    } else if l.starts_with("hardware") {
+        1
+    } else if l.starts_with("composed") {
+        2
+    } else {
+        3
+    }
 }
 
 /// How late frames reach us after they happen: the latest in each half
@@ -207,7 +224,7 @@ pub static STUT_SEQ: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32
 struct Stutter {
     acc: f32,                    // ms since the last real frame, with frame generation
     recent: VecDeque<(f64, f32)>, // (time, real frame ms), the last 2 seconds
-    sum: f32,
+    sum: f64,                    // their total (double precision: added and taken off for hours on end)
     first: Option<f64>,
     prev_hit: bool,
     gaps: bool,                  // judging gaps on screen (frame generation on)
@@ -269,7 +286,7 @@ fn stutter_check(p: &mut Proc, pid: u32, f: &Frame, t: f64) {
     while let Some(&(ot, ov)) = st.recent.front() {
         if ot < t - 2.0 {
             st.recent.pop_front();
-            st.sum -= ov;
+            st.sum -= ov as f64;
         } else {
             break;
         }
@@ -278,7 +295,7 @@ fn stutter_check(p: &mut Proc, pid: u32, f: &Frame, t: f64) {
     // every stutter counts: starting, loading, menus and play alike
     let _ = first;
     if st.recent.len() >= 20 {
-        let avg = st.sum / st.recent.len() as f32;
+        let avg = (st.sum / st.recent.len() as f64) as f32;
         {
             let hit = real > (avg * mult).max(avg + add);
             if hit && !st.prev_hit {
@@ -297,7 +314,7 @@ fn stutter_check(p: &mut Proc, pid: u32, f: &Frame, t: f64) {
         }
     }
     st.recent.push_back((t, real));
-    st.sum += real;
+    st.sum += real as f64;
 }
 
 #[derive(Default)]
@@ -456,6 +473,23 @@ pub struct Stats {
     pub anim_pct: Option<f64>,  // the same, as a share of the game's own frame time, %
     pub anim_avg: Option<f64>,  // the average size over the last second, ms
     pub anim_avg_pct: Option<f64>, // ... as a share of the game's own frame time, %
+    pub flat: bool,             // the game's own frames come at an even pace (a cap of some kind)
+    pub held: bool,             // held at the refresh rate (or Reflex's point), even with an uneven pace
+    pub pace: Option<f64>,      // ... at this rate, frames per second
+    pub sync: Option<u8>,       // what the game asks for over the last two seconds: 0 V-Sync off, 1+ on
+    pub tear: Option<bool>,     // tearing allowed
+    pub present: u8,            // 1 straight to the screen, 2 through the desktop, 3 other, 0 not reported
+}
+
+/// The rate Reflex holds a game at with G-Sync and V-Sync on: a little under
+/// the refresh rate (about 171 at 180 Hz, 138 at 144 Hz).
+pub fn reflex_point(hz: f64) -> f64 {
+    hz - hz * hz / 3600.0
+}
+
+/// a is within 3% (at least 2) of b.
+pub fn near(a: f64, b: f64) -> bool {
+    b > 0.0 && (a - b).abs() <= (b * 0.03).max(2.0)
 }
 
 /// The frame time graph: points (time, ms), oldest first.
@@ -626,11 +660,20 @@ fn analyse(p: &mut Proc, pid: u32) -> Option<Stats> {
             Some(k) if k.contains("xefg") || k.contains("intel") => "Intel XeSS Frame Generation".to_string(),
             Some(k) if k.contains("fsr") || k.contains("amd") => "AMD FSR Frame Generation".to_string(),
             _ => {
-                let nvidia = crate::sensors::names().0.to_lowercase();
-                if nvidia.contains("rtx") || nvidia.contains("nvidia") || nvidia.contains("geforce") {
-                    if multi { "DLSS Multi Frame Generation".into() } else { "DLSS Frame Generation".into() }
-                } else {
-                    "Frame generation".into()
+                let gpu = crate::sensors::names().0.to_lowercase();
+                let nvidia = gpu.contains("rtx") || gpu.contains("nvidia") || gpu.contains("geforce");
+                // what the game ships settles it where it can (only DLSS's,
+                // only FSR's...); with both, an NVIDIA card most likely runs DLSS's
+                match crate::tech::fg_maker(&p.name, nvidia) {
+                    Some("FSR") => "AMD FSR Frame Generation".into(),
+                    Some("XeSS") => "Intel XeSS Frame Generation".into(),
+                    Some(_) => if multi { "DLSS Multi Frame Generation".into() } else { "DLSS Frame Generation".into() },
+                    // nothing settles it (both shipped, or none found): on an
+                    // NVIDIA card it's DLSS's, the one the driver runs
+                    None if nvidia => {
+                        if multi { "DLSS Multi Frame Generation".into() } else { "DLSS Frame Generation".into() }
+                    }
+                    None => "Frame generation".into(),
                 }
             }
         }
@@ -640,14 +683,117 @@ fn analyse(p: &mut Proc, pid: u32) -> Option<Stats> {
     // what limits the frame rate: compare each part's work with the time per
     // frame the game itself makes (with frame generation, its own frames)
     let frame_ms = if fg_on && rendered > 0.0 { 1000.0 / rendered } else if sn > 0 { ssum / sn as f64 } else { 0.0 };
-    let bottleneck = match (gpu_busy, cpu_busy) {
-        (Some(g), Some(c)) if frame_ms > 0.0 => Some(if g >= 0.85 * frame_ms {
-            "GPU BOUND"
-        } else if c >= 0.85 * frame_ms || (c > g && g < 0.75 * frame_ms && c >= 0.6 * frame_ms) {
-            "CPU BOUND"
+    // a frame cap shows as the game's own frames coming at an even pace: the
+    // spread of their times over the last two seconds, as a share of the middle
+    let flat = {
+        // the time between the game's own frames (with frame generation, from
+        // one real frame to the next)
+        // from each frame's own time since the one before (PresentMon's
+        // MsBetweenPresents), not from when frames reached FrameLens: they come
+        // in batches, so arrival times jump about even when the game is steady
+        let mut v: Vec<f32> = Vec::new();
+        let mut t = 0.0f64;
+        let mut acc: Option<f32> = None; // time since the newer real frame
+        for idx in (0..fr.len()).rev() {
+            let f = &fr[idx];
+            let real = !fg_now || is_real(fr, idx, reflex, thr);
+            if real {
+                if let Some(a) = acc {
+                    v.push(a);
+                }
+                acc = Some(f.ms);
+            } else if let Some(a) = acc.as_mut() {
+                *a += f.ms;
+            }
+            t += f.ms as f64;
+            if t >= 2000.0 {
+                break;
+            }
+        }
+        v.retain(|x| x.is_finite() && *x > 0.0);
+        if v.len() >= 30 {
+            v.sort_by(|a, b| a.total_cmp(b));
+            let (p10, p50, p90) = (v[v.len() / 10], v[v.len() / 2], v[v.len() * 9 / 10]);
+            (p50 > 0.0 && (p90 - p10) / p50 < 0.06, (p50 > 0.0).then(|| 1000.0 / p50 as f64))
         } else {
-            "CAPPED"
-        }.to_string()),
+            (false, None)
+        }
+    };
+    let (flat, pace) = flat;
+    // how the frames reached the screen over the last two seconds (the most
+    // common answer, so one odd frame doesn't change it)
+    let (sync, tear, present) = {
+        let (mut sc, mut tc, mut mc) = ([0u32; 5], [0u32; 2], [0u32; 4]);
+        let mut t = 0.0f64;
+        for f in fr.iter().rev() {
+            if (f.sync as usize) < 5 { sc[f.sync as usize] += 1; }
+            if f.tear < 2 { tc[f.tear as usize] += 1; }
+            if (f.mode as usize) < 4 && f.mode > 0 { mc[f.mode as usize] += 1; }
+            t += f.ms as f64;
+            if t >= 2000.0 {
+                break;
+            }
+        }
+        let top = |c: &[u32]| c.iter().enumerate().filter(|(_, n)| **n > 0).max_by_key(|(_, n)| **n).map(|(i, _)| i);
+        (top(&sc).map(|i| i as u8), top(&tc).map(|i| i == 1), top(&mc).map_or(0, |i| i as u8))
+    };
+    // held at the refresh rate, or at Reflex's point just under it: capped,
+    // whatever the CPU time says (many games wait for the screen inside their
+    // own CPU work, so that time looks busy while it's only waiting)
+    let hz = crate::screen::hz() as f64;
+    // held at the refresh rate in gameplay too, where the game's own pace
+    // wobbles: over the last two seconds the average sits at the refresh
+    // rate (or Reflex's point) and frames are almost never shown faster than
+    // one refresh. The time each frame stayed on screen is used when
+    // PresentMon gives it: with V-Sync that stays locked to the refresh.
+    let held = {
+        let (mut v, mut sum, mut t, mut disp) = (Vec::new(), 0.0f64, 0.0f64, 0usize);
+        for f in fr.iter().rev() {
+            if f.disp.is_finite() && f.disp > 0.0 {
+                disp += 1;
+            }
+            if f.disp.is_finite() || f.kind != 2 {
+                let m = shown_ms(f) as f64;
+                if m > 0.0 && m < 1000.0 {
+                    v.push(m);
+                    sum += m;
+                }
+            }
+            t += f.ms as f64;
+            if t >= 2000.0 {
+                break;
+            }
+        }
+        if hz > 0.0 && v.len() >= 60 && sum > 0.0 {
+            let avg = v.len() as f64 * 1000.0 / sum;
+            v.sort_by(|a, b| a.total_cmp(b));
+            let p10 = v[v.len() / 10];
+            let slack = if disp * 2 > v.len() { 0.97 } else { 0.95 };
+            let never_faster = p10 >= 1000.0 / hz * slack;
+            never_faster && (near(avg, hz) || near(avg, reflex_point(hz)))
+        } else {
+            false
+        }
+    };
+    let at_refresh = held || (flat && hz > 0.0 && pace.map_or(false, |p| near(p, hz) || near(p, reflex_point(hz))));
+    let bottleneck = match (gpu_busy, cpu_busy) {
+        (Some(g), Some(c)) if frame_ms > 0.0 => {
+            // even pacing with time to spare: something holds the rate (a cap,
+            // V-Sync or Reflex), even when a GPU running slower to save power
+            // fills most of the time
+            // held at the refresh rate: capped, even with the GPU close to full
+            // (it can't go faster than the screen), so the cap is what limits it
+            let capped = (flat && g < 0.92 * frame_ms && c < 0.92 * frame_ms) || at_refresh;
+            Some(if capped {
+                "CAPPED"
+            } else if g >= 0.85 * frame_ms {
+                "GPU BOUND"
+            } else if c >= 0.85 * frame_ms || (c > g && g < 0.75 * frame_ms && c >= 0.6 * frame_ms) {
+                "CPU BOUND"
+            } else {
+                "CAPPED"
+            }.to_string())
+        }
         _ => None,
     };
     // animation error, from the last second of the game's own frames (with
@@ -685,7 +831,13 @@ fn analyse(p: &mut Proc, pid: u32) -> Option<Stats> {
         session_s: ses.start.elapsed().as_secs(),
         session_avg: (ses.total_ms > 0.0 && ses.frames > 30).then(|| ses.frames as f64 * 1000.0 / ses.total_ms),
         session_low1: ses.low1(),
-        exe: p.name.clone(),
+        flat,
+        held: at_refresh,
+        pace,
+        sync,
+        tear,
+        present,
+        exe: { if reflex { crate::tech::note_reflex(&p.name); } p.name.clone() },
         fps: displayed,
         // over the same last second as the FPS, so the two always agree
         ft: if displayed > 0.0 { 1000.0 / displayed } else if sn > 0 { ssum / sn as f64 } else { 16.7 },

@@ -55,15 +55,32 @@ pub const METRICS: &[Metric] = &[
     Metric { key: "jitter", group: 3, full: "Jitter", short: "Jitter", colour: 0x80CBC4, widest: "00 ms" },
     Metric { key: "loss", group: 3, full: "Lost packets", short: "Lost", colour: 0xEF9A9A, widest: "00%" },
     Metric { key: "clock", group: 3, full: "Clock", short: "Clock", colour: 0xE6EDF3, widest: "00:00" },
-    Metric { key: "pump", group: 4, full: "Pump", short: "Pump", colour: 0xB0BEC5, widest: "0000 RPM" },
-    Metric { key: "rad_fans", group: 4, full: "Radiator fans", short: "Radiator", colour: 0xB0BEC5, widest: "0000 RPM" },
-    Metric { key: "case_fans", group: 4, full: "Case fans", short: "Case fans", colour: 0xB0BEC5, widest: "0000 RPM" },
+    Metric { key: "self", group: 3, full: "FrameLens itself", short: "FrameLens", colour: 0xC6F432, widest: "000 MB 0.0%" },
+    // each fan that's been seen spinning, named as its tool names it (see metric_full)
+    Metric { key: "fan1", group: 4, full: "Fans", short: "Fan 1", colour: 0xB0BEC5, widest: "0000 RPM" },
+    Metric { key: "fan2", group: 4, full: "Fan 2", short: "Fan 2", colour: 0xB0BEC5, widest: "0000 RPM" },
+    Metric { key: "fan3", group: 4, full: "Fan 3", short: "Fan 3", colour: 0xB0BEC5, widest: "0000 RPM" },
+    Metric { key: "fan4", group: 4, full: "Fan 4", short: "Fan 4", colour: 0xB0BEC5, widest: "0000 RPM" },
+    Metric { key: "fan5", group: 4, full: "Fan 5", short: "Fan 5", colour: 0xB0BEC5, widest: "0000 RPM" },
+    Metric { key: "fan6", group: 4, full: "Fan 6", short: "Fan 6", colour: 0xB0BEC5, widest: "0000 RPM" },
+    Metric { key: "fan7", group: 4, full: "Fan 7", short: "Fan 7", colour: 0xB0BEC5, widest: "0000 RPM" },
+    Metric { key: "fan8", group: 4, full: "Fan 8", short: "Fan 8", colour: 0xB0BEC5, widest: "0000 RPM" },
     Metric { key: "ssd_t", group: 5, full: "SSD temp", short: "Temp", colour: 0xA5D6A7, widest: "000\u{b0}C" },
     Metric { key: "ssd_r", group: 5, full: "SSD read", short: "Read", colour: 0x90CAF9, widest: "0.0 GB/s" },
     Metric { key: "ssd_w", group: 5, full: "SSD write", short: "Write", colour: 0xF48FB1, widest: "0.0 GB/s" },
     Metric { key: "ssd_act", group: 5, full: "SSD active", short: "Active", colour: 0xB0BEC5, widest: "100%" },
     Metric { key: "ssd_free", group: 5, full: "Free space", short: "Free", colour: 0xA5D6A7, widest: "0000 GB" },
 ];
+
+/// A reading that sits under another in the Sensors tab, and shows only
+/// while that one is on: the lows under FPS, the busy times under frame time.
+pub fn parent_of(key: &str) -> Option<&'static str> {
+    match key {
+        "low1" | "low01" => Some("fps"),
+        "gpu_busy" | "cpu_busy" => Some("ft"),
+        _ => None,
+    }
+}
 
 /// Readings shown as words rather than numbers (no bar, ring or history).
 pub fn is_text(key: &str) -> bool {
@@ -194,8 +211,8 @@ pub const ALERTS: &[AlertDef] = &[
     AlertDef { key: "battery", group: 3, name: "Battery low (unplugged)", unit: "%", warn: 20.0, crit: 10.0, low_is_bad: true, on: true },
     AlertDef { key: "ping", group: 3, name: "Ping high", unit: " ms", warn: 100.0, crit: 150.0, low_is_bad: false, on: false },
     AlertDef { key: "ram_t", group: 3, name: "RAM temperature", unit: "\u{b0}C", warn: 55.0, crit: 65.0, low_is_bad: false, on: true },
-    AlertDef { key: "pump", group: 4, name: "Pump slow", unit: " RPM", warn: 800.0, crit: 300.0, low_is_bad: true, on: true },
-    AlertDef { key: "rad_fans", group: 4, name: "Radiator fans slow", unit: " RPM", warn: 400.0, crit: 150.0, low_is_bad: true, on: true },
+    // the slowest spinning fan: quiet fans idle at 300 RPM or so, so only near a stall
+    AlertDef { key: "fan_slow", group: 4, name: "A fan slow", unit: " RPM", warn: 150.0, crit: 80.0, low_is_bad: true, on: true },
     AlertDef { key: "ssd_t", group: 5, name: "SSD temp", unit: "\u{b0}C", warn: 0.0, crit: 0.0, low_is_bad: false, on: true },
     AlertDef { key: "ssd_act", group: 5, name: "SSD busy for 30 s", unit: "%", warn: 95.0, crit: 0.0, low_is_bad: false, on: false },
     AlertDef { key: "ssd_free", group: 5, name: "Free space low", unit: " GB", warn: 50.0, crit: 20.0, low_is_bad: true, on: true },
@@ -216,9 +233,8 @@ pub struct Settings {
     pub lat_from: i32,    // latency from: 0 AUTO (Reflex, else PresentMon), 1 REFLEX only, 2 PRESENTMON only
     pub anim_real: bool,  // animation error: the worst of the last second (the game's own frames)
     pub anim_avg: bool,   // animation error: the average over the last second
-    pub ft_graph: bool,
     pub ftg_on: bool,   // the frame time graph, its own panel
-    pub ftg_src: i32,   // where its frame times come from: 0 RTSS, 1 PresentMon
+    pub outline: bool,  // No panel: a thin dark outline round the text, not a soft shadow
     pub ftg_slot: i32,  // where its panel sits: 0 first, then after Frame, GPU, CPU, System, Cooling, SSD
     pub fg_tag: bool,       // the FG 3× tag beside the FPS
     pub real_fps: bool,     // the real (game's own) FPS beside the FPS
@@ -233,14 +249,9 @@ pub struct Settings {
     pub thr_spot: i32,    // where it sits (PLACES index)
     pub thr_across: bool, // threads side by side (else one under another)  // CPU utilisation shown as a bar per thread instead of a percent
     pub game_art: i32,      // game pictures: 0 off, 1 from this PC, 2 this PC and Steam online
-    pub bench_style: i32,   // benchmark overlay: 0 top strip .. 5 just a dot
-    pub bench_count: i32,   // countdown: 0 none, 1 big, 2 in a strip
-    pub bench_result: i32,  // results: 0 corner card, 1 bottom band
     pub bench_len: i32,     // seconds, 0 = stop it yourself
     pub bench_view: i32,    // Benchmark comparison: 0 frame times, 1 bars, 2 numbers
     pub bench_metric: i32,  // which measure the bars show (index into the comparison list)
-    pub bench_label: String,
-    pub bar_style: i32,     // frame time bar: 0 real and shown, 1 with marks, 2 LED, 3 with number
     pub horizontal: bool,
     pub names: bool,
     pub compact: bool,      // squeeze the compactable styles into one slim line
@@ -261,7 +272,7 @@ pub struct Settings {
     pub nudge_x: i32,
     pub nudge_y: i32,
     pub only_in_game: bool, // before 1.74; now desk_mode HIDDEN (read once, to carry it over)
-    pub game_mode: i32,     // while gaming: 0 full overlay, 1 small FPS only, 2 nothing until a problem
+    pub game_mode: i32,     // while gaming: 0 full overlay, 1 small FPS only, 2 nothing until a problem, 3 small FPS and util
     pub quiet_alerts: i32,  // quiet mode and alerts: 0 off (still checked), 1 critical only, 2 critical and lasting warnings
     pub quiet_drops: bool,  // ... and for big FPS drops and stutters
     pub quiet_hold: bool,   // ... and holds Windows notifications until the game closes
@@ -279,6 +290,24 @@ pub struct Settings {
     pub ping_online: bool,    // network readings only while the game is online
     pub vrr_tip: bool,        // VRR range and frame cap tip
     pub credit_mark: bool,    // the small FrameLens mark on result cards
+    pub hide_na: bool,        // readings with no data leave the overlay and dashboard
+    pub win_size: i32,        // this window: 0 small, 1 normal, 2 large
+    pub hist_keep: i32,       // minute detail kept: 0 always, 1 two years, 2 one year, 3 six months
+    pub pace_on: bool,        // the frame pacing panel
+    pub pace_mins: i32,       // how long it covers: 1, 2 or 5 minutes
+    pub pace_spot: i32,       // where it sits (0..8, as the overlay's spots)
+    pub pace_size: i32,       // 0 small, 1 normal, 2 large, 3 extra large (a share of the screen's height)
+    pub dash: bool,           // the dashboard (a big view for a second screen)
+    pub online_look: bool,
+    pub read_settings: bool,  // read games' settings files (beta)
+    pub nv_vsync: bool,       // read NVIDIA Control Panel's V-Sync choice (read only)
+    pub update_check: bool,   // look for a newer FrameLens once a day
+    pub update_skip: String,  // a version the user said LATER to    // look up missing pictures and requirements online (Epic, Xbox, GOG games)
+    pub set_log: bool,        // the settings log (games' settings files, for recipes): off unless switched on
+    pub set_seen: bool,       // the note about reading games' settings files has been read
+    pub dash_on: Vec<bool>,   // per METRICS entry: on the dashboard
+    pub dash_col: Vec<u32>,   // per METRICS entry: its colour there (0 its own)
+    pub dash_oled_ok: bool,   // the OLED note has been read
     pub vrr_min: i32,         // the screen's lowest VRR rate (0: found automatically)
     pub pc_idle_w: i32,       // the whole PC at the wall when idle, typed by the user (0: estimate)
     pub pc_idle_cg: f64,      // CPU and GPU draw when that was typed, W (0: learned)
@@ -298,6 +327,8 @@ pub struct Settings {
     pub vram_gb: bool,
     pub vram_pct: bool,
     pub ram_gb: bool,
+    pub self_mb: bool,  // FrameLens itself: memory
+    pub self_cpu: bool, // and CPU
     pub ram_pct: bool,
     pub ignore: Vec<String>,    // apps that never count as the game (lower case exe names)
     pub src_order: Vec<String>, // "hwinfo", "nvidia", "gpuz", "afterburner"
@@ -305,22 +336,25 @@ pub struct Settings {
     pub frame_slot: i32,        // where the frame panel sits: 0 first, 1 after GPU ... 5 last
     pub fps_size: i32,          // percent, 75 to 300
     pub accent: i32,            // index into ACCENTS
+    pub ui_theme: i32,          // the settings window and dashboard: 0 dark, 1 light, 2 follow Windows
+    pub autostart: bool,        // start FrameLens when you sign in to Windows
     pub font: i32,              // index into FONTS (the overlay's font)
 }
 
 /// The accent colours.
-pub const ACCENTS: [(&str, u32); 16] = [
+pub const ACCENTS: [(&str, u32); 17] = [
     ("Lime", 0xC6FF3D), ("Teal", 0x2DD4BF), ("Light blue", 0x7DD3FC), ("Blue", 0x3B82F6), ("Indigo", 0x818CF8),
     ("Purple", 0xC084FC), ("Pink", 0xF472B6), ("Red", 0xF87171), ("Orange", 0xFB923C), ("Gold", 0xFACC15),
     ("White", 0xF2F4F7), ("Grey", 0x9AA4AF),
     ("Iceberg", 0x71A6D2), ("Independence", 0x4C516D), ("Seal brown", 0x59260B), ("Japanese violet", 0x5B3256),
+    ("Blue jeans", 0x5DADEC),
 ];
 
-/// The overlay fonts. The first two are built in.
-/// The overlay fonts: (name shown, Windows font name). The first two are built in.
+/// The overlay fonts: (name shown, Windows font name). The first three are built in;
+/// Barlow Semi Condensed (2.40) is the default. Saved by name: see "font_name".
 /// Windows keeps font names to 31 letters, so some Bahnschrift ones are cut short.
-pub const FONTS: [(&str, &str); 19] = [
-    ("Chakra Petch", "Chakra Petch"), ("JetBrains Mono", "JetBrains Mono"), ("Unispace", "Unispace"),
+pub const FONTS: [(&str, &str); 20] = [
+    ("Barlow Semi Condensed", crate::draw::OVERLAY_DEFAULT), ("Chakra Petch", "Chakra Petch"), ("JetBrains Mono", "JetBrains Mono"), ("Unispace", "Unispace"),
     ("Verdana", "Verdana"), ("Rockwell", "Rockwell"), ("Rockwell Condensed", "Rockwell Condensed"),
     ("Rockwell Extra Bold", "Rockwell Extra Bold"),
     ("Bahnschrift", "Bahnschrift"), ("Bahnschrift Light", "Bahnschrift Light"),
@@ -351,24 +385,27 @@ impl Settings {
 impl Default for Settings {
     fn default() -> Self {
         // a sensible starting set; everything else is a tick away
-        let on = METRICS.iter().map(|m| !matches!(m.key, "ssd_act" | "ssd_w" | "gpu_mem" | "session" | "gpu_clk"
-            | "mem_clk" | "gpu_fan" | "cpu_clk" | "clock" | "rad_fans" | "case_fans" | "ssd_free" | "pump" | "anim" | "jitter" | "loss")
+        let on = METRICS.iter().map(|m| !matches!(m.key, "ssd_act" | "ssd_w" | "gpu_mem" | "pin16v" | "session" | "gpu_clk"
+            | "mem_clk" | "gpu_fan" | "cpu_clk" | "clock" | "fan1" | "fan2" | "fan3" | "fan4" | "fan5" | "fan6" | "fan7" | "fan8" | "ssd_free" | "anim" | "jitter" | "loss" | "self")
             // the battery only where there is one (laptops and handhelds)
             && (m.key != "battery" || crate::sensors::has_battery())).collect();
         let limits = ALERTS.iter().map(|a| Limit { on: a.on, warn: a.warn, crit: a.crit }).collect();
         Settings {
-            on, ft_number: true, lat_from: 0, cb_safe: false, anim_real: true, anim_avg: false, ft_graph: true, ftg_on: true, ftg_src: 0, ftg_slot: 1, stutter_mode: 2, stutter_sens: 1, stutter_flash: 0, stutter_sound: false, stutter_why: true, cpu_threads: false, thr_panel: false, thr_spot: 3, thr_across: false, game_art: 2, bench_style: 0, bench_count: 1, bench_result: 0, bench_len: 60, bench_view: 0, bench_metric: -1, bench_label: String::new(), fg_tag: true, real_fps: true, edge_lines: 0, bar_style: 0, horizontal: false, names: true, compact: false, mix: true,
+            on, ft_number: true, lat_from: 0, cb_safe: false, anim_real: true, anim_avg: false, ftg_on: true, outline: false, ftg_slot: 1, stutter_mode: 2, stutter_sens: 1, stutter_flash: 0, stutter_sound: false, stutter_why: true, cpu_threads: false, thr_panel: false, thr_spot: 3, thr_across: false, game_art: 2, bench_len: 60, bench_view: 0, bench_metric: -1, fg_tag: true, real_fps: true, edge_lines: 0, horizontal: false, names: true, compact: false, mix: true,
             style_all: 1, style_sec: [4, 3, 2, 1, 1, 1], background: 0, tint: 55, hud_colours: false, scale: 130,
             game_name: true, hw_names: 1, place: 0, patch_notes: true, split: false, split_at: [1, 0, 0, 2, 2, 5], gap: 20, nudge_x: 0, nudge_y: 0, only_in_game: false,
             game_mode: 0, quiet_alerts: 2, quiet_drops: true, quiet_hold: true, desk_mode: 0, strip_parts: 7,
             desk_summary: false, summary_secs: 60, summary_skip: true, peek_key: (0x0002 | 0x0001, 0x51), units_sup: false, font_figures: false,
-            clk_why: true, ping_to: 0, ping_online: true, vrr_tip: true, credit_mark: true, vrr_min: 0, pc_idle_w: 0, pc_idle_cg: 0.0, show_on: 0, show_mon: 1, show_size: 1,
+            clk_why: true, ping_to: 0, ping_online: true, vrr_tip: true, credit_mark: true, hide_na: true, win_size: 1, hist_keep: 0, pace_on: false, pace_mins: 2, pace_spot: 6, pace_size: 1, vrr_min: 0, dash: true, set_log: false, set_seen: false, online_look: true, read_settings: true, nv_vsync: true, update_check: true, update_skip: String::new(),
+            dash_on: METRICS.iter().map(|m| matches!(m.key, "fps" | "ft" | "low1" | "lat" | "gpu" | "gpu_t" | "gpu_hot" | "vram" | "gpu_pwr"
+                | "cpu" | "cpu_t" | "cpu_pwr" | "ram" | "sys_pwr" | "ping")).collect(),
+            dash_col: vec![0; METRICS.len()], dash_oled_ok: false, pc_idle_w: 0, pc_idle_cg: 0.0, show_on: 0, show_mon: 1, show_size: 1,
             hotkey: (0x0002 | 0x0004, 0x4F), overlay: true, limits, notify_popup: true, notify_windows: true,
             notify_colour: true, notify_sound: false, bench_labels: BTreeMap::new(),
-            clk_fast: true, clk_avg: false, vram_gb: true, vram_pct: true, ram_gb: true, ram_pct: true,
+            clk_fast: true, clk_avg: false, vram_gb: true, vram_pct: true, ram_gb: true, ram_pct: true, self_mb: true, self_cpu: true,
             ignore: DEFAULT_IGNORE.iter().map(|x| x.to_string()).collect(),
             src_order: SOURCES.iter().map(|x| x.to_string()).collect(),
-            fps_pos: 0, frame_slot: 0, fps_size: 100, accent: 0, font: 0,
+            fps_pos: 0, frame_slot: 0, fps_size: 100, accent: 0, ui_theme: 0, autostart: false, font: 0,
         }
     }
 }
@@ -415,14 +452,12 @@ impl Settings {
                 "cb_safe" => s.cb_safe = b,
                 "lat_from" => s.lat_from = n.unwrap_or(0).clamp(0, 2),
                 "anim_avg" => s.anim_avg = b,
-                "ft_graph" => s.ft_graph = b,
                 "ftg_on" => s.ftg_on = b,
+                "outline" => s.outline = b,
                 "thr_panel" => s.thr_panel = b,
                 "thr_across" => s.thr_across = b,
                 "thr_spot" => s.thr_spot = n.unwrap_or(3).clamp(0, 8),
-                "ftg_src" => s.ftg_src = n.unwrap_or(0).clamp(0, 1),
                 "ftg_slot" => s.ftg_slot = n.unwrap_or(1).clamp(0, 6),
-                "bar_style" => s.bar_style = n.unwrap_or(0).clamp(0, 3),
                 "fg_tag" => s.fg_tag = b,
                 "game_art" => s.game_art = n.unwrap_or(2).clamp(0, 2),
                 "stutter_mode" => s.stutter_mode = n.unwrap_or(2).clamp(0, 2),
@@ -431,9 +466,6 @@ impl Settings {
                 "stutter_sound" => s.stutter_sound = b,
                 "stutter_why" => s.stutter_why = b,
                 "cpu_threads" => s.cpu_threads = b,
-                "bench_style" => s.bench_style = n.unwrap_or(0).clamp(0, 5),
-                "bench_count" => s.bench_count = n.unwrap_or(1).clamp(0, 2),
-                "bench_result" => s.bench_result = n.unwrap_or(0).clamp(0, 1),
                 "bench_len" => s.bench_len = n.unwrap_or(60).clamp(0, 600),
                 "bench_view" => s.bench_view = n.unwrap_or(0).clamp(0, 2),
                 "bench_bars" => s.bench_metric = n.unwrap_or(-1).clamp(-1, 10),
@@ -468,7 +500,7 @@ impl Settings {
                 "nudge_x" => s.nudge_x = n.unwrap_or(0).clamp(-2000, 2000),
                 "nudge_y" => s.nudge_y = n.unwrap_or(0).clamp(-2000, 2000),
                 "only_in_game" => s.only_in_game = b,
-                "game_mode" => s.game_mode = n.unwrap_or(0).clamp(0, 2),
+                "game_mode" => s.game_mode = n.unwrap_or(0).clamp(0, 3),
                 // 1.74 saved a tick (0 / 1): ticked becomes critical and lasting warnings
                 "quiet_alerts" => s.quiet_alerts = match n { Some(0) => 0, Some(1) if !v.contains('.') && quiet_ver < 2 => 2, Some(x) => x.clamp(0, 2), None => 2 },
                 "quiet_ver" => quiet_ver = n.unwrap_or(1),
@@ -489,6 +521,21 @@ impl Settings {
                 "ping_online" => s.ping_online = b,
                 "vrr_tip" => s.vrr_tip = b,
                 "credit_mark" => s.credit_mark = b,
+                "hide_na" => s.hide_na = b,
+                "win_size" => s.win_size = n.unwrap_or(1).clamp(0, 2),
+                "hist_keep" => s.hist_keep = n.unwrap_or(0).clamp(0, 3),
+                "pace_on" => s.pace_on = b,
+                "pace_mins" => s.pace_mins = match n.unwrap_or(2) { 1 => 1, 5 => 5, _ => 2 },
+                "pace_spot" => s.pace_spot = n.unwrap_or(6).clamp(0, 8),
+                "pace_size" => s.pace_size = n.unwrap_or(1).clamp(0, 3),
+                "dash" => s.dash = b,
+                "set_log" => s.set_log = b,
+                "online_look" => s.online_look = b,
+                "read_settings" => s.read_settings = b,
+                "nv_vsync" => s.nv_vsync = b,
+                "update_check" => s.update_check = b,
+                "set_seen" => s.set_seen = b,
+                "dash_oled_ok" => s.dash_oled_ok = b,
                 "vrr_min" => s.vrr_min = n.unwrap_or(0).clamp(0, 240),
                 "pc_idle_w" => s.pc_idle_w = n.unwrap_or(0).clamp(0, 2000),
                 "pc_idle_cg" => s.pc_idle_cg = v.trim().parse::<f64>().unwrap_or(0.0).clamp(0.0, 1500.0),
@@ -515,6 +562,8 @@ impl Settings {
                 "vram_gb" => s.vram_gb = b,
                 "vram_pct" => s.vram_pct = b,
                 "ram_gb" => s.ram_gb = b,
+                "self_mb" => s.self_mb = b,
+                "self_cpu" => s.self_cpu = b,
                 "ram_pct" => s.ram_pct = b,
                 "ignore" => {
                     s.ignore = v.split(',').map(|x| x.trim().to_ascii_lowercase()).filter(|x| !x.is_empty()).collect();
@@ -537,11 +586,32 @@ impl Settings {
                 "frame_slot" => s.frame_slot = n.unwrap_or(0).clamp(0, 5),
                 "fps_size" => s.fps_size = n.unwrap_or(100).clamp(75, 300),
                 "accent" => s.accent = n.unwrap_or(0).clamp(0, ACCENTS.len() as i32 - 1),
-                "font" => s.font = n.unwrap_or(0).clamp(0, FONTS.len() as i32 - 1),
+                "ui_theme" => s.ui_theme = n.unwrap_or(0).clamp(0, 2),
+                "autostart" => s.autostart = b,
+                // before 2.40 the font was saved as its place in the list, where
+                // 0 was Chakra Petch, then the default: that moves to the new
+                // default once; any other choice keeps its font
+                "font" => s.font = n.map_or(0, |i| if i <= 0 { 0 } else { i + 1 }).clamp(0, FONTS.len() as i32 - 1),
+                "font_name" => s.font = FONTS.iter().position(|f| f.0 == v.trim()).map_or(0, |i| i as i32),
                 _ => {
-                    if let Some(key) = k.strip_prefix("show.") {
+                    if let Some(key) = k.strip_prefix("dash.") {
+                        if let Some(i) = METRICS.iter().position(|m| m.key == key) {
+                            s.dash_on[i] = b;
+                        }
+                    } else if let Some(key) = k.strip_prefix("dashcol.") {
+                        if let Some(i) = METRICS.iter().position(|m| m.key == key) {
+                            s.dash_col[i] = u32::from_str_radix(v.trim().trim_start_matches('#'), 16).unwrap_or(0);
+                        }
+                    } else if let Some(key) = k.strip_prefix("show.") {
                         if let Some(i) = METRICS.iter().position(|m| m.key == key) {
                             s.on[i] = b;
+                        } else if (key == "rad_fans" || key == "case_fans") && b {
+                            // before 2.40: radiator and case fans; now each fan by name
+                            for (i, m) in METRICS.iter().enumerate() {
+                                if m.key.starts_with("fan") && m.key.len() == 4 {
+                                    s.on[i] = true;
+                                }
+                            }
                         }
                     } else if let Some(key) = k.strip_prefix("alert.") {
                         if let Some(i) = ALERTS.iter().position(|a| a.key == key) {
@@ -564,6 +634,9 @@ impl Settings {
         }
         if !(s.vram_gb || s.vram_pct) {
             s.vram_gb = true;
+        }
+        if !(s.self_mb || s.self_cpu) {
+            s.self_mb = true;
         }
         if !(s.ram_gb || s.ram_pct) {
             s.ram_gb = true;
@@ -600,14 +673,12 @@ impl Settings {
         put("cb_safe", b(self.cb_safe).into());
         put("lat_from", self.lat_from.to_string());
         put("anim_avg", b(self.anim_avg).into());
-        put("ft_graph", b(self.ft_graph).into());
         put("ftg_on", b(self.ftg_on).into());
+        put("outline", b(self.outline).into());
         put("thr_panel", b(self.thr_panel).into());
         put("thr_across", b(self.thr_across).into());
         put("thr_spot", self.thr_spot.to_string());
-        put("ftg_src", self.ftg_src.to_string());
         put("ftg_slot", self.ftg_slot.to_string());
-        put("bar_style", self.bar_style.to_string());
         put("fg_tag", (if self.fg_tag { "1" } else { "0" }).to_string());
         put("game_art", self.game_art.to_string());
         put("stutter_mode", self.stutter_mode.to_string());
@@ -616,9 +687,6 @@ impl Settings {
         put("stutter_sound", (if self.stutter_sound { "1" } else { "0" }).to_string());
         put("stutter_why", (if self.stutter_why { "1" } else { "0" }).to_string());
         put("cpu_threads", (if self.cpu_threads { "1" } else { "0" }).to_string());
-        put("bench_style", self.bench_style.to_string());
-        put("bench_count", self.bench_count.to_string());
-        put("bench_result", self.bench_result.to_string());
         put("bench_len", self.bench_len.to_string());
         put("bench_view", self.bench_view.to_string());
         put("bench_bars", self.bench_metric.to_string());
@@ -661,6 +729,29 @@ impl Settings {
         put("ping_online", b(self.ping_online).into());
         put("vrr_tip", b(self.vrr_tip).into());
         put("credit_mark", b(self.credit_mark).into());
+        put("hide_na", b(self.hide_na).into());
+        put("win_size", self.win_size.to_string());
+        put("hist_keep", self.hist_keep.to_string());
+        put("pace_on", b(self.pace_on).into());
+        put("pace_mins", self.pace_mins.to_string());
+        put("pace_spot", self.pace_spot.to_string());
+        put("pace_size", self.pace_size.to_string());
+        put("dash", b(self.dash).into());
+        put("set_log", b(self.set_log).into());
+        put("online_look", b(self.online_look).into());
+        put("read_settings", b(self.read_settings).into());
+        put("nv_vsync", b(self.nv_vsync).into());
+        put("update_check", b(self.update_check).into());
+        put("update_skip", self.update_skip.clone());
+        put("set_seen", b(self.set_seen).into());
+        put("dash_oled_ok", b(self.dash_oled_ok).into());
+        for (i, m) in METRICS.iter().enumerate() {
+            put(&format!("dash.{}", m.key), b(self.dash_on.get(i).copied().unwrap_or(false)).into());
+            let c = self.dash_col.get(i).copied().unwrap_or(0);
+            if c != 0 {
+                put(&format!("dashcol.{}", m.key), format!("{c:06X}"));
+            }
+        }
         put("vrr_min", self.vrr_min.to_string());
         put("pc_idle_w", self.pc_idle_w.to_string());
         put("pc_idle_cg", format!("{:.1}", self.pc_idle_cg));
@@ -677,6 +768,8 @@ impl Settings {
         put("clk_fast", b(self.clk_fast).into());
         put("clk_avg", b(self.clk_avg).into());
         put("vram_gb", b(self.vram_gb).into());
+        put("self_mb", b(self.self_mb).into());
+        put("self_cpu", b(self.self_cpu).into());
         put("vram_pct", b(self.vram_pct).into());
         put("ram_gb", b(self.ram_gb).into());
         put("ram_pct", b(self.ram_pct).into());
@@ -686,7 +779,9 @@ impl Settings {
         put("frame_slot", self.frame_slot.to_string());
         put("fps_size", self.fps_size.to_string());
         put("accent", self.accent.to_string());
-        put("font", self.font.to_string());
+        put("ui_theme", self.ui_theme.to_string());
+        put("autostart", b(self.autostart).into());
+        put("font_name", FONTS[self.font.clamp(0, FONTS.len() as i32 - 1) as usize].0.to_string());
         for (m, on) in METRICS.iter().zip(&self.on) {
             put(&format!("show.{}", m.key), b(*on).into());
         }
@@ -723,6 +818,27 @@ pub fn accent_now() -> u32 {
 /// The app's own tabs always show and change your normal settings.
 pub fn get() -> Settings {
     let mut s = settings().lock().unwrap().clone();
+    // for code that mustn't wait on the settings (the frames side)
+    crate::upmode::READ_ON.store(s.read_settings, std::sync::atomic::Ordering::Relaxed);
+    crate::nvdrs::NV_ON.store(s.nv_vsync, std::sync::atomic::Ordering::Relaxed);
+    // a reading that's switched off takes what hangs off it with it (what was
+    // ticked under it is kept, and comes back when it's switched on again)
+    for i in 0..METRICS.len() {
+        if let Some(p) = parent_of(METRICS[i].key) {
+            if !s.on.get(metric(p)).copied().unwrap_or(true) {
+                if let Some(o) = s.on.get_mut(i) {
+                    *o = false;
+                }
+            }
+        }
+    }
+    if !s.on.get(metric("ft")).copied().unwrap_or(true) {
+        s.ftg_on = false;
+        s.pace_on = false;
+    }
+    if !s.on.get(metric("cpu")).copied().unwrap_or(true) {
+        s.thr_panel = false;
+    }
     // a profile being changed on the Sensors, Look or Place tab: the overlay
     // shows the changes straight away, before they're applied
     if let Some(d) = live_draft() {
@@ -841,7 +957,11 @@ pub fn end_defer() {
 
 /// Change your normal settings, save them and redraw the overlay. Game
 /// profiles are never changed this way: only by Apply to game.
+/// Counts every change of settings (the overlay drops held widths on one).
+pub static EDITS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
 pub fn update(f: impl FnOnce(&mut Settings)) {
+    EDITS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     // from the Sensors, Look or Place tab while a profile is on: change its
     // working copy (anything that isn't part of a profile still goes to your
     // normal settings)
@@ -955,11 +1075,9 @@ pub fn apply(dst: &mut Settings, src: &Settings, controls: u32) {
         dst.limits = src.limits.clone();
     }
     if controls & 32 != 0 {
-        dst.ft_graph = src.ft_graph;
         dst.ftg_on = src.ftg_on;
-        dst.ftg_src = src.ftg_src;
+        dst.outline = src.outline;
         dst.ftg_slot = src.ftg_slot;
-        dst.bar_style = src.bar_style;
     }
 }
 
@@ -1472,4 +1590,21 @@ pub fn delete_profile(key: &str) {
     }
     pick_active(&mut pr);
     PROFILE_CHANGED.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+
+/// A reading's full name: a fan's is the name its tool shows ("CPU", "System 2").
+pub fn metric_full(i: usize) -> String {
+    fan_slot(i).and_then(crate::sensors::fan_name).unwrap_or_else(|| METRICS[i].full.to_string())
+}
+
+/// A reading's short name (on the overlay): a fan's is its tool's name too.
+pub fn metric_short(i: usize) -> String {
+    fan_slot(i).and_then(crate::sensors::fan_name).unwrap_or_else(|| METRICS[i].short.to_string())
+}
+
+/// Which fan slot a reading is (fan1 is slot 0), if it's a fan.
+pub fn fan_slot(i: usize) -> Option<usize> {
+    let k = METRICS.get(i)?.key;
+    k.strip_prefix("fan").filter(|n| n.len() == 1).and_then(|n| n.parse::<usize>().ok()).map(|n| n - 1)
 }

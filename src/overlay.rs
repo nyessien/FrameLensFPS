@@ -5,7 +5,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::ffi::c_void;
 use std::ptr::{null, null_mut};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -31,6 +31,7 @@ static BENCH_WIN: AtomicUsize = AtomicUsize::new(0);
 static CAUSE_WIN: AtomicUsize = AtomicUsize::new(0);
 /// The CPU thread panel's own window (its own spot, separate from the rest).
 static THREADS_WIN: AtomicUsize = AtomicUsize::new(0);
+static PACE_WIN: AtomicUsize = AtomicUsize::new(0);
 const TIMER_ID: usize = 7;
 
 
@@ -233,13 +234,19 @@ fn num(key: &str, s: &Snap) -> Option<f64> {
         "ram_t" => r.ram_temp,
         "ram_rd" => r.ram_read,
         "ram_wr" => r.ram_write,
-        "pump" => r.pump,
-        "rad_fans" => r.rad_fans,
-        "case_fans" => r.case_fans,
+        "fan1" => r.fans[0],
+        "fan2" => r.fans[1],
+        "fan3" => r.fans[2],
+        "fan4" => r.fans[3],
+        "fan5" => r.fans[4],
+        "fan6" => r.fans[5],
+        "fan7" => r.fans[6],
+        "fan8" => r.fans[7],
         "ssd_free" => r.free_gb,
         "bottleneck" => fs.and_then(|f| f.bottleneck.as_ref()).map(|_| 1.0),
         "limit" => r.limit.as_ref().map(|_| 1.0),
         "clock" => Some(1.0),
+        "self" => crate::selfuse::now().map(|u| u.mb()),
         _ => None,
     }
 }
@@ -265,7 +272,16 @@ fn shown_with(key: &str, s: &Snap, st: &Settings) -> String {
         _ => String::new(),
     };
     match key {
-        "bottleneck" => fs.and_then(|f| f.bottleneck.clone()).unwrap_or("--".into()),
+        // with frame generation: the time each frame is shown, then the time
+        // between the game's own (real) frames
+        "ft" => match fs.and_then(|f| f.rendered.filter(|r| *r > 0.0).map(|r| (f.ft, 1000.0 / r))) {
+            Some((shown, rend)) if shown > 0.0 => format!("{shown:.1} \u{b7} {rend:.1} ms"),
+            _ => text_of(key, num(key, s)),
+        },
+        "bottleneck" => fs.and_then(|f| f.bottleneck.clone().map(|b| match cap_why(f) {
+            Some(w) => format!("CAPPED \u{b7} {w}"),
+            None => b,
+        })).unwrap_or("--".into()),
         "limit" => r.limit.clone().unwrap_or("--".into()),
         "clock" => unsafe {
             let mut t: windows_sys::Win32::Foundation::SYSTEMTIME = std::mem::zeroed();
@@ -308,6 +324,14 @@ fn shown_with(key: &str, s: &Snap, st: &Settings) -> String {
             }
         }
         "pin16v" => r.pin_v.map(|v| format!("{v:.2} V")).unwrap_or("--".into()),
+        "self" => match crate::selfuse::now() {
+            Some(u) => match (st.self_mb, st.self_cpu) {
+                (true, true) => format!("{:.0} MB {:.1}%", u.mb(), u.cpu_pct()),
+                (false, true) => format!("{:.1}%", u.cpu_pct()),
+                _ => format!("{:.0} MB", u.mb()),
+            },
+            None => "--".into(),
+        },
         // the sign only when it's big enough to notice: + shown too soon, - too late
         // (plain signs: not every overlay font has arrows)
         "anim" => {
@@ -369,10 +393,163 @@ fn anim_figs(fs: Option<&crate::frames::Stats>, st: &Settings) -> Vec<(Option<f6
 /// none. Keeps the overlay clean.
 /// A reading's short name; the power cables say which kind the card has
 /// ("16-pin V", "8-pin V").
+/// The frame generation tag: whose it is when FrameLens can tell, and how
+/// much ("DLSS FG 4×", "FSR FG 2×", "AFMF 2×"), else plain "FG 2×".
+fn fg_text(f: &Stats) -> Option<String> {
+    // the upscaler mode from the game's settings file ("DLSS Q"), when known
+    let up = crate::upmode::of(&f.exe, None, true).and_then(|u| u.short());
+    let Some(m) = f.fg.clone() else { return up };
+    let n = f.fg_name.as_deref().unwrap_or("");
+    let maker = if n.contains("DLSS") { "DLSS" } else if n.contains("FSR") { "FSR" } else if n.contains("XeSS") { "XeSS" } else { "" };
+    let who = if !maker.is_empty() { format!("{maker} FG") } else if n.contains("Fluid Motion") { "AFMF".into() } else { "FG".into() };
+    Some(match up {
+        // the same maker: said once, "DLSS Q · FG 4×"
+        Some(u) if !maker.is_empty() && u.starts_with(maker) => format!("{u} \u{b7} FG {m}"),
+        Some(u) => format!("{u} \u{b7} {who} {m}"),
+        None => format!("{who} {m}"),
+    })
+}
+
+/// Whether V-Sync is really on for the game in front, and why the frame rate
+/// is held. Best first: frames above the refresh rate (then it can't be on),
+/// NVIDIA Control Panel forcing it, what the game asks Windows for on every
+/// frame, the frames held at the refresh rate, and last the settings file.
+#[derive(Clone, Default, Debug)]
+pub struct SyncView {
+    pub on: Option<bool>,
+    pub why: String,         // "forced in NVIDIA Control Panel", ...
+    pub cap: Option<String>, // "V-SYNC", "V-SYNC (DRIVER)", "REFLEX 171", "GAME LIMIT 120"
+    pub gsync: bool,         // the Reflex point with V-Sync: G-Sync most likely on
+}
+
+/// What the V-Sync answer is worked out from.
+#[derive(Clone, Default)]
+pub struct SyncIn {
+    pub hz: f64,
+    pub fps: f64,
+    pub pace: Option<f64>,
+    pub flat: bool,
+    pub held: bool,
+    pub fg: bool,
+    pub sync: Option<u8>,
+    pub tear: Option<bool>,
+    pub present: u8,
+    pub drv: Option<crate::nvdrs::Drv>,
+    pub file: Option<bool>,
+    pub windowed: bool,
+    pub limit: Option<f64>,
+    pub rendered: Option<f64>,
+}
+
+pub fn sync_view(f: &Stats) -> SyncView {
+    let u = crate::upmode::of(&f.exe, None, true);
+    decide(&SyncIn {
+        hz: crate::screen::hz() as f64,
+        fps: f.fps,
+        pace: f.pace,
+        flat: f.flat,
+        held: f.held,
+        fg: f.rendered.is_some(),
+        sync: f.sync,
+        tear: f.tear,
+        present: f.present,
+        drv: crate::nvdrs::vsync_for(&f.exe),
+        file: u.as_ref().and_then(|u| u.vsync),
+        windowed: u.as_ref().and_then(|u| u.window) == Some("Windowed"),
+        limit: u.as_ref().and_then(|u| match u.limit { Some(Some(l)) => Some(l), _ => None }),
+        rendered: f.rendered,
+    })
+}
+
+pub fn decide(i: &SyncIn) -> SyncView {
+    use crate::frames::{near, reflex_point};
+    use crate::nvdrs::Drv;
+    let hz = i.hz;
+    let fps = i.fps;
+    let pace = i.pace.unwrap_or(fps);
+    let reflex_pt = reflex_point(hz);
+    // held there: an even pace at that rate, or (in gameplay, where the
+    // game's pace wobbles) the average at that rate and never faster
+    let at_hz = hz > 0.0 && ((i.flat && near(pace, hz)) || (i.held && near(fps, hz)));
+    let at_reflex = hz > 0.0 && ((i.flat && near(pace, reflex_pt)) || (i.held && near(fps, reflex_pt)))
+        && !near(pace, hz) && !near(fps, hz);
+    let above = hz > 0.0 && fps > hz * 1.05 && !i.fg;
+    let file = i.file;
+    let mut v = SyncView::default();
+    let (on, why): (Option<bool>, String) = if above {
+        (Some(false), if file == Some(true) { "Off: the game ignores its setting here".into() } else { format!("Off: frames go above {hz:.0}") })
+    } else if i.drv == Some(Drv::On) || i.drv == Some(Drv::Half) {
+        (Some(true), "forced in NVIDIA Control Panel".into())
+    } else if i.drv == Some(Drv::Off) {
+        (Some(false), "forced off in NVIDIA Control Panel".into())
+    } else if i.drv == Some(Drv::Fast) {
+        (Some(false), "Fast Sync in NVIDIA Control Panel".into())
+    } else if let Some(s) = i.sync {
+        if s >= 1 {
+            (Some(true), "the game asks for it".into())
+        } else if (at_hz || at_reflex) && i.present == 2 {
+            (Some(true), "synced by the Windows desktop (windowed)".into())
+        } else if at_hz {
+            (Some(true), "forced by the driver".into())
+        } else if i.tear == Some(true) {
+            (Some(false), "the game asks for it off, tearing allowed".into())
+        } else {
+            (Some(false), "the game asks for it off".into())
+        }
+    } else if let Some(fv) = file {
+        (Some(fv), "the game's settings file".into())
+    } else if at_hz {
+        (Some(true), format!("frames held at {hz:.0}"))
+    } else {
+        (None, String::new())
+    };
+    v.on = on;
+    v.why = why;
+    // why the frame rate is held: the game's own limit first, then V-Sync
+    let rates: Vec<f64> = std::iter::once(fps).chain(i.rendered).collect();
+    if let Some(l) = i.limit.filter(|l| (i.flat || i.held) && rates.iter().any(|r| near(*r, *l)) && !(on == Some(true) && near(*l, hz))) {
+        v.cap = Some(format!("LIMIT {l:.0}"));
+    } else if at_reflex && on != Some(false) {
+        v.cap = Some(format!("REFLEX {reflex_pt:.0}"));
+        v.gsync = true;
+    } else if at_hz && on == Some(true) && !i.windowed {
+        // where it comes from (the driver, the game) is on the game page;
+        // the overlay keeps it short so the panel keeps its size
+        v.cap = Some("V-SYNC".into());
+    } else if at_hz {
+        v.cap = Some("REFRESH".into());
+    }
+    v
+}
+
+/// The bottleneck as the overlay shows it: a known cap wins over the timings,
+/// which can't tell waiting for the screen from work.
+pub fn bound_of(f: &Stats) -> Option<String> {
+    let b = f.bottleneck.clone()?;
+    if sync_view(f).cap.is_some() { Some("CAPPED".into()) } else { Some(b) }
+}
+
+fn cap_why(f: &Stats) -> Option<String> {
+    sync_view(f).cap
+}
+
+/// Text that is the frame generation tag (for the styles that colour it).
+fn is_fg_tag(s: &str) -> bool {
+    s.starts_with("FG ") || s.contains(" FG ") || s.starts_with("AFMF ")
+        || ["DLSS", "FSR", "XeSS", "TSR"].iter().any(|u| s == *u || s.starts_with(&format!("{u} ")))
+}
+
+/// Frame generation is on in the game in front (set with each reading): the
+/// 1% and 0.1% lows are then of the frames shown, generated ones included,
+/// and their labels say "shown" (History keeps the game's own frames).
+pub static FG_NOW: AtomicBool = AtomicBool::new(false);
+
 fn short_label(i: usize) -> String {
     match METRICS[i].key {
+        "low1" | "low01" if FG_NOW.load(Ordering::Relaxed) => format!("{} shown", METRICS[i].short),
         "pin16v" => crate::sensors::cables().map_or(METRICS[i].short.to_string(), |c| format!("{} V", c.short)),
-        _ => METRICS[i].short.to_string(),
+        // a fan: the name HWiNFO gives it
+        _ => crate::settings::metric_short(i),
     }
 }
 
@@ -405,7 +582,7 @@ fn text_of(key: &str, v: Option<f64>) -> String {
         "ping" | "jitter" => format!("{v:.0} ms"),
         "loss" => format!("{v:.0}%"),
         "battery" => format!("{v:.0}%{}", crate::sensors::battery_extra()),
-        "pump" | "rad_fans" | "case_fans" => format!("{v:.0} RPM"),
+        "fan1" | "fan2" | "fan3" | "fan4" | "fan5" | "fan6" | "fan7" | "fan8" => format!("{v:.0} RPM"),
         "ssd_free" => format!("{v:.0} GB"),
         _ => format!("{v:.0}"),
     }
@@ -417,6 +594,11 @@ fn widest_of(i: usize, st: &Settings) -> &'static str {
     match (METRICS[i].key, st) {
         ("cpu_clk", st) if st.clk_fast && st.clk_avg => "0000 / 0000 MHz",
         ("anim", st) if st.anim_real && st.anim_avg => "0.0 / +00.0 ms",
+        ("self", st) => match (st.self_mb, st.self_cpu) {
+            (true, true) => "000 MB 0.0%",
+            (false, true) => "0.0%",
+            _ => "000 MB",
+        },
         ("vram" | "ram", st) => {
             let (gb, pc) = if METRICS[i].key == "vram" { (st.vram_gb, st.vram_pct) } else { (st.ram_gb, st.ram_pct) };
             match (gb, pc) {
@@ -425,12 +607,23 @@ fn widest_of(i: usize, st: &Settings) -> &'static str {
                 _ => "00.0 GB",
             }
         }
+        ("ft", _) if fg_on() => "00.0 \u{b7} 00.0 ms",
         _ => METRICS[i].widest,
     }
 }
 
+/// Frame generation is on in the game in front (its own frame rate is known).
+fn fg_on() -> bool {
+    FG_NOW.load(Ordering::Relaxed)
+}
+
 /// Room for a value: its widest form, or the figure itself if that is wider.
 fn slot_w(i: usize, text: &str, face: Face, px: i32, st: &Settings) -> i32 {
+    // the bottleneck takes just the room of what it says now, so the panel
+    // hugs it (no gap beside a short reason, no wait to shrink back)
+    if METRICS[i].key == "bottleneck" {
+        return draw::measure(text, face, px).0;
+    }
     // the widest this figure usually gets (measured as drawn, so superscript
     // units make it snug), wider only for an unusually long figure, and then
     // held like every figure (see fig_w)
@@ -462,32 +655,50 @@ fn digit_shape(s: &str) -> String {
     out
 }
 
+/// How long a box keeps its room after a figure gets narrower: just enough
+/// that a value flicking across a digit boundary doesn't make it twitch.
+const SHRINK_AFTER: Duration = Duration::from_millis(500);
+
 thread_local! {
     /// Room held for each figure: (width, narrower since).
     static FIG_HELD: std::cell::RefCell<HashMap<(String, i32, u32), (i32, Option<Instant>)>> = std::cell::RefCell::new(HashMap::new());
+    static FIG_EDITS: std::cell::Cell<u32> = std::cell::Cell::new(0);
+    /// The section being drawn: each keeps its own room, so the GPU's "Util"
+    /// never takes the room of the CPU's "Util" (and its thread bars)
+    static FIG_G: std::cell::Cell<usize> = const { std::cell::Cell::new(usize::MAX) };
 }
 
 /// The room a changing figure takes, so the overlay doesn't twitch as digits
 /// come and go: measured by its shape (every digit as the widest digit, a lone
 /// digit as two), growing at once when it truly needs more room (100 to 1000
-/// FPS) and shrinking only after it has been narrower for 10 seconds. `key`
+/// FPS) and shrinking half a second after it gets narrower (only a figure
+/// losing a digit gets narrower, so the box follows at once without
+/// flickering when a value sits on a boundary, like 99 and 100). `key`
 /// names the figure (a reading, a label), so each holds its own room.
 fn fig_w(key: &str, text: &str, face: Face, px: i32) -> i32 {
+    // the bottleneck hugs what it says now: no room kept for a longer reason
+    if key.eq_ignore_ascii_case("bottleneck") || ["CAPPED", "CPU BOUND", "GPU BOUND"].iter().any(|b| text.starts_with(b)) {
+        return draw::measure(text, face, px).0;
+    }
     let shape = digit_shape(text);
     let w = draw::measure(&shape, face, px).0
         .max(draw::measure(&shape.replace('0', "8"), face, px).0)
         .max(draw::measure(text, face, px).0);
     FIG_HELD.with(|m| {
         let mut m = m.borrow_mut();
-        if m.len() > 400 {
+        // a setting changed (a reading switched between % and thread bars,
+        // GB and %...): every figure takes the room it needs now
+        let edits = crate::settings::EDITS.load(std::sync::atomic::Ordering::Relaxed);
+        if m.len() > 400 || FIG_EDITS.with(|c| c.replace(edits)) != edits {
             m.clear();
         }
-        let e = m.entry((key.to_string(), px, draw::measure_tag())).or_insert((w, None));
+        let g = FIG_G.with(|c| c.get());
+        let e = m.entry((format!("{g}/{key}"), px, draw::measure_tag())).or_insert((w, None));
         if w >= e.0 {
             *e = (w, None);
         } else {
             match e.1 {
-                Some(t) if t.elapsed() >= Duration::from_secs(10) => *e = (w, None),
+                Some(t) if t.elapsed() >= SHRINK_AFTER => *e = (w, None),
                 Some(_) => {}
                 None => e.1 = Some(Instant::now()),
             }
@@ -548,9 +759,9 @@ fn frac_of(key: &str, v: Option<f64>, s: &Snap) -> f32 {
         "loss" => v / 20.0,
         "ram_t" => v / 85.0,
         "ram_rd" | "ram_wr" => v / 100.0,
-        "pump" => v / 3000.0,
-        "rad_fans" | "case_fans" => v / 2200.0,
+        "fan1" | "fan2" | "fan3" | "fan4" | "fan5" | "fan6" | "fan7" | "fan8" => v / 2200.0,
         "ssd_free" => v / s.r.disk_gb.unwrap_or(1000.0),
+        "self" => v / 500.0,
         _ => 0.0,
     };
     f.clamp(0.0, 1.0) as f32
@@ -584,7 +795,7 @@ fn colour_of(key: &str, txt: &str, s: &Snap, st: &Settings) -> u32 {
             };
         }
         ("bottleneck", "CPU BOUND") => return 0xCE93D8,
-        ("bottleneck", "CAPPED") => return 0x4FC3F7,
+        ("bottleneck", v) if v.starts_with("CAPPED") => return 0x4FC3F7,
         ("anim", _) => {
             // always in its own colours: how big next to the frame time
             // both shown: the worse of the two
@@ -631,9 +842,11 @@ fn colour_of(key: &str, txt: &str, s: &Snap, st: &Settings) -> u32 {
 // ---- layout ---------------------------------------------------------------------
 
 enum Op {
-    GraphArea { x: i32, y: i32, w: i32, h: i32 },
     // the frame time graph panel's live part: drawn again every redraw
     FtgArea { x: i32, y: i32, w: i32, h: i32, compact: bool },
+    // the CPU's thread bars: drawn live in a small window of their own
+    // (boxed: the section's own row of boxed bars; else bars in a line's room)
+    ThreadsArea { x: i32, y: i32, w: i32, h: i32, boxed: bool, align: u8 },
     Text { x: i32, y: i32, w: i32, h: i32, s: String, face: Face, px: i32, rgb: u32, align: u8 },
     Fill { x: i32, y: i32, w: i32, h: i32, rgb: u32, a: f32 },
     Line { pts: Vec<(f32, f32)>, width: f32, rgb: u32, a: f32 },
@@ -654,7 +867,6 @@ struct Block {
     edge: u32, // colour of the left edge (0 none)
     lvl: u8,   // the worst alert among its readings (themed styles)
     aux: (i32, i32), // Glass bubble: the bubble's size and the capsule's height
-    join: i32, // compact: the style + 1, so side by side sections of one style share a panel (0 none)
 }
 
 struct Ctx<'a> {
@@ -673,247 +885,6 @@ impl Ctx<'_> {
 
 fn text_op(x: i32, y: i32, w: i32, h: i32, s: &str, face: Face, px: i32, rgb: u32, align: u8) -> Op {
     Op::Text { x, y, w, h, s: s.to_string(), face, px, rgb, align }
-}
-
-// ---- the frame time bar --------------------------------------------------------------
-//
-// A vertical bar beside the frame figures. Half height is the recent average
-// frame time and the top is twice that, so it reads the same at any FPS: half
-// is normal, the top is a stutter. Each redraw takes the slowest frame since
-// the last one, so short spikes aren't missed; the bar drops back gently and
-// a white tick holds the slowest recent frame for a second.
-
-const C_SHOWN: u32 = 0x4FC3F7;
-const C_REAL: u32 = 0xFFB74D;
-const C_GOOD: u32 = 0x7EE787;
-const C_TRACK: u32 = 0x1A2129;
-
-#[derive(Clone, Copy, Default)]
-struct BarVals {
-    real: f32,       // 0..1 of the bar's height
-    real_peak: f32,
-    shown: f32,
-    shown_peak: f32,
-    real_ms: f32,    // the frame time the bar is showing, for the number
-    fg: bool,
-}
-
-struct BarState {
-    pid: u32,
-    after: f64,
-    at: Option<Instant>,
-    v: BarVals,
-    real_peak_t: f64,
-    shown_peak_t: f64,
-}
-
-static BAR: Mutex<BarState> = Mutex::new(BarState {
-    pid: 0, after: 0.0, at: None, v: BarVals { real: 0.0, real_peak: 0.0, shown: 0.0, shown_peak: 0.0, real_ms: 0.0, fg: false },
-    real_peak_t: 0.0, shown_peak_t: 0.0,
-});
-
-thread_local! {
-    /// Set while only the moving parts of the bar are drawn over the kept picture.
-    static BAR_LIVE_ONLY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-
-/// Move the bar on: called once per redraw.
-fn bar_update(snap: &Snap) {
-    let Some(fs) = snap.fs.as_ref() else { return };
-    let mut b = BAR.lock().unwrap();
-    let t = crate::frames::now();
-    if b.pid != fs.pid {
-        b.pid = fs.pid;
-        b.after = t - 0.05;
-        b.v = BarVals::default();
-    }
-    let (shown, real, last) = crate::frames::log_frames(fs.pid, b.after);
-    b.after = last;
-    let dt = b.at.map_or(0.0, |a| a.elapsed().as_secs_f32()).min(0.25);
-    b.at = Some(Instant::now());
-    let fg = fs.fg.is_some();
-    // averages: shown from the FPS, real from the game's own frame rate
-    let shown_avg = if fs.fps > 0.0 { 1000.0 / fs.fps as f32 } else { 16.7 };
-    let real_avg = if fg { fs.rendered.filter(|r| *r > 0.0).map_or(shown_avg, |r| 1000.0 / r as f32) } else { shown_avg };
-    let worst = |v: &[f32]| v.iter().cloned().fold(f32::NAN, |a, x| if a.is_nan() || x > a { x } else { a });
-    let real_src = if fg { real } else { shown.clone() };
-    let mut v = b.v;
-    v.fg = fg;
-    // up at once, down gently (the whole height in about 0.6 s)
-    let step = |cur: f32, new: f32| if new.is_finite() && new >= cur { new } else { (cur - dt * 1.6).max(if new.is_finite() { new } else { 0.0 }) };
-    let r = worst(&real_src);
-    let sh = worst(&shown);
-    let rn = if r.is_finite() { (r / (2.0 * real_avg)).clamp(0.0, 1.0) } else { f32::NAN };
-    let sn = if sh.is_finite() { (sh / (2.0 * shown_avg)).clamp(0.0, 1.0) } else { f32::NAN };
-    if r.is_finite() && (rn >= v.real || v.real_ms == 0.0) {
-        v.real_ms = r;
-    } else if r.is_finite() {
-        v.real_ms += (r - v.real_ms) * 0.2;
-    }
-    v.real = step(v.real, rn);
-    v.shown = step(v.shown, sn);
-    // the peak tick: held for a second, then drifts down
-    if v.real >= v.real_peak {
-        v.real_peak = v.real;
-        b.real_peak_t = t;
-    } else if t - b.real_peak_t > 1.0 {
-        v.real_peak = (v.real_peak - dt * 0.6).max(v.real);
-    }
-    if v.shown >= v.shown_peak {
-        v.shown_peak = v.shown;
-        b.shown_peak_t = t;
-    } else if t - b.shown_peak_t > 1.0 {
-        v.shown_peak = (v.shown_peak - dt * 0.6).max(v.shown);
-    }
-    b.v = v;
-}
-
-/// Green when steady, amber for a slow frame, red for a stutter.
-fn bar_rgb(v: f32) -> u32 {
-    if v < 0.7 { C_GOOD } else if v < 0.95 { AMBER } else { RED }
-}
-
-/// How wide the bar is for the chosen look.
-fn bar_w(c: &Ctx) -> i32 {
-    let fg = BAR.lock().unwrap().v.fg;
-    match c.st.bar_style {
-        1 => c.px(34.0),
-        2 => c.px(14.0),
-        3 => c.px(28.0),
-        _ => if fg { c.px(15.0) } else { c.px(7.0) },
-    }
-}
-
-/// The bar in its area. The track and labels are the still part; the fills,
-/// ticks and number are the live part, drawn again every redraw.
-fn bar_ops(c: &Ctx, x: i32, y: i32, w: i32, h: i32, ops: &mut Vec<Op>) {
-    ops.push(Op::GraphArea { x, y, w, h });
-    let live_only = BAR_LIVE_ONLY.with(|b| b.get());
-    let still = !live_only;
-    let live = live_only || c.graph.is_some();
-    let v = BAR.lock().unwrap().v;
-    let fill = |ops: &mut Vec<Op>, bx: i32, bw: i32, frac: f32, rgb: u32| {
-        let fh = ((h as f32) * frac.clamp(0.0, 1.0)).round() as i32;
-        if fh > 0 {
-            ops.push(Op::Fill { x: bx, y: y + h - fh, w: bw, h: fh, rgb, a: 1.0 });
-        }
-    };
-    let tick = |ops: &mut Vec<Op>, bx: i32, bw: i32, frac: f32, ext: i32| {
-        if frac > 0.01 {
-            let ty = y + h - ((h as f32) * frac.clamp(0.0, 1.0)).round() as i32;
-            ops.push(Op::Fill { x: bx - ext, y: (ty - c.px(1.0)).max(y), w: bw + 2 * ext, h: c.px(2.0).max(2), rgb: 0xFFFFFF, a: 0.95 });
-        }
-    };
-    match c.st.bar_style {
-        1 => {
-            // marks: 0, your average (half way) and twice it (the top)
-            let bw = c.px(10.0);
-            let bx = x + w - bw;
-            let lp = c.px(8.5);
-            if still {
-                let lw = w - bw - c.px(4.0);
-                ops.push(text_op(x, y - c.px(2.0), lw, c.px(12.0), "2\u{d7}", Face::OMono, lp, DIM, RIGHT));
-                ops.push(text_op(x, y + h / 2 - c.px(6.0), lw, c.px(12.0), "avg", Face::OMono, lp, DIM, RIGHT));
-                ops.push(text_op(x, y + h - c.px(10.0), lw, c.px(12.0), "0", Face::OMono, lp, DIM, RIGHT));
-                ops.push(Op::Fill { x: bx, y, w: bw, h, rgb: C_TRACK, a: 1.0 });
-            }
-            if live {
-                fill(ops, bx, bw, v.real, bar_rgb(v.real));
-                ops.push(Op::Fill { x: bx - c.px(4.0), y: y + h / 2, w: bw + c.px(8.0), h: c.px(1.0).max(1), rgb: 0xFFFFFF, a: 0.55 });
-                tick(ops, bx, bw, v.real_peak, 0);
-            }
-        }
-        2 => {
-            // LED: twelve segments, green, then amber, then red at the top
-            let n = 12;
-            let gap = c.px(2.0).max(1);
-            let sh = ((h - gap * (n - 1)) / n).max(1);
-            for i in 0..n {
-                let lvl = (i as f32 + 0.5) / n as f32;
-                let rgb = if lvl < 0.6 { C_GOOD } else if lvl < 0.85 { AMBER } else { RED };
-                let sy = y + h - (i + 1) * sh - i * gap;
-                if still {
-                    ops.push(Op::Fill { x, y: sy, w, h: sh, rgb, a: 0.13 });
-                }
-                if live {
-                    let on = lvl <= v.real || (v.real_peak - lvl).abs() < 0.5 / n as f32;
-                    if on {
-                        ops.push(Op::Fill { x, y: sy, w, h: sh, rgb, a: 1.0 });
-                    }
-                }
-            }
-        }
-        3 => {
-            // number: the frame time above a bar that fades green to red
-            let bw = c.px(18.0);
-            let bx = x + (w - bw) / 2;
-            let top_h = c.px(13.0);
-            let bot_h = c.px(11.0);
-            let (by, bh) = (y + top_h, (h - top_h - bot_h).max(c.px(10.0)));
-            if still {
-                ops.push(Op::Fill { x: bx, y: by, w: bw, h: bh, rgb: C_TRACK, a: 1.0 });
-                ops.push(text_op(x, by + bh + c.px(1.0), w, bot_h, "ms", Face::OMono, c.px(8.5), DIM, CENTRE));
-            }
-            if live {
-                let fh = ((bh as f32) * v.real.clamp(0.0, 1.0)).round() as i32;
-                // the fade, in strips from the bottom up to the fill's top
-                let strips = 16;
-                for i in 0..strips {
-                    let s0 = bh * i / strips;
-                    let s1 = bh * (i + 1) / strips;
-                    if s0 >= fh {
-                        break;
-                    }
-                    let lvl = (i as f32 + 0.5) / strips as f32;
-                    let rgb = if lvl < 0.5 { mix(C_GOOD, AMBER, lvl / 0.5) } else { mix(AMBER, RED, (lvl - 0.5) / 0.5) };
-                    let top = s1.min(fh);
-                    ops.push(Op::Fill { x: bx, y: by + bh - top, w: bw, h: top - s0, rgb, a: 1.0 });
-                }
-                let ty = by + bh - ((bh as f32) * v.real_peak.clamp(0.0, 1.0)).round() as i32;
-                if v.real_peak > 0.01 {
-                    ops.push(Op::Fill { x: bx, y: (ty - c.px(1.0)).max(by), w: bw, h: c.px(2.0).max(2), rgb: 0xFFFFFF, a: 0.95 });
-                }
-                if v.real_ms > 0.0 {
-                    let t = if v.real_ms >= 100.0 { format!("{:.0}", v.real_ms) } else { format!("{:.1}", v.real_ms) };
-                    ops.push(text_op(x - c.px(4.0), y - c.px(1.0), w + c.px(8.0), top_h, &t, Face::OMono, c.px(9.5), bar_rgb(v.real), CENTRE));
-                }
-            }
-        }
-        _ => {
-            // real and shown: blue for shown frames, orange for real ones
-            // (one bar in the state colour without frame generation)
-            if v.fg {
-                let bw = (w - c.px(3.0)) / 2;
-                let (sx, rx) = (x, x + w - bw);
-                if still {
-                    ops.push(Op::Fill { x: sx, y, w: bw, h, rgb: C_TRACK, a: 1.0 });
-                    ops.push(Op::Fill { x: rx, y, w: bw, h, rgb: C_TRACK, a: 1.0 });
-                }
-                if live {
-                    fill(ops, sx, bw, v.shown, C_SHOWN);
-                    fill(ops, rx, bw, v.real, if v.real >= 0.95 { RED } else { C_REAL });
-                    tick(ops, rx, bw, v.real_peak, c.px(2.0));
-                }
-            } else {
-                if still {
-                    ops.push(Op::Fill { x, y, w, h, rgb: C_TRACK, a: 1.0 });
-                }
-                if live {
-                    fill(ops, x, w, v.real, bar_rgb(v.real));
-                    tick(ops, x, w, v.real_peak, c.px(2.0));
-                }
-            }
-        }
-    }
-}
-
-fn mix(a: u32, b: u32, t: f32) -> u32 {
-    let t = t.clamp(0.0, 1.0);
-    let ch = |s: u32| -> u32 {
-        let (x, y) = (((a >> s) & 255) as f32, ((b >> s) & 255) as f32);
-        ((x + (y - x) * t).round() as u32) << s
-    };
-    ch(16) | ch(8) | ch(0)
 }
 
 /// A small history line for one reading (style E outside the Frame section).
@@ -1159,7 +1130,7 @@ thread_local! {
 fn shift_ops(ops: &mut [Op], dx: i32, dy: i32) {
     for op in ops.iter_mut() {
         match op {
-            Op::GraphArea { x, y, .. } | Op::FtgArea { x, y, .. } | Op::Text { x, y, .. } | Op::Fill { x, y, .. } | Op::Round { x, y, .. } => {
+            Op::FtgArea { x, y, .. } | Op::ThreadsArea { x, y, .. } | Op::Text { x, y, .. } | Op::Fill { x, y, .. } | Op::Round { x, y, .. } => {
                 *x += dx;
                 *y += dy;
             }
@@ -1178,6 +1149,7 @@ fn shift_ops(ops: &mut [Op], dx: i32, dy: i32) {
 }
 
 fn section(c: &Ctx, g: usize, items: &[usize], horizontal: bool) -> Block {
+    FIG_G.with(|v| v.set(g));
     CB_NOW.with(|v| v.set(c.st.cb_safe));
     MINE_NOW.with(|v| v.set(c.st.font_figures));
     let style = c.st.style_of(g);
@@ -1202,7 +1174,6 @@ fn section(c: &Ctx, g: usize, items: &[usize], horizontal: bool) -> Block {
         // the accent line follows the Look tab (left, both sides or none),
         // as on every other panel
         b.edge = c.st.accent();
-        b.join = style + 1;
         b.lvl = items.iter().filter_map(|&i| c.s.levels.get(METRICS[i].key)).cloned().max().unwrap_or(0);
         return b;
     };
@@ -1256,7 +1227,7 @@ fn section(c: &Ctx, g: usize, items: &[usize], horizontal: bool) -> Block {
         if !is_chip {
             continue;
         }
-        let fg = matches!(&b.ops[i + 1], Op::Text { s, .. } if s.starts_with("FG "));
+        let fg = matches!(&b.ops[i + 1], Op::Text { s, .. } if is_fg_tag(s));
         let bg = if fg && th.tag_bg != 0 { th.tag_bg } else if fg { th.tag_fg } else { th.head_rgb };
         let lum = ((bg >> 16) & 255) * 3 + ((bg >> 8) & 255) * 6 + (bg & 255);
         if let Op::Fill { rgb, a, .. } = &mut b.ops[i] {
@@ -1276,10 +1247,6 @@ fn section(c: &Ctx, g: usize, items: &[usize], horizontal: bool) -> Block {
     b.edge = 0;
     // the worst alert in the section: glass takes on its colour
     b.lvl = items.iter().filter_map(|&i| c.s.levels.get(METRICS[i].key)).cloned().max().unwrap_or(0);
-    // Glass bubble's frame section keeps its own bubble beside the joined capsule
-    if compact && !bubble {
-        b.join = style + 1;
-    }
     b
 }
 
@@ -1297,12 +1264,12 @@ fn cards_block(c: &Ctx, g: usize, items: &[usize], across: bool, compact: bool) 
         let f = items.remove(at);
         items.insert(0, f);
     }
-    let alpha = (if st.background == 2 { 0.94 } else { st.tint as f32 / 100.0 }).max(0.55);
+    let alpha = (if st.background == 2 { 1.0 } else { st.tint as f32 / 100.0 }).max(0.55);
     let scale = if compact { 0.82 } else { 1.0 };
     let (lab_px, val_px, big_px) = (c.px(9.5 * scale), c.px(15.0 * scale), c.px(20.0 * scale * (st.fps_size as f64 / 100.0).clamp(0.85, 2.0)));
     let (padx, pady, gap) = (c.px(9.0 * scale), c.px(6.0 * scale), c.px(5.0));
     let fs = s.fs.as_ref();
-    let fg_tag = if g == 0 && st.fg_tag { fs.and_then(|f| f.fg.clone()).map(|m| format!("FG {m}")) } else { None };
+    let fg_tag = if g == 0 && st.fg_tag { fs.and_then(fg_text) } else { None };
     struct Tile { lab: String, val: String, rgb: u32, big: bool }
     let mut tiles: Vec<Tile> = items.iter().map(|&i| {
         let k = key(i);
@@ -1315,6 +1282,12 @@ fn cards_block(c: &Ctx, g: usize, items: &[usize], across: bool, compact: bool) 
         let rgb = colour_of(k, &val, s, st);
         Tile { lab, val, rgb, big: k == "fps" }
     }).collect();
+    // compact, frame generation on and REAL ticked: "150 | 50" in the FPS tile
+    if compact && st.real_fps {
+        if let (Some(t), Some(r)) = (tiles.first_mut().filter(|t| t.big), fs.and_then(|f| f.rendered)) {
+            t.val = format!("{} | {r:.0}", t.val);
+        }
+    }
     if st.combined_now() && g == 0 && tiles.first().map_or(false, |t| t.big) {
         // the vertical panel: a big FPS card beside the other frame cards
         let real = if st.real_fps { fs.and_then(|f| f.rendered).map(|r| format!("{r:.0}")) } else { None };
@@ -1327,7 +1300,11 @@ fn cards_block(c: &Ctx, g: usize, items: &[usize], across: bool, compact: bool) 
                                     (lab_px, val_px, padx, pady, gap));
     }
     if let Some(t) = &fg_tag {
-        tiles.insert(1.min(tiles.len()), Tile { lab: "FRAME GEN".into(), val: t.trim_start_matches("FG ").to_string(), rgb: TAG_GOLD, big: false });
+        let lab = if t.contains("FG") || t.starts_with("AFMF") { "FRAME GEN" } else { "UPSCALER" };
+        // a small beta mark when the mode came from the game's settings file
+        let from_file = fs.and_then(|f| crate::upmode::of(&f.exe, None, true)).map_or(false, |u| u.mode.is_some());
+        let lab = if from_file { format!("{lab} \u{3b2}") } else { lab.to_string() };
+        tiles.insert(1.min(tiles.len()), Tile { lab, val: t.replace("FG ", ""), rgb: TAG_GOLD, big: false });
     }
     let mut ops = Vec::new();
     // the section's name: at the side of its tiles; on top in the vertical panel
@@ -1348,11 +1325,11 @@ fn cards_block(c: &Ctx, g: usize, items: &[usize], across: bool, compact: bool) 
         }
     }
     if tiles.is_empty() {
-        return Block { w: 0, h: 0, ops: Vec::new(), panel: 0, edge: 0, lvl: 0, aux: (0, 0), join: 0 };
+        return Block { w: 0, h: 0, ops: Vec::new(), panel: 0, edge: 0, lvl: 0, aux: (0, 0) };
     }
     // every tile fits its own name and figure; a tile that grows doesn't
-    // widen the others. A tile shrinks back only after its figure has been
-    // narrower for 3 seconds, so tiles don't twitch as figures change.
+    // widen the others. A tile follows its figure at once, shrinking half a
+    // second after it gets narrower (see fig_w).
     let lab_h = lab_px + c.px(3.0);
     let sizes: Vec<(i32, i32)> = tiles.iter().map(|t| {
         let (lw, _) = draw::measure(&t.lab, Face::OSemi, lab_px);
@@ -1361,9 +1338,15 @@ fn cards_block(c: &Ctx, g: usize, items: &[usize], across: bool, compact: bool) 
         let want = lw.max(vw) + 2 * padx;
         let w = CARD_W.with(|m| {
             let mut m = m.borrow_mut();
-            let e = m.entry((g, t.lab.clone())).or_insert((want, Instant::now()));
-            if want >= e.0 || e.1.elapsed() >= Duration::from_secs(3) {
-                *e = (want, Instant::now());
+            let e = m.entry((g, t.lab.clone())).or_insert((want, None));
+            if want >= e.0 {
+                *e = (want, None);
+            } else {
+                match e.1 {
+                    Some(t) if t.elapsed() >= SHRINK_AFTER => *e = (want, None),
+                    Some(_) => {}
+                    None => e.1 = Some(Instant::now()),
+                }
             }
             e.0
         });
@@ -1396,7 +1379,7 @@ fn cards_block(c: &Ctx, g: usize, items: &[usize], across: bool, compact: bool) 
     }
     let h = y - gap + if comb { c.px(8.0) } else { 0 };
     let w = w + edge;
-    Block { w, h, ops, panel: 0, edge: 0, lvl: levels, aux: (0, 0), join: 0 }
+    Block { w, h, ops, panel: 0, edge: 0, lvl: levels, aux: (0, 0) }
 }
 
 /// Mini cards' frame part in the vertical panel: a big FPS card (FG tag inside)
@@ -1477,7 +1460,7 @@ fn cards_frame_vertical(c: &Ctx, fps: String, fps_rgb: u32, fg: Option<String>, 
         ops.push(text_op(x + padx, y + pady + lab_h, tw - 2 * padx, val_px + c.px(4.0), v, Face::OMono, val_px, *cl, LEFT));
     }
     let lvl = small.iter().map(|(_, _, cl)| if *cl == RED { 2 } else if *cl == AMBER { 1 } else { 0 }).max().unwrap_or(0);
-    Block { w, h: top + big_h + c.px(8.0), ops, panel: 0, edge: 0, lvl, aux: (0, 0), join: 0 }
+    Block { w, h: top + big_h + c.px(8.0), ops, panel: 0, edge: 0, lvl, aux: (0, 0) }
 }
 
 /// How many of `n` shift lights are lit: the GPU's load (the FPS against the
@@ -1530,7 +1513,7 @@ fn wheel_block(c: &Ctx, items: &[usize], horizontal: bool) -> Block {
     let big = c.px(40.0 * scale);
     ops.push(text_op(0, top, w, big, &fps, Face::OMono, (big as f64 * 0.95) as i32, colour_of("fps", &fps, s, st), CENTRE));
     let small = c.px(10.0 * scale.min(1.4));
-    let tag = if st.fg_tag { fs.and_then(|f| f.fg.clone()).map(|m| format!("FG {m}")) } else { None };
+    let tag = if st.fg_tag { fs.and_then(fg_text) } else { None };
     let ty = top + big + c.px(2.0);
     match &tag {
         Some(t) => ops.push(text_op(0, ty, w, small + c.px(4.0), t, Face::OBold, small, TAG_GOLD, CENTRE)),
@@ -1552,7 +1535,7 @@ fn beside(c: &Ctx, mut ops: Vec<Op>, lw: i32, lh: i32, items: &[usize], horizont
         ops.extend(cb.ops);
         w = lw + gap + cb.w;
     }
-    Block { w, h: hh, ops, panel: 0, edge: 0, lvl: 0, aux: (0, 0), join: 0 }
+    Block { w, h: hh, ops, panel: 0, edge: 0, lvl: 0, aux: (0, 0) }
 }
 
 // ---- sector colours ---------------------------------------------------------------
@@ -1637,20 +1620,49 @@ fn bubble_block(c: &Ctx, items: &[usize], horizontal: bool, compact: bool) -> Bl
         let mut ops = vec![text_op(0, 0, d, d, &fps, Face::OMono, (df * 0.40) as i32, colour_of("fps", &fps, s, st), CENTRE)];
         let gap = c.px(6.0);
         let (mut w, mut cap_h) = (d, 0);
+        // with frame generation and REAL ticked: "| 50" opens the capsule, in the
+        // FPS's size and colour; the FG tag closes it (as the other compact styles)
+        let real = if st.real_fps { fs.and_then(|f| f.rendered).map(|r| format!("{r:.0}")) } else { None };
+        let tag = if st.fg_tag { fs.and_then(fg_text) } else { None };
+        let cap = cap.or_else(|| (real.is_some() || tag.is_some()).then(|| Block { w: c.px(20.0), h: c.px(28.0), ops: Vec::new(),
+                                                                              panel: 0, edge: 0, lvl: 0, aux: (0, 0) }));
         if let Some(mut cb) = cap {
+            let pad = cb.ops.iter().filter_map(|o| match o { Op::Text { x, .. } => Some(*x), _ => None }).min().unwrap_or(c.px(10.0)).max(c.px(8.0));
+            let fpx = (df * 0.40) as i32;
+            let mut pre = Vec::new();
+            let mut px_at = pad;
+            if let Some(rv) = &real {
+                let lw = c.px(1.5).max(1);
+                pre.push(Op::Fill { x: px_at, y: cb.h / 2 - fpx * 2 / 5, w: lw, h: fpx * 4 / 5, rgb: HEAD, a: 0.7 });
+                px_at += lw + c.px(7.0);
+                let rw = draw::measure(&digit_shape(rv), Face::OMono, fpx).0;
+                pre.push(text_op(px_at, 0, rw, cb.h, rv, Face::OMono, fpx, colour_of("fps", &fps, s, st), LEFT));
+                px_at += rw + c.px(12.0);
+            }
+            let shift = px_at - pad;
+            shift_ops(&mut cb.ops, shift, 0);
+            cb.ops.extend(pre);
+            cb.w += shift;
+            if let Some(t) = &tag {
+                let tpx = c.px(10.5);
+                let tw = draw::measure(t, Face::OBold, tpx).0;
+                let tx = cb.w - pad + c.px(16.0);
+                cb.ops.push(text_op(tx, 0, tw, cb.h, t, Face::OBold, tpx, TAG_GOLD, LEFT));
+                cb.w = tx + tw + pad;
+            }
             shift_ops(&mut cb.ops, d + gap, (d - cb.h) / 2);
             ops.extend(cb.ops);
             w = d + gap + cb.w;
             cap_h = cb.h;
         }
-        return Block { w, h: d, ops, panel: 0, edge: 0, lvl: 0, aux: (d, cap_h), join: 0 };
+        return Block { w, h: d, ops, panel: 0, edge: 0, lvl: 0, aux: (d, cap_h) };
     }
     let d = c.px(78.0 * (st.fps_size as f64 / 100.0).clamp(0.85, 3.0));
     let mut ops = Vec::new();
     let df = d as f64;
     ops.push(text_op(0, (df * 0.14) as i32, d, (df * 0.46) as i32, &fps, Face::OMono, (df * 0.36) as i32,
                      colour_of("fps", &fps, s, st), CENTRE));
-    let tag = if st.fg_tag { fs.and_then(|f| f.fg.clone()).map(|m| format!("FG {m}")) } else { None };
+    let tag = if st.fg_tag { fs.and_then(fg_text) } else { None };
     // stacked, the real FPS has its own row beside the bubble
     let real = if st.real_fps && horizontal { fs.and_then(|f| f.rendered).map(|r| format!("real {r:.0}")) } else { None };
     let small = c.px(11.0).max((df * 0.13) as i32);
@@ -1663,8 +1675,7 @@ fn bubble_block(c: &Ctx, items: &[usize], horizontal: bool, compact: bool) -> Bl
     }
     let rest: Vec<usize> = items.iter().cloned().filter(|&i| METRICS[i].key != "fps").collect();
     // the frame time bar was removed in 1.48 (the frame time graph took its place)
-    let graph_on = false;
-    let cap = (!rest.is_empty() || graph_on).then(|| section_base(c, 0, &rest, horizontal));
+    let cap = (!rest.is_empty()).then(|| section_base(c, 0, &rest, horizontal));
     let gap = c.px(6.0);
     let hh = d.max(cap.as_ref().map_or(0, |b| b.h));
     shift_ops(&mut ops, 0, (hh - d) / 2);
@@ -1676,7 +1687,7 @@ fn bubble_block(c: &Ctx, items: &[usize], horizontal: bool, compact: bool) -> Bl
         w = d + gap + cb.w;
         cap_h = cb.h;
     }
-    Block { w, h: hh, ops, panel: 0, edge: 0, lvl: 0, aux: (d, cap_h), join: 0 }
+    Block { w, h: hh, ops, panel: 0, edge: 0, lvl: 0, aux: (d, cap_h) }
 }
 
 /// A piece of liquid glass: see-through (Windows blurs what's behind when the
@@ -2079,7 +2090,7 @@ fn theme_text(cv: &mut Canvas, t: u8, x: i32, y: i32, w: i32, h: i32, s: &str, f
     let chip = rgb == CHIP_LIGHT || rgb == CHIP_DARK;
     let brand = false;
     let is_label = rgb == DIM || rgb == HEAD || rgb == NA || chip || brand;
-    let is_tag = rgb == TAG_GOLD && s.starts_with("FG ");
+    let is_tag = rgb == TAG_GOLD && is_fg_tag(s);
     let big = !is_label && !is_tag && px as f64 >= 24.0 * k;
     let font = if rgb == HEAD || chip || brand { th.head } else if is_label || is_tag { th.label } else if big { th.big } else { th.num };
     let colour = if brand { rgb } else if rgb == CHIP_LIGHT { 0xF6F0E0 } else if rgb == CHIP_DARK { 0x07090C }
@@ -2254,6 +2265,7 @@ fn section_base(c: &Ctx, g: usize, items: &[usize], horizontal: bool) -> Block {
 }
 
 fn section_base_at(c: &Ctx, g: usize, items: &[usize], horizontal: bool) -> Block {
+    FIG_G.with(|v| v.set(g));
     let st = c.st;
     let s = c.s;
     let style = st.style_of(g);
@@ -2278,7 +2290,6 @@ fn section_base_at(c: &Ctx, g: usize, items: &[usize], horizontal: bool) -> Bloc
     let frame = g == 0;
     let has_fps = items.iter().any(|&i| key(i) == "fps");
     // the frame time bar was removed in 1.48 (the frame time graph took its place)
-    let graph_on = false && frame;
     // the frame time number can be turned off while the graph stays
     let items: Vec<usize> = items.iter().cloned().filter(|&i| !(key(i) == "ft" && !st.ft_number)).collect();
     let edge = if style == 5 { 0 } else { c.st.accent() };
@@ -2295,7 +2306,7 @@ fn section_base_at(c: &Ctx, g: usize, items: &[usize], horizontal: bool) -> Bloc
     };
 
     // extra frame figures: frame generation
-    let fg_tag = if st.fg_tag { fs.and_then(|f| f.fg.clone()).map(|m| format!("FG {m}")) } else { None };
+    let fg_tag = if st.fg_tag { fs.and_then(fg_text) } else { None };
     let real = if frame && st.real_fps { fs.and_then(|f| f.rendered).map(|r| format!("{r:.0}")) } else { None };
 
     if style == 0 {
@@ -2322,6 +2333,16 @@ fn section_base_at(c: &Ctx, g: usize, items: &[usize], horizontal: bool) -> Bloc
             let w = slot_w(i, &val(i), Face::OMono, px, st);
             ops.push(text_op(x, 0, w, h, &val(i), Face::OMono, px, col(i), if big { LEFT } else { RIGHT }));
             x += w;
+            // with frame generation and REAL ticked: the game's own frame rate
+            // after a thin divider, "150 | 50", in the same size and colour
+            if let Some(rv) = real.as_ref().filter(|_| big) {
+                x += c.px(7.0);
+                ops.push(Op::Fill { x, y: h / 2 - px * 2 / 5, w: c.px(1.5).max(1), h: px * 4 / 5, rgb: HEAD, a: 0.7 });
+                x += c.px(1.5).max(1) + c.px(7.0);
+                let rw = draw::measure(&digit_shape(rv), Face::OMono, px).0;
+                ops.push(text_op(x, 0, rw, h, rv, Face::OMono, px, col(i), LEFT));
+                x += rw;
+            }
         }
         if let Some(t) = fg_tag.as_ref().filter(|_| frame && has_fps) {
             let (w, _) = draw::measure(t, Face::OBold, head_px);
@@ -2329,21 +2350,14 @@ fn section_base_at(c: &Ctx, g: usize, items: &[usize], horizontal: bool) -> Bloc
             ops.push(text_op(x, 0, w, h, t, Face::OBold, head_px, 0xFFD54F, LEFT));
             x += w;
         }
-        let mut w = x + c.px(14.0);
-        if graph_on {
-            let bw = bar_w(c);
-            let bx = x + c.px(8.0);
-            bar_ops(c, bx, c.px(6.0), bw, h - c.px(12.0), &mut ops);
-            w = bx + bw + c.px(14.0);
-        }
-        return Block { w, h, ops, panel: 2, edge: 0, lvl: 0, aux: (0, 0), join: 0 };
+        let w = x + c.px(14.0);
+        return Block { w, h, ops, panel: 2, edge: 0, lvl: 0, aux: (0, 0) };
     }
 
     if horizontal {
         // ---- one line across the screen ----
         let line_h = if frame && has_fps { c.px(40.0 * (st.fps_size as f64 / 100.0).max(1.0)) } else { c.px(28.0) };
         let mut x = pad + c.px(4.0);
-        let mut extra_h = 0;
         if !heading.is_empty() {
             let (w, _) = draw::measure(&heading, Face::OBold, head_px);
             x += brand_name_ops(&mut ops, c, x, pad, w, line_h, &heading, head_px, brand_head(g));
@@ -2432,14 +2446,7 @@ fn section_base_at(c: &Ctx, g: usize, items: &[usize], horizontal: bool) -> Bloc
                 }
             }
         }
-        if graph_on {
-            x += c.px(12.0);
-            let bw = bar_w(c);
-            bar_ops(c, x, pad + c.px(2.0), bw, line_h - c.px(4.0), &mut ops);
-            x += bw;
-            extra_h = 0;
-        }
-        return Block { w: x + pad, h: line_h + 2 * pad + extra_h, ops, panel: panel_of(style), edge, lvl: 0, aux: (0, 0), join: 0 };
+        return Block { w: x + pad, h: line_h + 2 * pad, ops, panel: panel_of(style), edge, lvl: 0, aux: (0, 0) };
     }
 
     // ---- vertical: label left, value right ----
@@ -2510,18 +2517,30 @@ fn section_base_at(c: &Ctx, g: usize, items: &[usize], horizontal: bool) -> Bloc
         let fh = (fps_px as f64 * 1.15) as i32;
         let fps_lab_w = if names { draw::measure("FPS", Face::OSemi, c.px(12.0)).0 } else { 0 };
         let num_w = vw + if names { c.px(6.0) + fps_lab_w } else { 0 };
+        // chips under the number, one per line: frame generation sets the
+        // room; a stutter takes a line below it if the list leaves one, or
+        // the frame generation chip's place for a moment, never more room
+        let chip_h = c.px(16.0);
+        let chip_w = |t: &str| draw::measure(t, Face::OBold, head_px).0 + c.px(10.0);
+        let fg_w = fg_tag.as_ref().map_or(0, |t| chip_w(t));
+        let fps_w = num_w.max(fg_w);
+        let fps_h = fh + if fg_tag.is_some() { c.px(4.0) + chip_h } else { 0 };
         let mut chips: Vec<(String, u32)> = Vec::new();
         if let Some(t) = &fg_tag {
             chips.push((t.clone(), 0xFFD54F));
         }
         if let Some((ms, _)) = stutter_flash(s, st) {
-            chips.push((format!("STUTTER {ms:.0} ms"), RED));
+            let mut t = format!("STUTTER {ms:.0} ms");
+            if chip_w(&t) > fps_w {
+                t = format!("{ms:.0} ms");
+            }
+            let room = fh + 2 * (c.px(4.0) + chip_h) <= list_h;
+            if room || chips.is_empty() && fh + c.px(4.0) + chip_h <= list_h.max(fps_h) {
+                chips.push((t, RED));
+            } else if !chips.is_empty() {
+                chips[0] = (t, RED);
+            }
         }
-        let chip_h = c.px(16.0);
-        let chips_w: i32 = chips.iter().map(|(t, _)| draw::measure(t, Face::OBold, head_px).0 + c.px(10.0)).sum::<i32>()
-            + c.px(6.0) * (chips.len() as i32 - 1).max(0);
-        let fps_w = num_w.max(chips_w);
-        let fps_h = fh + if chips.is_empty() { 0 } else { c.px(4.0) + chip_h };
         let gapx = c.px(18.0);
         let need = 2 * inner_x + fps_w + if parts.is_empty() { 0 } else { gapx + list_w };
         w = w.max(need);
@@ -2540,12 +2559,12 @@ fn section_base_at(c: &Ctx, g: usize, items: &[usize], horizontal: bool) -> Bloc
         if names {
             ops.push(text_op(nx + vw + c.px(6.0), y + fh / 2 - c.px(2.0), fps_lab_w, fh / 2, "FPS", Face::OSemi, c.px(12.0), DIM, LEFT));
         }
-        let mut cx = fx + (fps_w - chips_w) / 2;
-        for (t, bg) in &chips {
+        for (k, (t, bg)) in chips.iter().enumerate() {
             let (tw, _) = draw::measure(t, Face::OBold, head_px);
-            ops.push(Op::Fill { x: cx, y: y + fh + c.px(4.0), w: tw + c.px(10.0), h: chip_h, rgb: *bg, a: 1.0 });
-            ops.push(text_op(cx + c.px(5.0), y + fh + c.px(4.0), tw, chip_h, t, Face::OBold, head_px, 0x07090C, LEFT));
-            cx += tw + c.px(16.0);
+            let cx = fx + (fps_w - (tw + c.px(10.0))) / 2;
+            let cy = y + fh + c.px(4.0) + k as i32 * (chip_h + c.px(4.0));
+            ops.push(Op::Fill { x: cx, y: cy, w: tw + c.px(10.0), h: chip_h, rgb: *bg, a: 1.0 });
+            ops.push(text_op(cx + c.px(5.0), cy, tw, chip_h, t, Face::OBold, head_px, 0x07090C, LEFT));
         }
         // the list: names on the left, values lined up on the right
         for (r, (l, v, cl)) in parts.iter().enumerate() {
@@ -2642,11 +2661,22 @@ fn section_base_at(c: &Ctx, g: usize, items: &[usize], horizontal: bool) -> Bloc
                 chips.push((t, cl));
             }
         }
-        if let Some((ms, _)) = stutter_flash(s, st) {
-            chips.push((format!("STUTTER {ms:.0} ms"), RED));
-        }
         if fs.is_none() && !s.status.is_empty() {
             chips.push((s.status.clone(), 0));
+        }
+        if let Some((ms, _)) = stutter_flash(s, st) {
+            // in the room the line leaves, or in the frame generation chip's place
+            let used: i32 = fps_x + chips.iter().map(|(t, bg)| if *bg == 0 { draw::measure(t, Face::OMedium, c.px(11.0)).0 + c.px(8.0) }
+                                               else { draw::measure(t, Face::OBold, head_px).0 + c.px(14.0) }).sum::<i32>();
+            let t = format!("STUTTER {ms:.0} ms");
+            let tw = draw::measure(&t, Face::OBold, head_px).0 + c.px(14.0);
+            if used + tw <= w - pad {
+                chips.push((t, RED));
+            } else if fg_tag.is_some() && !chips.is_empty() {
+                chips[0] = (t, RED);
+            } else if chips.is_empty() {
+                chips.push((t, RED));
+            }
         }
         if !chips.is_empty() {
             let mut xx = fps_x;
@@ -2818,8 +2848,8 @@ fn section_base_at(c: &Ctx, g: usize, items: &[usize], horizontal: bool) -> Bloc
         let th = threads_shown();
         if !th.is_empty() {
             let n = th.len() as i32;
-            let label = "Util".to_string();
-            let (lw, _) = draw::measure(&label, Face::OSemi, lab_px);
+            // the bars stand on their own, across the whole row: no "Util" label
+            let lw = -c.px(10.0);
             let bh = match style { 2 => c.px(46.0), 3 | 4 => c.px(34.0), _ => c.px(30.0) };
             let gap = c.px(2.0).max(1);
             let min_bw = c.px(3.0).max(2);
@@ -2829,31 +2859,14 @@ fn section_base_at(c: &Ctx, g: usize, items: &[usize], horizontal: bool) -> Bloc
             let bw = ((avail - gap * (n - 1)) / n).max(min_bw);
             let spare = avail - (n * bw + (n - 1) * gap);
             y += c.px(4.0);
-            ops.push(text_op(inner_x, y, lw, bh, &label, Face::OSemi, lab_px, DIM, LEFT));
-            let mut bx = start + spare;
-            let base_rgb = 0x5FD3F3;
-            for u in &th {
-                let rgb = if *u >= 90.0 { RED } else if *u >= 70.0 { AMBER } else { base_rgb };
-                ops.push(Op::Fill { x: bx, y, w: bw, h: bh, rgb: 0xFFFFFF, a: 0.06 });
-                // an idle thread still shows as a small dot on the base line
-                let fh = (((*u / 100.0) * bh as f64).round() as i32).max(c.px(2.0).max(1));
-                ops.push(Op::Fill { x: bx, y: y + bh - fh, w: bw, h: fh, rgb, a: 1.0 });
-                bx += bw + gap;
-            }
+            let bx = start + spare / 2 + n * bw + (n - 1) * gap + gap;
+            ops.push(Op::ThreadsArea { x: start + spare / 2, y, w: n * bw + (n - 1) * gap, h: bh, boxed: true, align: LEFT });
             w = w.max(bx - gap + pad);
             y += bh + c.px(4.0);
         }
     }
-    // the frame time bar down the right side, as tall as the section
-    if graph_on {
-        let bw = bar_w(c);
-        let bx = w - pad + c.px(10.0);
-        bar_ops(c, bx, pad + c.px(2.0), bw, (y - pad - c.px(4.0)).max(c.px(30.0)), &mut ops);
-        w = bx + bw + pad;
-        y = y.max(pad + c.px(34.0));
-    }
     // right-aligned values move with the final width
-    Block { w, h: y + pad, ops, panel: panel_of(style), edge, lvl: 0, aux: (0, 0), join: 0 }
+    Block { w, h: y + pad, ops, panel: panel_of(style), edge, lvl: 0, aux: (0, 0) }
 }
 
 /// The game's name (and a pop-up for each alert).
@@ -2866,10 +2879,11 @@ fn title_block(c: &Ctx, game: &str) -> Block {
     let (gw, _) = draw::measure(game, Face::OBold, c.px(14.0));
     ops.push(Op::Fill { x, y: pad + h / 2 - c.px(4.0), w: c.px(14.0), h: c.px(8.0), rgb: c.st.accent(), a: 1.0 });
     ops.push(text_op(x + c.px(22.0), pad, gw, h, game, Face::OBold, c.px(14.0), 0xE6EDF3, LEFT));
-    Block { w: x + c.px(22.0) + gw + pad, h: h + 2 * pad, ops, panel: 1, edge: c.st.accent(), lvl: 0, aux: (0, 0), join: 0 }
+    Block { w: x + c.px(22.0) + gw + pad, h: h + 2 * pad, ops, panel: 1, edge: c.st.accent(), lvl: 0, aux: (0, 0) }
 }
 
 fn popup_block(c: &Ctx, p: &Popup) -> Block {
+    FIG_G.with(|v| v.set(100));
     let pad = c.px(9.0);
     let mut ops = Vec::new();
     let cl = if p.level == 2 { RED } else { AMBER };
@@ -2883,7 +2897,7 @@ fn popup_block(c: &Ctx, p: &Popup) -> Block {
     ops.push(text_op(x, pad + c.px(14.0), tw, c.px(20.0), &p.title, Face::OBold, c.px(14.0), 0xE6EDF3, LEFT));
     ops.push(text_op(x + tw + c.px(8.0), pad + c.px(14.0), vw, c.px(20.0), &p.value, Face::OMono, c.px(14.0), cl, LEFT));
     Block { w: (x + tw + c.px(8.0) + vw).max(x + cw) + pad, h: c.px(34.0) + 2 * pad, ops,
-            panel: if p.level == 2 { 3 } else { 4 }, edge: cl, lvl: 0, aux: (0, 0), join: 0 }
+            panel: if p.level == 2 { 3 } else { 4 }, edge: cl, lvl: 0, aux: (0, 0) }
 }
 
 // Everything the overlay shows, as one picture.
@@ -3045,6 +3059,7 @@ fn ftg_rgb(st: &Settings, panel: u8) -> u32 {
 }
 
 fn ftg_block(c: &Ctx, inner_w: Option<i32>) -> Block {
+    FIG_G.with(|v| v.set(101));
     let st = c.st;
     let (style, g) = ftg_style(st);
     // Glass pill is slim by design, so its graph is too
@@ -3083,7 +3098,13 @@ fn ftg_block(c: &Ctx, inner_w: Option<i32>) -> Block {
         // left out when the FT reading already shows it
         let fs = c.s.fs.as_ref();
         let shown = fs.map(|f| f.ft as f32).filter(|v| *v > 0.0);
-        let fmt = |v: Option<f32>| v.map_or("--".to_string(), |v| format!("{v:.1} ms"));
+        // with frame generation: then the time between the game's own frames
+        let rend = fs.and_then(|f| f.rendered).filter(|r| *r > 0.0).map(|r| 1000.0 / r as f32);
+        let fmt = |v: Option<f32>| match (v, rend) {
+            (Some(v), Some(r)) => format!("{v:.1} \u{b7} {r:.1} ms"),
+            (Some(v), None) => format!("{v:.1} ms"),
+            _ => "--".to_string(),
+        };
         let left: Option<String> = None;
         let right = (!ft_reading_shown(st)).then(|| fmt(shown));
         let fpx = c.px(11.5);
@@ -3095,10 +3116,33 @@ fn ftg_block(c: &Ctx, inner_w: Option<i32>) -> Block {
             figs.push(text_op(t0, 0, lw + c.px(2.0), h, t, Face::OMono, fpx, rgb, LEFT));
             t0 += lw + gap;
         }
-        if let Some(t) = &right {
-            let rw = held_w(9002, draw::measure(t, Face::OMono, fpx).0);
-            figs.push(text_op(w - rw - c.px(2.0), 0, rw + c.px(2.0), h, t, Face::OMono, fpx, rgb, RIGHT));
-            t1 = w - rw - gap;
+        if right.is_some() {
+            // beside the graph, never inside it: with frame generation the
+            // shown time over the time between the game's own frames, using
+            // the row's height so the graph keeps its width. The room is the
+            // figures' shape (every digit as 0), so it hugs them and doesn't
+            // twitch as digits change
+            let shape_w = |t: &str, px: i32| draw::measure(&digit_shape(t), Face::OMono, px).0;
+            match (shown, rend) {
+                (Some(sh), Some(r)) => {
+                    let (top, bot) = (format!("{sh:.1} ms"), format!("{r:.1} ms"));
+                    let px2 = c.px(12.0);
+                    let rw = shape_w(&top, px2).max(shape_w(&bot, px2));
+                    let fx = w - rw - c.px(2.0);
+                    let half = h / 2;
+                    figs.push(text_op(fx, 0, rw + c.px(2.0), half, &top, Face::OMono, px2, rgb, RIGHT));
+                    figs.push(Op::Fill { x: fx + c.px(2.0), y: half, w: rw, h: c.px(1.0).max(1), rgb, a: 0.55 });
+                    figs.push(text_op(fx, half, rw + c.px(2.0), h - half, &bot, Face::OMono, px2, rgb, RIGHT));
+                    t1 = w - rw - gap;
+                }
+                _ => {
+                    let t = fmt(shown);
+                    let px1 = c.px(14.0);
+                    let rw = shape_w(&t, px1);
+                    figs.push(text_op(w - rw - c.px(2.0), 0, rw + c.px(2.0), h, &t, Face::OMono, px1, rgb, RIGHT));
+                    t1 = w - rw - gap;
+                }
+            }
         }
         t1 = t1.max(t0 + c.px(20.0));
     }
@@ -3129,12 +3173,12 @@ fn ftg_block(c: &Ctx, inner_w: Option<i32>) -> Block {
     }
     shift_ops(&mut ops, pad_x, pad_y);
     let edge = if panel == 1 { st.accent() } else { 0 };
-    Block { w: w + 2 * pad_x, h: h + 2 * pad_y, ops, panel, edge, lvl: 0, aux: (0, 0), join: 0 }
+    Block { w: w + 2 * pad_x, h: h + 2 * pad_y, ops, panel, edge, lvl: 0, aux: (0, 0) }
 }
 
 thread_local! {
     /// Mini cards: each tile's width, held while its figure is briefly narrower.
-    static CARD_W: std::cell::RefCell<HashMap<(usize, String), (i32, Instant)>> = std::cell::RefCell::new(HashMap::new());
+    static CARD_W: std::cell::RefCell<HashMap<(usize, String), (i32, Option<Instant>)>> = std::cell::RefCell::new(HashMap::new());
     /// Figure widths held by held_w.
     static HELD: std::cell::RefCell<HashMap<usize, (i32, Option<Instant>)>> = std::cell::RefCell::new(HashMap::new());
     static LAST_SUP: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
@@ -3150,8 +3194,8 @@ fn units_changed(sup: bool) {
     }
 }
 
-/// A figure's width that grows at once but only shrinks after it has been
-/// narrower for 2 seconds, so the overlay doesn't twitch as digits come and go.
+/// A figure's width that grows at once and shrinks half a second after it
+/// gets narrower (see fig_w).
 fn held_w(key: usize, w: i32) -> i32 {
     HELD.with(|m| {
         let mut m = m.borrow_mut();
@@ -3160,7 +3204,7 @@ fn held_w(key: usize, w: i32) -> i32 {
             *e = (w, None);
         } else {
             match e.1 {
-                Some(t) if t.elapsed() >= Duration::from_secs(2) => *e = (w, None),
+                Some(t) if t.elapsed() >= SHRINK_AFTER => *e = (w, None),
                 Some(_) => {}
                 None => e.1 = Some(Instant::now()),
             }
@@ -3203,6 +3247,9 @@ fn ftg_live_ops(c: &Ctx, x: i32, y: i32, w: i32, h: i32, compact: bool, panel: u
     let fmt = |v: f32| if v < 20.0 && v.fract() != 0.0 { format!("{v:.1}") } else { format!("{v:.0}") };
     let fs = c.s.fs.as_ref();
     let shown_ms = fs.map(|f| f.ft as f32).filter(|v| *v > 0.0);
+    // with frame generation: the time between the game's own frames, from
+    // PresentMon (the line itself is drawn as before, from RTSS)
+    let rend_ms = fs.and_then(|f| f.rendered).filter(|r| *r > 0.0).map(|r| 1000.0 / r as f32);
     if !compact {
         ops.push(text_op(gx + gw - col, gy, col - c.px(3.0), c.px(12.0), &fmt(top), Face::OSemi, small, DIM, RIGHT));
     }
@@ -3214,11 +3261,15 @@ fn ftg_live_ops(c: &Ctx, x: i32, y: i32, w: i32, h: i32, compact: bool, panel: u
         // the frame time you see, and the worst recent frame
         let n = |v: Option<f32>| v.filter(|v| *v > 0.0).map_or("--".into(), |v| format!("{v:.1}"));
         let avg = shown_ms.or((d.avg > 0.0).then_some(d.avg));
-        let tries: Vec<String> = match (avg, d.max > 0.0) {
-            (Some(_), true) => vec![format!("{} ms \u{b7} max {} ms", n(avg), n(Some(d.max))),
+        let tries: Vec<String> = match (avg, d.max > 0.0, rend_ms) {
+            (Some(_), true, Some(r)) => vec![format!("{} \u{b7} {r:.1} ms \u{b7} max {} ms", n(avg), n(Some(d.max))),
+                                             format!("{} \u{b7} {r:.1} ms", n(avg)),
+                                             format!("{} ms", n(avg))],
+            (Some(_), false, Some(r)) => vec![format!("{} \u{b7} {r:.1} ms", n(avg)), format!("{} ms", n(avg))],
+            (Some(_), true, None) => vec![format!("{} ms \u{b7} max {} ms", n(avg), n(Some(d.max))),
                                     format!("{} \u{b7} max {} ms", n(avg), n(Some(d.max))),
                                     format!("{} ms", n(avg))],
-            (Some(_), false) => vec![format!("{} ms", n(avg))],
+            (Some(_), false, None) => vec![format!("{} ms", n(avg))],
             _ => vec!["--".into()],
         };
         // wide theme fonts (the pixel ones) get the shorter forms, so the
@@ -3289,7 +3340,17 @@ fn compose(st: &Settings, s: &Snap, graph: Option<&Graph>, hist: &HashMap<&'stat
 fn ov_k(st: &Settings) -> f64 {
     // on a second screen it can be larger than in the game (nothing to cover there)
     let big = if st.show_on == 1 { [1.0, 1.4, 1.8][st.show_size.clamp(0, 2) as usize] } else { 1.0 };
-    st.scale as f64 / 100.0 * unsafe { GetDpiForSystem() }.max(96) as f64 / 96.0 * FIT.with(|f| f.get()) * big
+    st.scale as f64 / 100.0 * mon_dpi(st) * FIT.with(|f| f.get()) * big
+}
+
+/// The scaling of the screen the overlay is on (1.0 = 100%), so it's the
+/// same size on a second screen with other scaling.
+fn mon_dpi(st: &Settings) -> f64 {
+    use windows_sys::Win32::UI::HiDpi::GetDpiForMonitor;
+    let (mut x, mut y) = (0u32, 0u32);
+    let ok = unsafe { GetDpiForMonitor(target_monitor(st), 0, &mut x, &mut y) } == 0;
+    let d = if ok && x >= 48 { x } else { unsafe { GetDpiForSystem() } };
+    d.max(96) as f64 / 96.0
 }
 
 /// Every screen, the main one first, then left to right: (monitor, its area).
@@ -3376,7 +3437,7 @@ fn compose_sel_at(st0: &Settings, s: &Snap, graph: Option<&Graph>, hist: &HashMa
     let mut frame_block: Option<usize> = None;
     // the frame time graph's panel: first, or after the section it follows
     let ftg_anchor = ftg_style(st).1;
-    let ftg_here = st.ftg_on && s.fs.is_some() && pick(ftg_anchor);
+    let ftg_here = st.ftg_on && st.on[settings::metric("ft")] && s.fs.is_some() && pick(ftg_anchor);
     if ftg_here && st.ftg_slot <= 0 {
         blocks.push(ftg_block(&c, None));
     }
@@ -3518,17 +3579,7 @@ fn compose_sel_at(st0: &Settings, s: &Snap, graph: Option<&Graph>, hist: &HashMa
                 frame_block = Some(blocks.len());
             }
             COMB_PARTS.with(|cp| *cp.borrow_mut() = apart.then(|| (w, y - gap_in, spans)));
-            blocks.push(Block { w, h: y - gap_in, ops, panel, edge, lvl, aux: (0, 0), join: 0 });
-        }
-    }
-    // stacked, each panel keeps its own width (the graph keeps its own too)
-    if false {
-        if let Some(i) = blocks.iter().position(|b| b.ops.iter().any(|o| matches!(o, Op::FtgArea { .. }))) {
-            let widest = blocks.iter().enumerate().filter(|(j, _)| *j != i).map(|(_, b)| b.w).max().unwrap_or(0);
-            if widest > blocks[i].w {
-                let pad = blocks[i].ops.iter().find_map(|o| match o { Op::FtgArea { x, .. } => Some(*x), _ => None }).unwrap_or(0);
-                blocks[i] = ftg_block(&c, Some(widest - 2 * pad));
-            }
+            blocks.push(Block { w, h: y - gap_in, ops, panel, edge, lvl, aux: (0, 0) });
         }
     }
     if blocks.is_empty() && !fallback && !(extras && !s.pops.is_empty()) {
@@ -3536,7 +3587,7 @@ fn compose_sel_at(st0: &Settings, s: &Snap, graph: Option<&Graph>, hist: &HashMa
     }
     if blocks.is_empty() && fallback {
         blocks.push(Block { w: c.px(160.0), h: c.px(36.0), ops: vec![text_op(c.px(14.0), 0, c.px(140.0), c.px(36.0),
-                            "No sensors on", Face::OSemi, c.px(13.0), DIM, LEFT)], panel: 1, edge: st.accent(), lvl: 0, aux: (0, 0), join: 0 });
+                            "No sensors on", Face::OSemi, c.px(13.0), DIM, LEFT)], panel: 1, edge: st.accent(), lvl: 0, aux: (0, 0) });
     }
     if extras {
         for p in &s.pops {
@@ -3545,13 +3596,8 @@ fn compose_sel_at(st0: &Settings, s: &Snap, graph: Option<&Graph>, hist: &HashMa
     }
     // stack them: down the screen, or across it
     let gap = c.px(6.0);
-    // compact sections each keep their own panel too (cleaner), so none are
-    // joined into a shared one
-    let joined = |b: &Block| horiz && b.join != 0 && false;
-    // the space after each block (none inside a shared panel)
-    let gaps: Vec<i32> = (0..blocks.len())
-        .map(|i| if i + 1 >= blocks.len() { 0 } else if joined(&blocks[i]) && blocks[i + 1].join == blocks[i].join { 0 } else { gap })
-        .collect();
+    // the space after each block
+    let gaps: Vec<i32> = (0..blocks.len()).map(|i| if i + 1 >= blocks.len() { 0 } else { gap }).collect();
     // side by side: a line wider than the screen wraps onto another row
     // instead of running off the edge
     let max_w = unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetSystemMetrics(0) }
@@ -3581,71 +3627,7 @@ fn compose_sel_at(st0: &Settings, s: &Snap, graph: Option<&Graph>, hist: &HashMa
          blocks.iter().map(|b| b.h).sum::<i32>() + gap * (blocks.len() as i32 - 1))
     };
     let mut cv = Canvas::new(w.max(8), h.max(8));
-    let alpha = if st.background == 2 { 0.94 } else { st.tint as f32 / 100.0 };
-    // the shared panel the frame section sits in (compact), for its flash
-    let mut frame_run: Option<(i32, i32, i32, i32, u8)> = None;
-    if horiz {
-        // one panel behind each run of joined sections, with thin lines between them
-        let mut x = 0;
-        let mut i = 0;
-        while i < blocks.len() {
-            if !joined(&blocks[i]) {
-                x += blocks[i].w + gaps[i];
-                i += 1;
-                continue;
-            }
-            let (x0, mut hm, mut j) = (x, 0, i);
-            let key = blocks[i].join;
-            while j < blocks.len() && joined(&blocks[j]) && blocks[j].join == key {
-                hm = hm.max(blocks[j].h);
-                x += blocks[j].w + gaps[j];
-                j += 1;
-            }
-            let x1 = x - gaps[j - 1];
-            // along the top of its row, like the panels themselves
-            let y0 = row_y[row_of[i]];
-            if frame_block.map_or(false, |f| (i..j).contains(&f)) {
-                frame_run = Some((x0, y0, x1 - x0, hm, blocks[i].panel));
-            }
-            let style = key - 1;
-            let dark_text = matches!(style, 7) || matches!(theme_of_style(style), Some(2) | Some(T_EINK) | Some(T_COMIC) | Some(T_RALLY));
-            match theme_of_panel(blocks[i].panel) {
-                Some((t, _)) => theme_panel_paint(&mut cv, t, 0, x0, y0, x1 - x0, hm, k, alpha, 0, (0, 0)),
-                None => {
-                    let r = (6.0 * k) as f32;
-                    if blocks[i].panel == 7 {
-                        cv.round_rect(x0, y0, x1 - x0, hm, r.min(c.px(5.0) as f32), 0xE9EDF1, 0.96);
-                    } else {
-                        cv.round_rect(x0, y0, x1 - x0, hm, r, PANEL, alpha);
-                        if st.edge_lines != 2 {
-                            let lw = c.px(3.0).max(2);
-                            let e = st.accent();
-                            cv.fill(x0, y0 + c.px(2.0), lw, hm - c.px(4.0), e, 1.0);
-                            if st.edge_lines == 1 {
-                                cv.fill(x1 - lw, y0 + c.px(2.0), lw, hm - c.px(4.0), e, 1.0);
-                            }
-                        }
-                    }
-                }
-            }
-            let mut bx = x0;
-            for b in &blocks[i..j] {
-                let bh = b.h;
-                let by = y0;
-                if b.lvl > 0 {
-                    // only the part that needs attention takes on the alert colour
-                    let t = c.px(5.0);
-                    cv.round_rect(bx + t, by + t, b.w - 2 * t, bh - 2 * t, (bh - 2 * t) as f32 / 2.0,
-                                  if b.lvl == 2 { 0xFF3B5C } else { 0xFFB020 }, 0.30);
-                }
-                if bx > x0 {
-                    cv.fill(bx, y0 + hm / 4, 1, hm / 2, if dark_text { 0x000000 } else { 0xFFFFFF }, 0.30);
-                }
-                bx += b.w;
-            }
-            i = j;
-        }
-    }
+    let alpha = if st.background == 2 { 1.0 } else { st.tint as f32 / 100.0 };
     let (mut x_run, mut y_next) = (0, 0);
     let flash = stutter_flash(s, st).filter(|(_, on)| *on).is_some();
     for (bi, b) in blocks.iter().enumerate() {
@@ -3672,11 +3654,9 @@ fn compose_sel_at(st0: &Settings, s: &Snap, graph: Option<&Graph>, hist: &HashMa
         let cy = 0;
         let r = (6.0 * k) as f32;
         if let Some((t, g)) = theme_of_panel(b.panel) {
-            if !joined(b) {
-                theme_panel_paint(&mut cv, t, g, x, y, bw, bh, k, alpha, b.lvl, b.aux);
-            }
+            theme_panel_paint(&mut cv, t, g, x, y, bw, bh, k, alpha, b.lvl, b.aux);
         }
-        match if joined(b) { 0 } else { b.panel } {
+        match b.panel {
             1 => cv.round_rect(x, y, bw, bh, r, PANEL, alpha),
             2 => cv.round_rect(x + cx, y + cy, if horiz { b.w } else { b.w.min(w) }, b.h, b.h.min(c.px(34.0)) as f32 / 2.0,
                                0xFFFFFF, (alpha * 0.32).max(0.12)),
@@ -3717,10 +3697,7 @@ fn compose_sel_at(st0: &Settings, s: &Snap, graph: Option<&Graph>, hist: &HashMa
                 }
                 0 => {
                     // an outline that follows the panel's own shape
-                    match frame_run.filter(|_| joined(b)) {
-                        Some((rx, ry, rw, rh, panel)) => flash_outline(&mut cv, panel, rx, ry, rw, rh, k, (0, 0)),
-                        None => flash_outline(&mut cv, b.panel, x, y, bw, bh, k, b.aux),
-                    }
+                    flash_outline(&mut cv, b.panel, x, y, bw, bh, k, b.aux);
                 }
                 _ => {}
             }
@@ -3794,7 +3771,7 @@ fn threads_block_at(c: &Ctx, min_w: i32) -> Block {
         let uc = if *use_ >= 90.0 { RED } else if *use_ >= 70.0 { AMBER } else { GOOD };
         ops.push(text_op(x + lab_w + gap + clk_w + gap, y, pct_w, row_h, &format!("{use_:.0}%"), Face::OMono, num_px, uc, RIGHT));
     }
-    Block { w, h: 2 * pad + title_h + rows as i32 * row_h, ops, panel: 0, edge: 0, lvl: 0, aux: (0, 0), join: 0 }
+    Block { w, h: 2 * pad + title_h + rows as i32 * row_h, ops, panel: 0, edge: 0, lvl: 0, aux: (0, 0) }
 }
 
 /// Marks the threads reading's value: painted as bars, not text.
@@ -3802,6 +3779,50 @@ pub const THREAD_MARK: char = '\u{E001}';
 
 /// One small bar per CPU thread in the value's box, like Steam's overlay:
 /// thin, side by side, rising from a base line where idle threads show as dots.
+#[derive(Clone, Copy)]
+struct ThrAt {
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+    boxed: bool,
+    align: u8,
+}
+
+thread_local! {
+    /// Where the thread bars go in the picture being made (drawn live after).
+    static THR_AT: std::cell::Cell<Option<ThrAt>> = const { std::cell::Cell::new(None) };
+}
+
+fn thr_mark(x: i32, y: i32, w: i32, h: i32, boxed: bool, align: u8, _panel: u8, _shadow: bool) {
+    THR_AT.with(|t| t.set(Some(ThrAt { x, y, w, h, boxed, align })));
+}
+
+/// The thread bars, live: boxed (the section's row) or in a line's room.
+fn draw_thr(cv: &mut Canvas, at: ThrAt) {
+    if at.boxed {
+        let th = threads_shown();
+        if th.is_empty() {
+            return;
+        }
+        let n = th.len() as i32;
+        let k = THEME_K.with(|c| c.get());
+        let gap = (2.0 * k).round().max(1.0) as i32;
+        let bw = ((at.w - gap * (n - 1)) / n).max(2);
+        let dot = ((2.0 * k).round() as i32).max(1);
+        let mut bx = at.x;
+        for u in &th {
+            let rgb = if *u >= 90.0 { RED } else if *u >= 70.0 { AMBER } else { 0x5FD3F3 };
+            cv.fill(bx, at.y, bw, at.h, 0xFFFFFF, 0.06);
+            let fh = (((*u / 100.0) * at.h as f64).round() as i32).max(dot);
+            cv.fill(bx, at.y + at.h - fh, bw, fh, rgb, 1.0);
+            bx += bw + gap;
+        }
+    } else {
+        thread_bars(cv, at.x, at.y, at.w, at.h, 0x5FD3F3, at.align);
+    }
+}
+
 fn thread_bars(cv: &mut Canvas, x: i32, y: i32, w: i32, h: i32, rgb: u32, align: u8) {
     let th = threads_shown();
     if th.is_empty() {
@@ -3826,7 +3847,7 @@ fn thread_bars(cv: &mut Canvas, x: i32, y: i32, w: i32, h: i32, rgb: u32, align:
 }
 
 /// The thread bars' heights as drawn: each eases towards the latest reading
-/// (taken four times a second), stepped 24 times a second so the bars glide
+/// (taken four times a second), stepped 30 times a second so the bars glide
 /// like Steam's instead of jumping, without redrawing more than needed.
 fn threads_shown() -> Vec<f64> {
     static S: std::sync::Mutex<(Vec<f64>, Option<std::time::Instant>)> = std::sync::Mutex::new((Vec::new(), None));
@@ -3837,11 +3858,11 @@ fn threads_shown() -> Vec<f64> {
         g.1 = Some(std::time::Instant::now());
         return g.0.clone();
     }
-    let due = g.1.map_or(true, |t| t.elapsed().as_millis() >= 41);
+    let due = g.1.map_or(true, |t| t.elapsed().as_millis() >= 33);
     if due {
         for (v, t) in g.0.iter_mut().zip(&target) {
             let d = t - *v;
-            *v = if d.abs() < 0.8 { *t } else { *v + d * 0.35 };
+            *v = if d.abs() < 0.8 { *t } else { *v + d * 0.30 };
         }
         g.1 = Some(std::time::Instant::now());
     }
@@ -3863,7 +3884,6 @@ fn stutter_flash(s: &Snap, st: &Settings) -> Option<(f32, bool)> {
 thread_local! {
     /// Where the frame time graph sat in the last picture painted on this
     /// thread: x, y, w, h, panel, shadow.
-    static GRAPH_AT: std::cell::Cell<Option<(i32, i32, i32, i32, u8, bool)>> = const { std::cell::Cell::new(None) };
     /// The frame section's picture without its graph lines: when only the
     /// graph moves, it is copied back and just the lines are drawn again.
     static GCACHE: std::cell::RefCell<Vec<GCache>> = const { std::cell::RefCell::new(Vec::new()) };
@@ -3890,22 +3910,141 @@ struct GCache {
     spot: i32,
     base: Vec<u32>,
     cv: Canvas,
-    at: Option<(i32, i32, i32, i32, u8, bool)>,
     ftg: Option<FtgAt>,
     pos: (i32, i32),
+    // the frame time graph in a small window of its own: only it is redrawn
+    // as the line moves, not the whole panel
+    live: Option<(Canvas, Vec<u32>, FtgAt, (i32, i32))>,
+    thr: Option<(Canvas, Vec<u32>, ThrAt, (i32, i32))>,
+}
+
+/// The small window the CPU's thread bars are drawn in.
+static THR_WIN: AtomicUsize = AtomicUsize::new(0);
+
+/// The small windows that sit on top of the panel (graph, thread bars) and
+/// beside it (stutter note, thread panel, frame pacing): raised above the
+/// panel's windows, in that order.
+unsafe fn raise_small() {
+    for w in [LIVE_WIN.load(Ordering::Relaxed), THR_WIN.load(Ordering::Relaxed), CAUSE_WIN.load(Ordering::Relaxed),
+              THREADS_WIN.load(Ordering::Relaxed), PACE_WIN.load(Ordering::Relaxed)] {
+        let w = w as HWND;
+        if !w.is_null() && IsWindowVisible(w) != 0 {
+            SetWindowPos(w, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        }
+    }
+}
+
+/// Glass blur on a small window, set only when it changes: setting it again
+/// on every redraw makes Windows redo the blur, which can flash.
+unsafe fn blur_once(h: HWND, slot: usize, on: bool) {
+    static SET: Mutex<[Option<bool>; 4]> = Mutex::new([None; 4]);
+    let mut g = SET.lock().unwrap();
+    if g[slot] != Some(on) {
+        g[slot] = Some(on);
+        set_blur(h, on);
+    }
+}
+
+fn thr_hide() {
+    let h = THR_WIN.load(Ordering::Relaxed) as HWND;
+    unsafe {
+        if !h.is_null() && IsWindowVisible(h) != 0 {
+            ShowWindow(h, SW_HIDE);
+        }
+    }
+}
+
+/// Cut a patch out of the picture (left clear there) for a small live window.
+fn cut_patch(cv: &mut Canvas, x: i32, y: i32, w: i32, h: i32, m: i32) -> Option<(Canvas, i32, i32)> {
+    let (rx, ry) = ((x - m).max(0), (y - m).max(0));
+    let (rw, rh) = ((x + w + m).min(cv.w) - rx, (y + h + m).min(cv.h) - ry);
+    if rw <= 0 || rh <= 0 {
+        return None;
+    }
+    let mut p = Canvas::new(rw, rh);
+    for yy in 0..rh {
+        let src = ((ry + yy) * cv.w + rx) as usize;
+        let dst = (yy * rw) as usize;
+        p.px[dst..dst + rw as usize].copy_from_slice(&cv.px[src..src + rw as usize]);
+        cv.px[src..src + rw as usize].fill(0);
+    }
+    Some((p, rx, ry))
+}
+
+/// The thread bars moved: redraw just their small window.
+fn thr_redraw() -> bool {
+    let h = THR_WIN.load(Ordering::Relaxed) as HWND;
+    if h.is_null() {
+        return false;
+    }
+    GCACHE.with(|c| {
+        let mut c = c.borrow_mut();
+        let Some((tcv, tbase, at, pos)) = c.iter_mut().find_map(|g| g.thr.as_mut()) else { return false };
+        if tbase.len() != tcv.px.len() {
+            return false;
+        }
+        tcv.px.copy_from_slice(tbase);
+        draw_thr(tcv, *at);
+        unsafe { draw::present_layered(h, tcv, pos.0, pos.1) };
+        true
+    })
+}
+
+/// The small window the moving frame time graph is drawn in.
+static LIVE_WIN: AtomicUsize = AtomicUsize::new(0);
+
+fn live_hide() {
+    let h = LIVE_WIN.load(Ordering::Relaxed) as HWND;
+    unsafe {
+        if !h.is_null() && IsWindowVisible(h) != 0 {
+            ShowWindow(h, SW_HIDE);
+        }
+    }
 }
 
 fn paint_ops(cv: &mut Canvas, ops: &[Op], ox0: i32, oy0: i32, panel: u8, shadow: bool) {
-    for op in ops {
-        match op {
-            Op::GraphArea { x, y, w, h } => {
-                GRAPH_AT.with(|g| g.set(Some((ox0 + x, oy0 + y, *w, *h, panel, shadow))));
+    // thread bars stand without the CPU's "Util" label: a label on the same
+    // row gives its room to the bars, one just above them goes
+    let util = short_label(crate::settings::metric("cpu"));
+    let mut skip = vec![false; ops.len()];
+    let mut stretch: HashMap<usize, (i32, i32)> = HashMap::new();
+    for (i, op) in ops.iter().enumerate() {
+        let Op::Text { x, y, w, h, s, .. } = op else { continue };
+        if !s.starts_with(THREAD_MARK) {
+            continue;
+        }
+        for (j, o2) in ops.iter().enumerate() {
+            let Op::Text { x: x2, y: y2, w: w2, h: h2, s: s2, rgb, .. } = o2 else { continue };
+            if j == i || *rgb != DIM || s2.trim_end_matches('*') != util {
+                continue;
             }
+            let same_row = ((y2 + h2 / 2) - (y + h / 2)).abs() <= h / 2 + 1 && x2 + w2 <= x + 4;
+            let above = y2 + h2 <= y + 3 && y - (y2 + h2) < *h && x2 + w2 > x - 4 && x2 < &(x + w);
+            if same_row {
+                skip[j] = true;
+                stretch.insert(i, (*x2, x + w - x2));
+            } else if above {
+                skip[j] = true;
+            }
+        }
+    }
+    for (idx, op) in ops.iter().enumerate() {
+        if skip[idx] {
+            continue;
+        }
+        if let (Some(&(nx, nw)), Op::Text { y: oy, h: oh, align, .. }) = (stretch.get(&idx), op) {
+            thr_mark(ox0 + nx, oy0 + oy, nw, *oh, false, *align, panel, shadow);
+            continue;
+        }
+        match op {
             Op::FtgArea { x, y, w, h, compact } => {
                 FTG_AT.with(|g| g.set(Some(FtgAt { x: ox0 + x, y: oy0 + y, w: *w, h: *h, panel, shadow, compact: *compact })));
             }
-            Op::Text { x: ox, y: oy, w: ow, h: oh, s, rgb, align, .. } if s.starts_with(THREAD_MARK) => {
-                thread_bars(cv, ox0 + ox, oy0 + oy, *ow, *oh, *rgb, *align);
+            Op::Text { x: ox, y: oy, w: ow, h: oh, s, align, .. } if s.starts_with(THREAD_MARK) => {
+                thr_mark(ox0 + ox, oy0 + oy, *ow, *oh, false, *align, panel, shadow);
+            }
+            Op::ThreadsArea { x, y, w, h, boxed, align } => {
+                thr_mark(ox0 + x, oy0 + y, *w, *h, *boxed, *align, panel, shadow);
             }
             Op::Text { x: ox, y: oy, w: ow, h: oh, s, face, px, rgb, align } if panel >= 20 => {
                 theme_text(cv, theme_of_panel(panel).unwrap().0, ox0 + ox, oy0 + oy, *ow, *oh, s, *face, *px, *rgb, *align);
@@ -3950,6 +4089,11 @@ fn paint_ops(cv: &mut Canvas, ops: &[Op], ox0: i32, oy0: i32, panel: u8, shadow:
             }
         }
     }
+}
+
+/// A reading's alert level now: 0 fine, 1 warning, 2 critical (for the dashboard).
+pub fn level_now(key: &str) -> u8 {
+    STATE.lock().unwrap().as_ref().and_then(|s| s.snap.levels.get(key).copied()).unwrap_or(0)
 }
 
 /// A reading as the overlay shows it now (for the settings window).
@@ -4031,6 +4175,53 @@ unsafe fn set_blur(h: HWND, on: bool) {
     }
 }
 
+// ---- readings with no data ------------------------------------------------------
+//
+// A reading that has never had data steps out of the overlay after 5 seconds
+// (no sensor for it, or HWiNFO64 isn't running); one that has had data stays
+// through a gap and only steps out after a minute without any. It comes back
+// the moment it has data again. The frame readings always stay.
+
+static DATA_SEEN: Mutex<Option<HashMap<&'static str, (Instant, Option<Instant>)>>> = Mutex::new(None);
+
+fn track_data(s: &Snap) {
+    let mut g = DATA_SEEN.lock().unwrap();
+    let m = g.get_or_insert_with(HashMap::new);
+    let now = Instant::now();
+    for x in METRICS {
+        if x.group == 0 || settings::is_text(x.key) {
+            continue;
+        }
+        let e = m.entry(x.key).or_insert((now, None));
+        if num(x.key, s).is_some() {
+            e.1 = Some(now);
+        }
+    }
+}
+
+/// No data to show for this reading (see above); false while still finding out.
+pub fn no_data(key: &str) -> bool {
+    let g = DATA_SEEN.lock().unwrap();
+    let Some(m) = g.as_ref() else { return false };
+    match m.get(key) {
+        Some((first, None)) => first.elapsed().as_secs_f64() >= 5.0,
+        Some((_, Some(last))) => last.elapsed().as_secs_f64() >= 60.0,
+        None => false,
+    }
+}
+
+/// The settings with readings that have no data turned off, when chosen.
+pub fn without_no_data(mut st: Settings) -> Settings {
+    if st.hide_na {
+        for (i, x) in METRICS.iter().enumerate() {
+            if st.on[i] && no_data(x.key) {
+                st.on[i] = false;
+            }
+        }
+    }
+    st
+}
+
 /// Take a fresh reading of everything (four times a second).
 fn take_snap(st: &Settings) -> Snap {
     let (fs, _, status) = crate::frames::current(0.0);
@@ -4043,24 +4234,22 @@ fn take_snap(st: &Settings) -> Snap {
     Snap { r, fs, status, game, pops, levels, hw, at: Some(Instant::now()) }
 }
 
-/// The graph lines on a picture, at the area the picture kept for them.
-fn draw_graph(cv: &mut Canvas, at: (i32, i32, i32, i32, u8, bool), st: &Settings, snap: &Snap, graph: Option<&Graph>,
-              hist: &HashMap<&'static str, VecDeque<f32>>) {
-    let k = ov_k(st);
-    let c = Ctx { k, st, s: snap, graph, hist };
-    let mut ops = Vec::new();
-    BAR_LIVE_ONLY.with(|b| b.set(true));
-    bar_ops(&c, at.0, at.1, at.2, at.3, &mut ops);
-    BAR_LIVE_ONLY.with(|b| b.set(false));
-    // the area mark is in the kept picture already
-    paint_ops(cv, &ops[1.min(ops.len())..], 0, 0, at.4, at.5);
-}
-
 /// Redraw just the moving parts from the kept picture. False when there's none.
-fn graph_redraw(st: &Settings, snap: &Snap, graph: Option<&Graph>, hist: &HashMap<&'static str, VecDeque<f32>>, spot: i32) -> bool {
+fn graph_redraw(st: &Settings, snap: &Snap, spot: i32) -> bool {
     GCACHE.with(|c| {
         let mut c = c.borrow_mut();
         let Some(gc) = c.iter_mut().find(|g| g.spot == spot) else { return false };
+        if let Some((lcv, lbase, f, lpos)) = gc.live.as_mut() {
+            // just the graph's own small window
+            let lh = LIVE_WIN.load(Ordering::Relaxed) as HWND;
+            if lh.is_null() || lbase.len() != lcv.px.len() {
+                return false;
+            }
+            lcv.px.copy_from_slice(lbase);
+            draw_ftg(lcv, *f, st, snap);
+            unsafe { draw::present_layered(lh, lcv, lpos.0, lpos.1) };
+            return true;
+        }
         if gc.base.len() != gc.cv.px.len() {
             return false;
         }
@@ -4069,9 +4258,6 @@ fn graph_redraw(st: &Settings, snap: &Snap, graph: Option<&Graph>, hist: &HashMa
             return false;
         }
         gc.cv.px.copy_from_slice(&gc.base);
-        if let Some(at) = gc.at {
-            draw_graph(&mut gc.cv, at, st, snap, graph, hist);
-        }
         if let Some(f) = gc.ftg {
             draw_ftg(&mut gc.cv, f, st, snap);
         }
@@ -4136,6 +4322,248 @@ fn draw_cause(st: &Settings) {
         cv.text(px(12.0), px(22.0), w - px(20.0), px(22.0), &c.2, Face::OBold, big, rgb, LEFT);
         cv.text(px(12.0), px(44.0), w - px(20.0), px(16.0), &c.3, Face::OMedium, px(11.0), 0xB4BCC6, LEFT);
         draw::present_layered(h, &cv, x, y);
+        if IsWindowVisible(h) == 0 {
+            ShowWindow(h, SW_SHOWNOACTIVATE);
+        }
+        SetWindowPos(h, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    }
+}
+
+// ---- frame pacing: FPS, frame time and latency on one timeline -------------------------
+//
+// One panel in its own small window: shown and real FPS on top (shaded by what
+// holds the game back), the real frames' time and PC latency below, all over
+// the same 1, 2 or 5 minutes, with each stutter marked through all three.
+// Sampled four times a second from what FrameLens already reads (PresentMon);
+// drawn again only when a new sample comes.
+
+struct PaceSample {
+    at: Instant,
+    shown: f32,
+    real: f32,
+    ft: f32,
+    lat: f32,
+    bound: u8, // 1 GPU, 2 CPU, 0 neither (capped or unknown)
+}
+
+struct Pace {
+    s: VecDeque<PaceSample>,
+    stut: VecDeque<(Instant, f32, u8)>, // when, frame ms, cause
+    last_cause: i64,
+    pid: u32,
+    fg: bool,
+}
+
+static PACE: Mutex<Option<Pace>> = Mutex::new(None);
+
+fn pace_sample(s: &Snap) {
+    let mut g = PACE.lock().unwrap();
+    let p = g.get_or_insert_with(|| Pace { s: VecDeque::new(), stut: VecDeque::new(), last_cause: 0, pid: 0, fg: false });
+    let Some(f) = s.fs.as_ref() else { return };
+    // a new game starts its own timeline
+    if f.pid != p.pid {
+        p.s.clear();
+        p.stut.clear();
+        p.pid = f.pid;
+    }
+    let now = Instant::now();
+    let real = f.rendered.unwrap_or(f.fps) as f32;
+    p.fg = f.rendered.is_some();
+    p.s.push_back(PaceSample {
+        at: now,
+        shown: f.fps as f32,
+        real,
+        ft: if real > 0.0 { 1000.0 / real } else { f32::NAN },
+        lat: f.lat.map_or(f32::NAN, |v| v as f32),
+        bound: match f.bottleneck.as_deref() { Some("GPU BOUND") => 1, Some("CPU BOUND") => 2, _ => 0 },
+    });
+    while p.s.front().map_or(false, |x| x.at.elapsed().as_secs_f64() > 302.0) {
+        p.s.pop_front();
+    }
+    if let Some(c) = crate::clues::latest() {
+        if c.unix_ms != p.last_cause && c.at.elapsed().as_secs_f32() < 5.0 {
+            p.last_cause = c.unix_ms;
+            p.stut.push_back((c.at, c.ms, c.cause));
+        }
+    }
+    while p.stut.front().map_or(false, |x| x.0.elapsed().as_secs_f64() > 302.0) {
+        p.stut.pop_front();
+    }
+}
+
+/// The frame pacing panel's scale (its 560 × 236 to pixels): its size as a
+/// share of its screen's height (12, 16, 21 or 26%), at most 40% of the
+/// screen's width, and never so small its labels can't be read.
+fn pace_k(st: &Settings) -> f64 {
+    let (sw, sh) = unsafe {
+        let mut mi: MONITORINFO = std::mem::zeroed();
+        mi.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+        GetMonitorInfoW(target_monitor(st), &mut mi);
+        ((mi.rcMonitor.right - mi.rcMonitor.left).max(640) as f64, (mi.rcMonitor.bottom - mi.rcMonitor.top).max(480) as f64)
+    };
+    let share = [0.12, 0.16, 0.21, 0.26][st.pace_size.clamp(0, 3) as usize];
+    let k = (sh * share / 236.0).min(sw * 0.40 / 560.0);
+    k.max(0.70 * mon_dpi(st))
+}
+
+fn draw_pace(st: &Settings, show: bool, fresh: bool) {
+    static BLUR: Mutex<Option<bool>> = Mutex::new(None);
+    let h = PACE_WIN.load(Ordering::Relaxed) as HWND;
+    if h.is_null() {
+        return;
+    }
+    unsafe {
+        if !show || !st.pace_on {
+            if IsWindowVisible(h) != 0 {
+                ShowWindow(h, SW_HIDE);
+            }
+            return;
+        }
+        if !fresh && IsWindowVisible(h) != 0 {
+            return;
+        }
+    }
+    let g = PACE.lock().unwrap();
+    let Some(p) = g.as_ref() else { return };
+    let k = pace_k(st);
+    let px = |v: f64| (v * k).round() as i32;
+    let pf = |v: f64| (v * k) as f32;
+    let (w, hh) = (px(560.0), px(236.0));
+    let mut cv = Canvas::new(w, hh);
+    let (bg_a, blur) = match st.background { 2 => (0.96, false), 1 => (0.40, false), _ => (0.62, true) };
+    cv.round_rect(0, 0, w, hh, px(12.0) as f32, 0x0A0D12, bg_a);
+    let acc = st.accent();
+    // heading
+    cv.fill(px(12.0), px(11.0), px(3.0), px(13.0), acc, 1.0);
+    cv.text(px(21.0), px(8.0), px(160.0), px(18.0), "FRAME PACING", Face::OBold, px(11.5), 0xE6EDF3, LEFT);
+    let span = st.pace_mins.clamp(1, 5) as f64 * 60.0;
+    let mins = format!("last {} min", st.pace_mins);
+    cv.text(px(128.0), px(9.0), px(100.0), px(18.0), &mins, Face::OMedium, px(10.5), DIM, LEFT);
+    // key: shown, real (with frame generation), GPU / CPU bound
+    let cur = p.s.back();
+    let mut kx = w - px(12.0);
+    let keys: Vec<(String, u32)> = {
+        let mut v = vec![("CPU bound".to_string(), AMBER), ("GPU bound".to_string(), 0x5FD3F3)];
+        if p.fg {
+            v.push((format!("real {:.0}", cur.map_or(0.0, |c| c.real)), AMBER));
+        }
+        v.push((format!("{} {:.0}", if p.fg { "shown" } else { "FPS" }, cur.map_or(0.0, |c| c.shown)), acc));
+        v
+    };
+    for (i, (t, c)) in keys.iter().enumerate() {
+        let tw = draw::measure(t, Face::OSemi, px(10.0)).0;
+        kx -= tw;
+        cv.text(kx, px(9.0), tw + px(2.0), px(18.0), t, Face::OSemi, px(10.0), if i < 2 { 0x8B98A5 } else { *c }, LEFT);
+        kx -= px(6.0);
+        if i < 2 {
+            cv.fill(kx - px(9.0), px(13.0), px(9.0), px(9.0), *c, if i == 0 { 0.6 } else { 0.4 });
+        } else {
+            cv.fill(kx - px(10.0), px(17.0), px(10.0), px(2.0), *c, 1.0);
+        }
+        kx -= px(22.0);
+    }
+    // lanes
+    let (x0, iw) = (px(12.0), w - px(12.0) - px(44.0));
+    let (y1, l1) = (px(32.0), px(92.0));
+    let (y2, l2) = (y1 + l1 + px(6.0), px(40.0));
+    let (y3, l3) = (y2 + l2 + px(6.0), px(36.0));
+    let xs = |at: Instant| -> f32 { (x0 + iw) as f32 - (at.elapsed().as_secs_f64() / span * iw as f64) as f32 };
+    let lane_bg = |cv: &mut Canvas, y: i32, l: i32| cv.fill(x0, y, iw, l, 0xFFFFFF, 0.03);
+    lane_bg(&mut cv, y1, l1);
+    lane_bg(&mut cv, y2, l2);
+    lane_bg(&mut cv, y3, l3);
+    // what holds the game back, behind the FPS line
+    let mut prev: Option<(f32, u8)> = None;
+    for sm in p.s.iter() {
+        let x = xs(sm.at);
+        if let Some((px0, b)) = prev {
+            if b > 0 && x > x0 as f32 {
+                let a = px0.max(x0 as f32);
+                let (c, al) = if b == 1 { (0x5FD3F3, 0.10) } else { (AMBER, 0.22) };
+                cv.fill(a as i32, y1, ((x - a).ceil() as i32).max(1), l1, c, al);
+            }
+        }
+        prev = Some((x, sm.bound));
+    }
+    // scales
+    let top_fps = p.s.iter().map(|x| x.shown).fold(60.0f32, f32::max);
+    let top_fps = ((top_fps / 60.0).ceil() * 60.0).max(60.0);
+    for i in 1..3 {
+        let yy = y1 + l1 - (l1 as f32 * i as f32 / 3.0) as i32;
+        cv.fill(x0, yy, iw, 1, 0xFFFFFF, 0.05);
+        cv.text(x0 + iw + px(6.0), yy - px(7.0), px(40.0), px(14.0), &format!("{:.0}", top_fps * i as f32 / 3.0), Face::OMono, px(9.0), 0x5C6775, LEFT);
+    }
+    cv.text(x0 + iw + px(6.0), y1 - px(3.0), px(40.0), px(14.0), &format!("{top_fps:.0}"), Face::OMono, px(9.0), 0x5C6775, LEFT);
+    let line = |cv: &mut Canvas, f: &dyn Fn(&PaceSample) -> f32, y: i32, l: i32, top: f32, c: u32, wd: f64| {
+        let pts: Vec<(f32, f32)> = p.s.iter().filter(|s| f(s).is_finite()).map(|s| (xs(s.at), y as f32 + l as f32 - (f(s) / top).clamp(0.0, 1.0) * l as f32))
+            .filter(|(x, _)| *x >= x0 as f32).collect();
+        if pts.len() >= 2 {
+            cv.polyline(&pts, pf(wd), c, 1.0);
+        }
+    };
+    line(&mut cv, &|s| s.shown, y1, l1, top_fps, acc, 1.7);
+    if p.fg {
+        line(&mut cv, &|s| s.real, y1, l1, top_fps, AMBER, 1.5);
+    }
+    // the real frames' time (up = slower), with the screen's refresh as a guide
+    let top_ft = p.s.iter().map(|x| x.ft).filter(|v| v.is_finite()).fold(25.0f32, f32::max).min(100.0);
+    let top_ft = ((top_ft / 25.0).ceil() * 25.0).max(25.0);
+    line(&mut cv, &|s| s.ft, y2, l2, top_ft, 0xFF8A65, 1.4);
+    cv.text(px(18.0), y2 + px(2.0), px(120.0), px(14.0), "FRAME TIME", Face::OBold, px(9.5), 0xFF8A65, LEFT);
+    cv.text(x0 + iw + px(6.0), y2 - px(3.0), px(44.0), px(14.0), &format!("{top_ft:.0}"), Face::OMono, px(9.0), 0x5C6775, LEFT);
+    cv.text(x0 + iw + px(6.0), y2 + l2 - px(11.0), px(44.0), px(14.0), "0 ms", Face::OMono, px(9.0), 0x5C6775, LEFT);
+    // PC latency (Reflex games, or PresentMon's own estimate)
+    let has_lat = p.s.iter().any(|s| s.lat.is_finite());
+    cv.text(px(18.0), y3 + px(2.0), px(120.0), px(14.0), "PC LATENCY", Face::OBold, px(9.5), 0x64D2FF, LEFT);
+    if has_lat {
+        let top_l = p.s.iter().map(|x| x.lat).filter(|v| v.is_finite()).fold(40.0f32, f32::max).min(300.0);
+        let top_l = ((top_l / 40.0).ceil() * 40.0).max(40.0);
+        line(&mut cv, &|s| s.lat, y3, l3, top_l, 0x64D2FF, 1.4);
+        cv.text(x0 + iw + px(6.0), y3 - px(3.0), px(44.0), px(14.0), &format!("{top_l:.0}"), Face::OMono, px(9.0), 0x5C6775, LEFT);
+        cv.text(x0 + iw + px(6.0), y3 + l3 - px(11.0), px(44.0), px(14.0), "0 ms", Face::OMono, px(9.0), 0x5C6775, LEFT);
+    } else {
+        cv.text(x0, y3, iw, l3, "this game doesn't report latency", Face::OMedium, px(10.0), 0x5C6775, CENTRE);
+    }
+    // stutters: a line through all three, a small tag with the likely cause
+    // (newest first; a tag that would sit on another goes a row lower, or waits)
+    let mut taken: Vec<(i32, i32, i32)> = Vec::new(); // (row, left, right)
+    for (at, ms, cause) in p.stut.iter().rev() {
+        let x = xs(*at);
+        if x < x0 as f32 {
+            continue;
+        }
+        let mut yy = y1;
+        while yy < y3 + l3 {
+            cv.fill(x as i32, yy, px(1.0).max(1), px(3.0), RED, 0.75);
+            yy += px(6.0);
+        }
+        let t = format!("{} \u{b7} {:.0} ms", crate::clues::CAUSE_TAGS[*cause as usize % crate::clues::CAUSE_TAGS.len()], ms);
+        let tw = draw::measure(&t, Face::OSemi, px(9.0)).0 + px(12.0);
+        let tx = if x as i32 + px(4.0) + tw < x0 + iw { x as i32 + px(4.0) } else { x as i32 - px(4.0) - tw };
+        let Some(row) = (0..2).find(|r| !taken.iter().any(|(tr, l, rr)| tr == r && tx < *rr + px(4.0) && tx + tw + px(4.0) > *l)) else { continue };
+        taken.push((row, tx, tx + tw));
+        let ty = y1 + px(4.0) + row * px(19.0);
+        cv.round_rect(tx, ty, tw, px(15.0), px(7.0) as f32, 0x2A1014, 0.92);
+        cv.round_rect(tx, ty, tw, px(15.0), px(7.0) as f32, RED, 0.22);
+        cv.text(tx + px(6.0), ty, tw, px(15.0), &t, Face::OSemi, px(9.0), 0xFFB3B3, LEFT);
+    }
+    // time marks
+    let marks = 4;
+    for i in 0..=marks {
+        let x = x0 + (iw as f64 * i as f64 / marks as f64) as i32;
+        cv.fill(x, y1, 1, y3 + l3 - y1, 0xFFFFFF, 0.05);
+        let left = span * (marks - i) as f64 / marks as f64;
+        let t = if i == marks { "NOW".to_string() } else if left >= 60.0 && (left / 60.0).fract() == 0.0 { format!("{:.0}:00", left / 60.0) } else { format!("{}:{:02}", (left as i64) / 60, (left as i64) % 60) };
+        let al = if i == 0 { LEFT } else if i == marks { RIGHT } else { CENTRE };
+        let bx = if i == 0 { x } else if i == marks { x - px(60.0) } else { x - px(30.0) };
+        cv.text(bx, y3 + l3 + px(2.0), px(60.0), px(14.0), &t, Face::OMono, px(9.0), 0x5C6775, al);
+    }
+    drop(g);
+    unsafe {
+        let (x, y) = place_xy(st, st.pace_spot.clamp(0, 8), w, hh);
+        draw::present_layered(h, &cv, x, y);
+        let _ = &BLUR;
+        blur_once(h, 2, blur);
         if IsWindowVisible(h) == 0 {
             ShowWindow(h, SW_SHOWNOACTIVATE);
         }
@@ -4276,7 +4704,7 @@ unsafe fn place_xy(st: &Settings, spot: i32, w: i32, h: i32) -> (i32, i32) {
     mi.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
     GetMonitorInfoW(mon, &mut mi);
     let m = mi.rcMonitor;
-    let d = GetDpiForSystem().max(96) as f64 / 96.0;
+    let d = mon_dpi(st);
     let gap = (st.gap as f64 * d).round() as i32;
     let x = match spot % 3 {
         0 => m.left + gap,
@@ -4349,6 +4777,12 @@ fn refresh_here(force: bool) {
             }
         }
     }
+    if stale || force {
+        track_data(&state.snap);
+        FG_NOW.store(state.snap.fs.as_ref().map_or(false, |f| f.rendered.is_some()), Ordering::Relaxed);
+    }
+    // readings with nothing to show step out (HIDE READINGS WITH NO DATA)
+    let st = without_no_data(st);
     let game_on = state.snap.fs.is_some();
     let snap_ms = t_snap.elapsed().as_secs_f64() * 1000.0;
     let t_side = Instant::now();
@@ -4369,6 +4803,10 @@ fn refresh_here(force: bool) {
     FULL_NOW.store(show, Ordering::Relaxed);
     draw_cause(&st);
     draw_threads(&st, show && !st.combined_now());
+    if stale || force {
+        pace_sample(&state.snap);
+    }
+    draw_pace(&st, show && game_on, stale || force);
     let side_ms = t_side.elapsed().as_secs_f64() * 1000.0;
     STEPS.with(|s| s.set((snap_ms, side_ms, 0.0)));
     let t_pic = Instant::now();
@@ -4384,7 +4822,9 @@ fn refresh_here(force: bool) {
     static LAST_VIEW: Mutex<Option<View>> = Mutex::new(None);
     let changed = LAST_VIEW.lock().unwrap().replace(view) != Some(view);
     if !show && view != View::Off {
-        if stale || force || changed {
+        live_hide();
+        thr_hide();
+        if stale || force || changed || (view == View::Small && util_moving()) {
             draw_little(&st, &state.snap, view, &mut state.blur);
         }
         state.last_sig.clear();
@@ -4393,6 +4833,8 @@ fn refresh_here(force: bool) {
     unsafe {
         if !show {
             state.last_sig.clear();
+            live_hide();
+            thr_hide();
             for i in 0..9 {
                 let h = win(i);
                 if !h.is_null() && IsWindowVisible(h) != 0 {
@@ -4402,38 +4844,59 @@ fn refresh_here(force: bool) {
             return;
         }
     }
-    // the frame time bar was removed in 1.48: only the graph panel is live
-    let graph_on = false && game_on;
-    // the bar needs no data of its own here: Some only says "draw it live"
-    let graph = if graph_on { Some(Graph::default()) } else { None };
-    if graph_on {
-        bar_update(&state.snap);
-    }
     // the frame time graph panel moves every redraw too
-    let ftg_on = st.ftg_on && game_on;
-    let live_on = graph_on || ftg_on;
-    if !live_on && !force && !stale {
+    let ftg_on = st.ftg_on && st.on[settings::metric("ft")] && game_on;
+    crate::draw::OUTLINE.store(st.outline && st.style_all == 5, Ordering::Relaxed);
+    let live_on = ftg_on;
+    // the thread bars glide too: let every check reach them, graph or not
+    let bars_on = st.cpu_threads && st.on[settings::metric("cpu")];
+    if !live_on && !bars_on && !force && !stale {
         return;
     }
     let vals: Vec<String> = METRICS.iter().map(|m| shown_with(m.key, &state.snap, &st)).collect();
     let flash = stutter_flash(&state.snap, &st);
-    let bars: String = if st.cpu_threads && st.on[settings::metric("cpu")] {
+    let bars: String = if bars_on {
         threads_shown().iter().map(|v| ((v / 4.0).round() as u8 + b'a') as char).collect()
     } else {
         String::new()
     };
     let sig = format!("{}|{}|{}|{}|{:?}|{}", vals.join("|"), state.snap.pops.len(), state.snap.game, state.snap.status,
-                      flash.map(|(_, f)| f), bars);
+                      flash.map(|(_, f)| f), bars.len());
+    // the thread bars moved: only their own small window is redrawn
+    static LAST_BARS: Mutex<String> = Mutex::new(String::new());
+    let bars_moved = { let mut l = LAST_BARS.lock().unwrap(); let m = *l != bars; *l = bars.clone(); m };
+    if !force && sig == state.last_sig && bars_moved && !bars.is_empty() {
+        thr_redraw();
+    }
     if !live_on && !force && sig == state.last_sig {
         return;
     }
     // only the bar or the graph moved: redraw just the spots that hold them
     let graph_only = live_on && !force && sig == state.last_sig;
+    if graph_only {
+        // the graph moves 60 times a second: moves fall due every 1/60 s; a redraw that comes within
+        // 3 ms of the next one due takes it, so 60 a second holds even when
+        // redraws come every 11 ms (180 Hz, every 2nd refresh)
+        static NEXT: Mutex<Option<Instant>> = Mutex::new(None);
+        let every = Duration::from_secs_f64(1.0 / 60.0);
+        let now = Instant::now();
+        let mut n = NEXT.lock().unwrap();
+        if let Some(due) = *n {
+            if now + Duration::from_millis(3) < due {
+                return;
+            }
+            // behind by more than a move (a pause): start again from now
+            *n = Some(if now > due + every { now + every } else { due + every });
+        } else {
+            *n = Some(now + every);
+        }
+    }
     state.last_sig = sig;
     let frame_spot = if st.split { st.split_at[0] } else { st.place };
     let ftg_spot = if st.split { st.split_at[ftg_style(&st).1] } else { st.place };
     // which spots show what
     let mut used = [false; 9];
+    let mut thr_any = false;
     // with every sensor off, "No sensors on" shows where the frame section sits
     let nothing = !(0..METRICS.len()).any(|i| st.on[i] || state.snap.levels.get(METRICS[i].key).map_or(false, |l| *l > 0));
     for spot in 0..9i32 {
@@ -4445,22 +4908,21 @@ fn refresh_here(force: bool) {
         if !here {
             continue;
         }
-        let graph_here = graph_on && spot == frame_spot;
         let ftg_here = ftg_on && spot == ftg_spot;
-        let live_here = graph_here || ftg_here;
+        let live_here = ftg_here;
         if graph_only && !live_here {
             used[spot as usize] = true;
             continue;
         }
         // only the moving parts moved: copy back the rest of the picture, draw them
-        if graph_only && graph_redraw(&st, &state.snap, graph.as_ref(), &state.hist, spot) {
+        if graph_only && graph_redraw(&st, &state.snap, spot) {
             used[spot as usize] = true;
             continue;
         }
-        GRAPH_AT.with(|g| g.set(None));
         FTG_AT.with(|g| g.set(None));
+        THR_AT.with(|g| g.set(None));
         // the picture is made without the moving parts, kept, then they go on top
-        let g_for = if live_here { None } else { graph.as_ref() };
+        let g_for = None;
         FRAME_SPOT.with(|f| f.set(None));
         let cv = if st.split {
             let pick = |g: usize| st.split_at[g] == spot;
@@ -4472,13 +4934,40 @@ fn refresh_here(force: bool) {
         if spot == frame_spot {
             *FRAME_IN_WIN.lock().unwrap() = FRAME_SPOT.with(|f| f.get());
         }
-        let at = if graph_here { GRAPH_AT.with(|g| g.get()) } else { None };
         let ftg_at = if ftg_here { FTG_AT.with(|g| g.get()) } else { None };
-        let base = (at.is_some() || ftg_at.is_some()).then(|| cv.px.clone());
-        if let Some(at) = at {
-            draw_graph(&mut cv, at, &st, &state.snap, graph.as_ref(), &state.hist);
+        let base = ftg_at.is_some().then(|| cv.px.clone());
+        // the thread bars go in a small window of their own too
+        let th_h = THR_WIN.load(Ordering::Relaxed) as HWND;
+        let mut thr: Option<(Canvas, Vec<u32>, ThrAt, (i32, i32))> = None;
+        if let (Some(t), false) = (THR_AT.with(|g| g.get()), th_h.is_null()) {
+            if let Some((mut tcv, rx, ry)) = cut_patch(&mut cv, t.x, t.y, t.w, t.h, (2.0 * ov_k(&st)).round() as i32) {
+                let tbase = tcv.px.clone();
+                let t2 = ThrAt { x: t.x - rx, y: t.y - ry, ..t };
+                draw_thr(&mut tcv, t2);
+                thr = Some((tcv, tbase, t2, (rx, ry)));
+            }
         }
-        if let Some(f) = ftg_at {
+        // the graph goes in its own small window: cut its patch out of the
+        // panel (left clear there) and keep it to draw the line on
+        let lh = LIVE_WIN.load(Ordering::Relaxed) as HWND;
+        let mut live: Option<(Canvas, Vec<u32>, FtgAt, (i32, i32))> = None;
+        if let (Some(f), false) = (ftg_at, lh.is_null()) {
+            let m = (3.0 * ov_k(&st)).round() as i32;
+            let (rx, ry) = ((f.x - m).max(0), (f.y - m).max(0));
+            let (rw, rh) = ((f.x + f.w + m).min(cv.w) - rx, (f.y + f.h + m).min(cv.h) - ry);
+            if rw > 0 && rh > 0 {
+                let mut lcv = Canvas::new(rw, rh);
+                for yy in 0..rh {
+                    let src = ((ry + yy) * cv.w + rx) as usize;
+                    let dst = (yy * rw) as usize;
+                    lcv.px[dst..dst + rw as usize].copy_from_slice(&cv.px[src..src + rw as usize]);
+                    cv.px[src..src + rw as usize].fill(0);
+                }
+                let lbase = lcv.px.clone();
+                let f2 = FtgAt { x: f.x - rx, y: f.y - ry, ..f };
+                live = Some((lcv, lbase, f2, (rx, ry)));
+            }
+        } else if let Some(f) = ftg_at {
             draw_ftg(&mut cv, f, &st, &state.snap);
         }
         used[spot as usize] = true;
@@ -4488,12 +4977,41 @@ fn refresh_here(force: bool) {
         }
         unsafe {
             let (x, y) = place_xy(&st, spot, cv.w, cv.h);
+            // the small windows first, then the panel with its holes: the
+            // holes never show for a moment without what goes in them
+            if let Some((lcv, _, f2, (rx, ry))) = live.as_mut() {
+                draw_ftg(lcv, *f2, &st, &state.snap);
+                let (lx, ly) = (x + *rx, y + *ry);
+                draw::present_layered(lh, lcv, lx, ly);
+                *rx = lx;
+                *ry = ly;
+                blur_once(lh, 0, st.background == 0);
+                SetWindowPos(lh, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+                if IsWindowVisible(lh) == 0 {
+                    ShowWindow(lh, SW_SHOWNOACTIVATE);
+                }
+            } else if spot == ftg_spot {
+                live_hide();
+            }
+            if let Some((tcv, _, _, (rx, ry))) = thr.as_mut() {
+                let (tx, ty) = (x + *rx, y + *ry);
+                draw::present_layered(th_h, tcv, tx, ty);
+                *rx = tx;
+                *ry = ty;
+                blur_once(th_h, 1, st.background == 0);
+                SetWindowPos(th_h, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+                if IsWindowVisible(th_h) == 0 {
+                    ShowWindow(th_h, SW_SHOWNOACTIVATE);
+                }
+                thr_any = true;
+            }
             draw::present_layered(h, &cv, x, y);
+            let base = if live.is_some() || thr.is_some() { Some(base.unwrap_or_default()) } else { base };
             GCACHE.with(|c| {
                 let mut c = c.borrow_mut();
                 c.retain(|g| g.spot != spot);
                 if let Some(base) = base {
-                    c.push(GCache { spot, base, cv, at, ftg: ftg_at, pos: (x, y) });
+                    c.push(GCache { spot, base, cv, ftg: ftg_at, pos: (x, y), live, thr });
                 }
             });
             let blur = st.background == 0;
@@ -4503,6 +5021,8 @@ fn refresh_here(force: bool) {
             }
             if IsWindowVisible(h) == 0 {
                 ShowWindow(h, SW_SHOWNOACTIVATE);
+                // shown just now, it went to the top: the small windows go back above it
+                raise_small();
             }
         }
     }
@@ -4513,6 +5033,15 @@ fn refresh_here(force: bool) {
                 ShowWindow(h, SW_HIDE);
             }
         }
+    }
+    // forget the moving parts of spots the overlay left: the thread bars and
+    // the graph would otherwise keep being drawn where it used to be
+    GCACHE.with(|c| c.borrow_mut().retain(|g| used[g.spot.clamp(0, 8) as usize]));
+    if !ftg_on || !used[ftg_spot.clamp(0, 8) as usize] {
+        live_hide();
+    }
+    if !thr_any && !graph_only {
+        thr_hide();
     }
 }
 
@@ -4669,6 +5198,9 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                         SetWindowPos(w, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
                     }
                 }
+                // the graph and thread bars sit on the panel: they go back above it,
+                // else the panel's blur covers them until the next full redraw (flicker)
+                raise_small();
             }
             0
         }
@@ -4730,12 +5262,30 @@ fn create_here() {
             cls.as_ptr(), wide("FrameLens FPS stutter").as_ptr(), WS_POPUP,
             0, 0, 10, 10, null_mut(), null_mut(), inst, null(),
         );
+        let lw = CreateWindowExW(
+            WS_EX_TOPMOST | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+            cls.as_ptr(), wide("FrameLens FPS graph").as_ptr(), WS_POPUP,
+            0, 0, 10, 10, null_mut(), null_mut(), inst, null(),
+        );
+        LIVE_WIN.store(lw as usize, Ordering::Relaxed);
+        let tw2 = CreateWindowExW(
+            WS_EX_TOPMOST | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+            cls.as_ptr(), wide("FrameLens FPS thread bars").as_ptr(), WS_POPUP,
+            0, 0, 10, 10, null_mut(), null_mut(), inst, null(),
+        );
+        THR_WIN.store(tw2 as usize, Ordering::Relaxed);
         let tw = CreateWindowExW(
             WS_EX_TOPMOST | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
             cls.as_ptr(), wide("FrameLens FPS threads").as_ptr(), WS_POPUP,
             0, 0, 10, 10, null_mut(), null_mut(), inst, null(),
         );
         THREADS_WIN.store(tw as usize, Ordering::Relaxed);
+        let pw = CreateWindowExW(
+            WS_EX_TOPMOST | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+            cls.as_ptr(), wide("FrameLens FPS frame pacing").as_ptr(), WS_POPUP,
+            0, 0, 10, 10, null_mut(), null_mut(), inst, null(),
+        );
+        PACE_WIN.store(pw as usize, Ordering::Relaxed);
         CAUSE_WIN.store(ch as usize, Ordering::Relaxed);
         let h = hwnd();
         SetTimer(h, TIMER_ID, 15, None);
@@ -4907,7 +5457,8 @@ fn track(st: &Settings, s: &Snap, game_on: bool) {
     t.stut_seq = seq;
     let name_of = |key: &str| METRICS.iter().find(|m| m.key == key).map_or(key.to_uppercase(), |m| {
         let g = group_title(m.group, st);
-        if m.group == 0 || g.is_empty() { m.full.to_uppercase() } else { format!("{} {}", g, m.full.to_lowercase()).to_uppercase() }
+        let full = METRICS.iter().position(|x| x.key == m.key).map_or(m.full.to_string(), crate::settings::metric_full);
+        if m.group == 0 || g.is_empty() { full.to_uppercase() } else { format!("{} {}", g, full.to_lowercase()).to_uppercase() }
     });
     // a card that has gone can't come back for a minute (a reading bouncing on its limit)
     let cooling = |t: &Track, key: &str| t.gone_at.get(key).map_or(false, |g| g.elapsed() < Duration::from_secs(60));
@@ -4925,7 +5476,8 @@ fn track(st: &Settings, s: &Snap, game_on: bool) {
             if **lv > 0 && t.worst.as_ref().map_or(true, |w| **lv > w.0) {
                 let plain = METRICS.iter().find(|m| m.key == key.as_str()).map_or(key.to_string(), |m| {
                     let g = group_title(m.group, st);
-                    if m.group == 0 || g.is_empty() { m.full.to_string() } else { format!("{} {}", g, m.full.to_lowercase()) }
+                    let full = METRICS.iter().position(|x| x.key == m.key).map_or(m.full.to_string(), crate::settings::metric_full);
+                    if m.group == 0 || g.is_empty() { full } else { format!("{} {}", g, full.to_lowercase()) }
                 });
                 t.worst = Some((**lv, format!("{plain} {}", shown_with(key, s, st))));
             }
@@ -5007,7 +5559,7 @@ fn pick_view(st: &Settings, game_on: bool) -> View {
     }
     if game_on {
         return match st.game_mode {
-            1 => View::Small,
+            1 | 3 => View::Small,
             2 => View::Quiet,
             _ => View::Full,
         };
@@ -5061,6 +5613,12 @@ fn quiet_picture(st: &Settings, s: &Snap, small: bool) -> Option<Canvas> {
     let tp = px(20.5);
     let d = px(8.0);
     let fps_w = fps.as_ref().map_or(0, |t| d + px(6.0) + fig_w("quiet fps", t, Face::OBold, tp) + px(4.0));
+    // SMALL FPS AND UTIL: ten thin GPU bars and a CPU line beside the number,
+    // together no taller than its digits
+    let util = small && st.game_mode == 3 && fps.is_some();
+    let (bw, bg) = (px(4.0).max(2), px(3.0).max(1));
+    let util_w = if util { px(8.0) + 10 * bw + 9 * bg + px(2.0) } else { 0 };
+    let fps_w = fps_w + util_w;
     // the card: one slim line, the problem's name, its figure and a short note
     let (tp1, vp, np) = (px(9.5), px(14.0), px(10.0));
     let card_w = problem.as_ref().map_or(0, |p| {
@@ -5071,14 +5629,64 @@ fn quiet_picture(st: &Settings, s: &Snap, small: bool) -> Option<Canvas> {
     let mut cv = Canvas::new(w.max(1), h);
     // overlay on the right: the card opens to the left of the FPS; otherwise to the right
     let spot = if st.split { st.split_at[0] } else { st.place };
-    let right = spot % 3 == 2;
+    let right = small || spot % 3 == 2;
     let (fx, cx) = if right { (w - fps_w, 0) } else { (0, if fps_w > 0 { fps_w + gap } else { 0 }) };
     if let Some(t) = &fps {
         let stut_recent = s.fs.as_ref().and_then(|f| f.stutter_ago).map_or(false, |a| a < 5.0);
         let lv = problem.as_ref().map_or(if stut_recent || warn_dot { 1 } else { 0 }, |p| p.level);
         let dot = level_rgb(lv, st);
         cv.round_rect(fx, (h - d) / 2, d, d, d as f32 / 2.0, dot, 0.95);
-        cv.text_a(fx + d + px(6.0), 0, fps_w - d - px(6.0), h, t, Face::OBold, tp, 0xFFFFFF, LEFT, 0.9, true);
+        cv.text_a(fx + d + px(6.0), 0, fps_w - util_w - d - px(6.0), h, t, Face::OBold, tp, 0xFFFFFF, LEFT, 0.9, true);
+        if util {
+            let f = s.fs.as_ref();
+            let gpu_t = s.r.gpu_util.unwrap_or(0.0).clamp(0.0, 100.0);
+            let cpu_t = s.r.cpu_util.unwrap_or(0.0).clamp(0.0, 100.0);
+            let busiest_t = s.r.cpu_max.unwrap_or(cpu_t).clamp(0.0, 100.0);
+            // they glide to each new reading (see util_eased)
+            let (gpu, cpu, busiest) = util_eased(gpu_t, cpu_t, busiest_t);
+            // green fully GPU bound, amber when the CPU holds it back, blue
+            // capped, cyan in between: as the bottleneck reading says, and
+            // only with no reading does a GPU near full count as bound
+            let bound = f.and_then(bound_of);
+            let col = match bound.as_deref() {
+                Some("CAPPED") => 0x4FC3F7,
+                Some("CPU BOUND") => AMBER,
+                Some("GPU BOUND") => GOOD,
+                None if gpu_t >= 95.0 => GOOD,
+                _ => 0x5FD3F3,
+            };
+            // as tall as the digits: about 0.7 of the font's size, centred on the line
+            let cap = ((tp as f64) * 0.70).round() as i32;
+            let top = (h - cap) / 2;
+            let cpu_h = px(2.0).max(1);
+            let gap = px(2.5).max(1);
+            let bar_h = (cap - cpu_h - gap).max(3);
+            let mut x = fx + fps_w - util_w + px(8.0);
+            let x0 = x;
+            for i in 0..10 {
+                // a soft shadow so the bars read on any scene, the empty bar,
+                // then its lit part: whole bars, and the one the level is in
+                // filled part way from the bottom
+                let r = (bw as f32 / 3.0).max(1.0);
+                cv.round_rect(x, top + 1, bw, bar_h, r, 0x000000, 0.45);
+                cv.round_rect(x, top, bw, bar_h, r, 0xFFFFFF, 0.16);
+                let fill = (gpu / 10.0 - i as f64).clamp(0.0, 1.0);
+                let lh = ((bar_h as f64) * fill).round() as i32;
+                if lh > 0 {
+                    cv.round_rect(x, top + bar_h - lh, bw, lh, r.min(lh as f32 / 2.0), col, 1.0);
+                }
+                x += bw + bg;
+            }
+            let lw = 10 * bw + 9 * bg;
+            let cy = top + bar_h + gap;
+            let tone = |v: f64| if v >= 90.0 { RED } else if v >= 70.0 { AMBER } else { 0x5FD3F3 };
+            cv.fill(x0, cy + 1, lw, cpu_h, 0x000000, 0.45);
+            cv.fill(x0, cy, lw, cpu_h, 0xFFFFFF, 0.16);
+            cv.fill(x0, cy, ((lw as f64) * cpu / 100.0).round() as i32, cpu_h, tone(cpu), 1.0);
+            // the busiest thread: a small mark, often the real limit
+            let mx = x0 + ((lw as f64) * busiest / 100.0).round() as i32 - px(0.75);
+            cv.fill(mx.min(x0 + lw - px(1.5).max(1)), cy - px(1.5), px(1.5).max(1), cpu_h + px(3.0), tone(busiest), 1.0);
+        }
     }
     if let Some(p) = &problem {
         let col = level_rgb(p.level, st);
@@ -5095,6 +5703,32 @@ fn quiet_picture(st: &Settings, s: &Snap, small: bool) -> Option<Canvas> {
         cv.draw_canvas(&card, cx, 0);
     }
     Some(cv)
+}
+
+/// SMALL FPS AND UTIL's levels (GPU, CPU, busiest thread), each gliding to
+/// its latest reading like the thread bars, and whether they're still moving.
+static UTIL: Mutex<([f64; 3], Option<Instant>, bool)> = Mutex::new(([0.0; 3], None, false));
+
+fn util_eased(gpu: f64, cpu: f64, busiest: f64) -> (f64, f64, f64) {
+    let mut g = UTIL.lock().unwrap();
+    let target = [gpu, cpu, busiest];
+    let due = g.1.map_or(true, |t| t.elapsed().as_millis() >= 33);
+    if due {
+        let mut moving = false;
+        for (v, t) in g.0.iter_mut().zip(target) {
+            let d = t - *v;
+            *v = if d.abs() < 0.4 { t } else { moving = true; *v + d * 0.30 };
+        }
+        g.1 = Some(Instant::now());
+        g.2 = moving;
+    }
+    (g.0[0], g.0[1], g.0[2])
+}
+
+/// The bars are gliding and a step is due (30 a second).
+fn util_moving() -> bool {
+    let g = UTIL.lock().unwrap();
+    g.2 && g.1.map_or(true, |t| t.elapsed().as_millis() >= 33)
 }
 
 /// The slim sensors strip for the desktop.
@@ -5268,7 +5902,16 @@ fn draw_little(st: &Settings, s: &Snap, view: View, blur: &mut [Option<bool>; 9]
             return;
         }
         GCACHE.with(|c| c.borrow_mut().retain(|g| g.spot != spot));
-        let (x, y) = place_xy(st, spot, cv.w, cv.h);
+        let (x, y) = if view == View::Small {
+            // the small FPS views: always the top right, 25 px from the right, 8 from the top
+            let mut mi: MONITORINFO = std::mem::zeroed();
+            mi.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+            GetMonitorInfoW(target_monitor(st), &mut mi);
+            let d = mon_dpi(st);
+            (mi.rcMonitor.right - cv.w - (25.0 * d).round() as i32, mi.rcMonitor.top + (8.0 * d).round() as i32)
+        } else {
+            place_xy(st, spot, cv.w, cv.h)
+        };
         draw::present_layered(h, &cv, x, y);
         if blur[spot as usize] != Some(false) {
             blur[spot as usize] = Some(false);
@@ -5278,4 +5921,26 @@ fn draw_little(st: &Settings, s: &Snap, view: View, blur: &mut [Option<bool>; 9]
             ShowWindow(h, SW_SHOWNOACTIVATE);
         }
     }
+}
+
+/// Testing only: where the overlay's windows are now, one "name x y w h" each.
+pub fn test_rects() -> String {
+    let mut out = Vec::new();
+    unsafe {
+        let mut add = |name: String, h: HWND| {
+            if h.is_null() || IsWindowVisible(h) == 0 {
+                return;
+            }
+            let mut r: RECT = std::mem::zeroed();
+            GetWindowRect(h, &mut r);
+            out.push(format!("{name} {} {} {} {}", r.left, r.top, r.right - r.left, r.bottom - r.top));
+        };
+        for i in 0..9 {
+            add(format!("main{i}"), win(i));
+        }
+        add("thr".into(), THR_WIN.load(Ordering::Relaxed) as HWND);
+        add("live".into(), LIVE_WIN.load(Ordering::Relaxed) as HWND);
+        add("threads".into(), THREADS_WIN.load(Ordering::Relaxed) as HWND);
+    }
+    out.join(" | ")
 }

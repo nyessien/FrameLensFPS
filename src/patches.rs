@@ -1,8 +1,9 @@
 // Game versions, patch notes and Windows updates, for the game history.
 //
 // Nothing here touches the game. Versions come from the files game launchers
-// keep on disk (Steam, Epic, GOG, Xbox app) and from the game's exe file
-// details, read from disk the way Explorer's Properties does. Patch notes come
+// keep on disk (Steam, Epic, GOG, Xbox app), else from Windows' list of
+// installed apps (the one Settings > Apps shows, read only), and from the
+// game's exe file details, read from disk the way Explorer's Properties does. Patch notes come
 // from Steam's public news service, which is only told the game's Steam number.
 
 use std::collections::HashMap;
@@ -13,7 +14,7 @@ use std::time::{Duration, Instant};
 
 #[derive(Clone, Default, Debug)]
 pub struct GameVer {
-    pub launcher: String, // Steam, Epic, GOG, Xbox
+    pub launcher: String, // Steam, Epic, GOG, Xbox, or from Windows' installed apps (EA app, Ubisoft...)
     pub version: String,  // the launcher's version, or Steam's build number
     pub build: String,    // Steam build ID
     pub appid: String,    // Steam app number
@@ -41,7 +42,7 @@ pub(crate) fn reg_str(root: windows_sys::Win32::System::Registry::HKEY, key: &st
     Some(String::from_utf16_lossy(&buf[..n]))
 }
 
-fn reg_dword(root: windows_sys::Win32::System::Registry::HKEY, key: &str, name: &str) -> Option<u32> {
+pub(crate) fn reg_dword(root: windows_sys::Win32::System::Registry::HKEY, key: &str, name: &str) -> Option<u32> {
     use windows_sys::Win32::System::Registry::{RegGetValueW, RRF_RT_REG_DWORD};
     let mut v = 0u32;
     let mut len = 4u32;
@@ -60,7 +61,7 @@ pub(crate) fn reg_subkeys(root: windows_sys::Win32::System::Registry::HKEY, key:
         if RegOpenKeyExW(root, wide(key).as_ptr(), 0, KEY_READ, &mut h) != 0 {
             return out;
         }
-        for i in 0..512u32 {
+        for i in 0..4096u32 {
             let mut name = [0u16; 256];
             let mut len = 256u32;
             if RegEnumKeyExW(h, i, name.as_mut_ptr(), &mut len, std::ptr::null_mut(), std::ptr::null_mut(),
@@ -92,19 +93,23 @@ pub fn os_build() -> String {
 
 /// Look for a file by name under a folder (not too deep, not too many files).
 fn find_file(dir: &Path, name: &str) -> Option<PathBuf> {
+    find_file_in(dir, name, 6, 20000)
+}
+
+fn find_file_in(dir: &Path, name: &str, max_depth: usize, max_seen: usize) -> Option<PathBuf> {
     let mut stack = vec![(dir.to_path_buf(), 0)];
     let mut seen = 0;
     while let Some((d, depth)) = stack.pop() {
         let Ok(rd) = fs::read_dir(&d) else { continue };
         for e in rd.flatten() {
             seen += 1;
-            if seen > 20000 {
+            if seen > max_seen {
                 return None;
             }
             let p = e.path();
             let Ok(ft) = e.file_type() else { continue };
             if ft.is_dir() {
-                if depth < 6 {
+                if depth < max_depth {
                     stack.push((p, depth + 1));
                 }
             } else if e.file_name().to_string_lossy().eq_ignore_ascii_case(name) {
@@ -253,6 +258,92 @@ fn xbox(exe: &str) -> Option<(GameVer, PathBuf)> {
     None
 }
 
+/// Windows' list of installed apps (Settings > Apps > Installed apps), for
+/// games from other launchers (EA app, Ubisoft Connect, Battle.net, Riot,
+/// Rockstar) or their own installers: the entry whose folder holds the game's
+/// exe. Read only, like Settings itself. Entries named like the game are
+/// searched first and deeper; the rest only a little way in.
+fn installed(exe: &str) -> Option<(GameVer, PathBuf)> {
+    // (name, version, publisher, folder), and every exe a little way into each
+    // folder: read once and kept ten minutes, so looking up several games
+    // doesn't walk the folders again for each
+    struct List {
+        at: Instant,
+        all: Vec<(String, String, String, String)>,
+        exes: HashMap<String, (usize, PathBuf)>,
+    }
+    static LIST: Mutex<Option<List>> = Mutex::new(None);
+    let mut g = LIST.lock().unwrap();
+    if g.as_ref().map_or(true, |l| l.at.elapsed() > Duration::from_secs(600)) {
+        let mut all: Vec<(String, String, String, String)> = Vec::new();
+        for (root, base) in [(HKLM, r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall"),
+                             (HKLM, r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall"),
+                             (HKCU, r"Software\Microsoft\Windows\CurrentVersion\Uninstall")] {
+            for id in reg_subkeys(root, base) {
+                let k = format!(r"{base}\{id}");
+                let Some(ver) = reg_str(root, &k, "DisplayVersion").filter(|v| !v.trim().is_empty()) else { continue };
+                let Some(loc) = reg_str(root, &k, "InstallLocation").map(|l| l.trim().trim_matches('"').to_string()).filter(|l| l.len() > 3) else { continue };
+                all.push((reg_str(root, &k, "DisplayName").unwrap_or_default(), ver, reg_str(root, &k, "Publisher").unwrap_or_default(), loc));
+            }
+        }
+        let mut exes = HashMap::new();
+        for (i, e) in all.iter().enumerate() {
+            let mut stack = vec![(PathBuf::from(&e.3), 0usize)];
+            let mut seen = 0;
+            while let Some((d, depth)) = stack.pop() {
+                let Ok(rd) = fs::read_dir(&d) else { continue };
+                for f in rd.flatten() {
+                    seen += 1;
+                    if seen > 400 {
+                        break;
+                    }
+                    let Ok(ft) = f.file_type() else { continue };
+                    let n = f.file_name().to_string_lossy().to_lowercase();
+                    if ft.is_dir() {
+                        if depth < 2 {
+                            stack.push((f.path(), depth + 1));
+                        }
+                    } else if n.ends_with(".exe") {
+                        exes.entry(n).or_insert((i, f.path()));
+                    }
+                }
+            }
+        }
+        *g = Some(List { at: Instant::now(), all, exes });
+    }
+    let list = g.as_ref()?;
+    let ver_of = |i: usize, p: PathBuf| {
+        let e = &list.all[i];
+        let pl = format!("{} {}", e.2.to_lowercase(), e.3.to_lowercase());
+        let launcher = if pl.contains("electronic arts") || pl.contains("\\ea games") { "EA app" }
+            else if pl.contains("ubisoft") { "Ubisoft Connect" }
+            else if pl.contains("blizzard") || pl.contains("battle.net") { "Battle.net" }
+            else if pl.contains("riot") { "Riot" }
+            else if pl.contains("rockstar") { "Rockstar" }
+            else { "Installed apps" };
+        (GameVer { launcher: launcher.into(), version: e.1.trim().to_string(), ..Default::default() }, p)
+    };
+    // near the top of an app's folder
+    if let Some((i, p)) = list.exes.get(&exe.to_lowercase()) {
+        return Some(ver_of(*i, p.clone()));
+    }
+    // deeper, only in apps named like the game
+    let stem = exe.trim_end_matches(".exe").trim_end_matches(".EXE").to_lowercase();
+    let words: Vec<&str> = stem.split(|c: char| !c.is_ascii_alphanumeric()).filter(|w| w.len() >= 4).collect();
+    if words.is_empty() {
+        return None;
+    }
+    for (i, e) in list.all.iter().enumerate() {
+        let t = format!("{} {}", e.0.to_lowercase(), e.3.to_lowercase());
+        if words.iter().any(|w| t.contains(w)) {
+            if let Some(p) = find_file(Path::new(&e.3), exe) {
+                return Some(ver_of(i, p));
+            }
+        }
+    }
+    None
+}
+
 /// The version written in an exe file's details (Properties > Details).
 pub(crate) fn file_version(p: &Path) -> String {
     use windows_sys::Win32::Storage::FileSystem::{GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW, VS_FIXEDFILEINFO};
@@ -303,7 +394,7 @@ pub fn find_with_path(exe: &str) -> (GameVer, Option<PathBuf>) {
             return (v.clone(), p.clone());
         }
     }
-    let found = steam(exe).or_else(|| epic(exe)).or_else(|| xbox(exe)).or_else(|| gog(exe));
+    let found = steam(exe).or_else(|| epic(exe)).or_else(|| xbox(exe)).or_else(|| gog(exe)).or_else(|| installed(exe));
     let (v, path) = match found {
         Some((mut g, path)) => {
             g.exe_ver = file_version(&path);
@@ -409,4 +500,20 @@ pub fn steam_notes(appid: &str) -> Vec<Note> {
     }
     let path = format!("/ISteamNews/GetNewsForApp/v2/?appid={appid}&count=20&maxlength=1&feeds=steam_community_announcements&format=json");
     https_get("api.steampowered.com", &path).map(|b| parse_news(&b)).unwrap_or_default()
+}
+
+
+/// Windows' own "apps use light mode" choice (read only, checked every few seconds).
+pub fn windows_light() -> bool {
+    static AT: std::sync::Mutex<Option<(std::time::Instant, bool)>> = std::sync::Mutex::new(None);
+    let mut g = AT.lock().unwrap();
+    if let Some((t, v)) = *g {
+        if t.elapsed().as_secs() < 5 {
+            return v;
+        }
+    }
+    let v = reg_dword(windows_sys::Win32::System::Registry::HKEY_CURRENT_USER,
+                      "Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize", "AppsUseLightTheme") == Some(1);
+    *g = Some((std::time::Instant::now(), v));
+    v
 }

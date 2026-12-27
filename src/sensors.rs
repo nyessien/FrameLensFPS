@@ -46,9 +46,9 @@ pub struct Readings {
     pub cpu_clk: Option<f64>,    // MHz, the fastest core right now
     pub cpu_clk_avg: Option<f64>, // MHz, the cores' average (while awake)
     pub sys_pwr: Option<f64>,    // the whole PC at the wall, W (estimated)
-    pub pump: Option<f64>,       // RPM
-    pub rad_fans: Option<f64>,   // RPM
-    pub case_fans: Option<f64>,  // RPM, average
+    /// Each spinning motherboard fan, in HWiNFO's order, under HWiNFO's own
+    /// name (fan_name): RPM
+    pub fans: [Option<f64>; FAN_SLOTS],
     pub free_gb: Option<f64>,    // free space on the system drive
     pub disk_gb: Option<f64>,
     pub ram_temp: Option<f64>,   // the hottest memory stick, from HWiNFO
@@ -237,6 +237,7 @@ impl Drive {
         let q = [0u8; 12];
         let mut out = vec![0u8; 1024];
         if let Some(n) = ioctl(self.h, IOCTL_STORAGE_QUERY_PROPERTY, &q, &mut out) {
+            let n = n.min(out.len());
             let at = |o: usize| u32::from_le_bytes(out[o..o + 4].try_into().unwrap()) as usize;
             let text = |off: usize| -> String {
                 if off == 0 || off >= n {
@@ -544,6 +545,14 @@ impl Shm {
         }
         String::from_utf16_lossy(&u)
     }
+    /// The whole block as text, up to its first zero (AIDA64's readings).
+    pub(crate) fn all_text(&self) -> String {
+        let n = self.size.min(2_000_000);
+        let bytes = unsafe { std::slice::from_raw_parts(self.base, n) };
+        let end = bytes.iter().position(|b| *b == 0).unwrap_or(n);
+        String::from_utf8_lossy(&bytes[..end]).to_string()
+    }
+
     fn text(&self, off: usize, max: usize) -> String {
         if !self.ok(off, max) {
             return String::new();
@@ -653,9 +662,7 @@ struct Offs {
     plugs: Vec<Plug>,             // each power cable plug on the card
     cpu_clk: Vec<usize>,          // each core's clock
     cpu_clk_avg: Option<usize>,   // "Core Clocks (avg)"
-    pump: Option<usize>,
-    rad: Option<usize>,
-    case: Vec<usize>,
+    fans: Vec<(String, String, usize)>,   // every fan but the graphics card's: (HWiNFO's name, its device, where)
     cpu_pwr: Option<usize>,
     cpu: Option<usize>,
     hot: Option<usize>,
@@ -784,15 +791,14 @@ fn hwinfo_scan(s: &Shm) -> Offs {
                     o.cpu_clk.push(b + 284);
                 }
             }
-            // fans on the motherboard: the AIO pump, the radiator fans, the case fans
+            // every fan HWiNFO lists (the graphics card's has its own reading),
+            // under the name HWiNFO shows: yours, if you renamed it there
             if kind == 3 && !is_gpu {
-                if label.contains("pump") || label.contains("aio") || label.contains("opt") {
-                    o.pump.get_or_insert(b + 284);
-                } else if label == "cpu" || label.starts_with("cpu fan") || label.starts_with("cpu_fan") {
-                    o.rad.get_or_insert(b + 284);
-                } else if label.starts_with("sys") || label.starts_with("system") || label.starts_with("chassis")
-                    || label.starts_with("case") || label.starts_with("cha") {
-                    o.case.push(b + 284);
+                let shown = s.text(b + 140, 128);
+                let name = if shown.trim().is_empty() { s.text(b + 12, 128) } else { shown };
+                let name = name.trim().to_string();
+                if !name.is_empty() {
+                    o.fans.push((name, sensor.clone(), b + 284));
                 }
             }
         }
@@ -946,6 +952,13 @@ fn temp(v: f64) -> Option<f64> {
     (v.is_finite() && v > 0.0 && v < 150.0).then_some(v)
 }
 
+/// A temperature in °C from an app that may be set to Fahrenheit: its unit
+/// text says which (HWiNFO, GPU-Z and Afterburner can all be switched).
+fn temp_in(v: f64, unit: &str) -> Option<f64> {
+    let f = unit.to_uppercase().contains('F');
+    temp(if f { (v - 32.0) * 5.0 / 9.0 } else { v })
+}
+
 // ---- the sampler -----------------------------------------------------------------
 
 pub struct Sampler {
@@ -1022,7 +1035,7 @@ fn cpu_times() -> Option<Vec<(i64, i64)>> {
     if unsafe { q(8, buf.as_mut_ptr() as *mut c_void, buf.len() as u32, &mut got) } != 0 {
         return None;
     }
-    let n = got as usize / 48;
+    let n = (got as usize).min(buf.len()) / 48;
     let rd = |o: usize| i64::from_le_bytes(buf[o..o + 8].try_into().unwrap());
     Some((0..n).map(|i| (rd(i * 48), rd(i * 48 + 8) + rd(i * 48 + 16))).collect())
 }
@@ -1179,10 +1192,12 @@ impl Sampler {
         let mut rh = Readings::default();
         if let Some((s, o)) = &self.hw {
             let rd = |o: Option<usize>| o.map(|v| s.f64(v)).filter(|v| v.is_finite() && *v > 0.0);
-            rh.cpu_temp = o.cpu.and_then(|v| temp(s.f64(v)));
-            rh.gpu_hot = o.hot.and_then(|v| temp(s.f64(v)));
-            rh.gpu_mem_t = o.mem.and_then(|v| temp(s.f64(v)));
-            rh.gpu_temp = o.gpu_t.and_then(|v| temp(s.f64(v)));
+            // HWiNFO's unit text sits just before each value ("°C" or "°F")
+            let ht = |v: usize| temp_in(s.f64(v), &s.text(v - 16, 16));
+            rh.cpu_temp = o.cpu.and_then(ht);
+            rh.gpu_hot = o.hot.and_then(ht);
+            rh.gpu_mem_t = o.mem.and_then(ht);
+            rh.gpu_temp = o.gpu_t.and_then(ht);
             rh.cpu_power = rd(o.cpu_pwr).filter(|v| *v < 1000.0);
             rh.gpu_util = o.gpu_load.map(|v| s.f64(v)).filter(|v| (0.0..=100.0).contains(v));
             rh.vram_used = o.vram_mb.map(|v| s.f64(v) / 1024.0).filter(|v| v.is_finite() && *v >= 0.0 && *v < 256.0);
@@ -1207,19 +1222,24 @@ impl Sampler {
             rh.cpu_clk = cores.iter().cloned().fold(None, |m: Option<f64>, v| Some(m.map_or(v, |m| m.max(v))));
             rh.cpu_clk_avg = rd(o.cpu_clk_avg).filter(|v| *v > 100.0 && *v < 8000.0)
                 .or_else(|| (!cores.is_empty()).then(|| cores.iter().sum::<f64>() / cores.len() as f64));
-            rh.pump = rd(o.pump).filter(|v| *v < 10000.0).or_else(|| o.pump.map(|_| 0.0));
-            rh.rad_fans = rd(o.rad).filter(|v| *v < 10000.0);
-            let cases: Vec<f64> = o.case.iter().map(|v| s.f64(*v)).filter(|v| v.is_finite() && *v > 100.0 && *v < 10000.0).collect();
-            rh.case_fans = (!cases.is_empty()).then(|| cases.iter().sum::<f64>() / cases.len() as f64);
+            // two devices with the same fan name ("Fan #1" on the board and on a
+            // fan hub) each say which device, as HWiNFO groups them
+            let named: Vec<(String, f64)> = o.fans.iter().map(|(n, dev, off)| {
+                let twice = o.fans.iter().filter(|f| f.0 == *n).count() > 1;
+                let dev = dev.split(" (").next().unwrap_or(dev).trim();
+                (if twice && !dev.is_empty() { format!("{n} ({dev})") } else { n.clone() }, s.f64(*off))
+            }).collect();
+            rh.fans = fans_of(&named);
             // the hottest stick
-            rh.ram_temp = o.ram_t.iter().filter_map(|v| temp(s.f64(*v))).fold(None, |m: Option<f64>, v| Some(m.map_or(v, |m| m.max(v))));
+            rh.ram_temp = o.ram_t.iter().filter_map(|v| ht(*v)).fold(None, |m: Option<f64>, v| Some(m.map_or(v, |m| m.max(v))));
             let bw = |o: Option<usize>| o.map(|v| s.f64(v)).filter(|v| v.is_finite() && *v >= 0.0 && *v < 100000.0);
             rh.ram_read = bw(o.ram_rd);
             rh.ram_write = bw(o.ram_wr);
         }
         let mut rg = Readings::default();
         if let Some((s, g)) = &self.gz {
-            let t = |o: Option<usize>| o.and_then(|v| temp(s.f64(v)));
+            // GPU-Z's unit follows each sensor's name (256 wide characters)
+            let t = |o: Option<usize>| o.and_then(|v| { let b = v + 8 - g.stride; temp_in(s.f64(v), &s.wtext(b + 512, 16)) });
             rg.cpu_temp = t(g.cpu);
             rg.gpu_hot = t(g.hot);
             rg.gpu_mem_t = t(g.mem);
@@ -1229,9 +1249,11 @@ impl Sampler {
         }
         let mut ra = Readings::default();
         if let Some((s, o)) = &self.ab {
-            ra.cpu_temp = o.cpu.and_then(|v| temp(s.f32(v)));
-            ra.gpu_hot = o.hot.and_then(|v| temp(s.f32(v)));
-            ra.gpu_mem_t = o.mem.and_then(|v| temp(s.f32(v)));
+            // Afterburner's unit follows each entry's 260-byte name
+            let at = |v: usize| temp_in(s.f32(v), &s.text(v - 1300 + 260, 260));
+            ra.cpu_temp = o.cpu.and_then(at);
+            ra.gpu_hot = o.hot.and_then(at);
+            ra.gpu_mem_t = o.mem.and_then(at);
             ra.cpu_power = o.cpu_pwr.map(|v| s.f32(v)).filter(|v| v.is_finite() && *v > 0.0 && *v < 1000.0);
         }
         let order = crate::settings::get().src_order;
@@ -1271,13 +1293,42 @@ impl Sampler {
         take!("gpu_clk", gpu_clk);
         take!("mem_clk", mem_clk);
         take!("gpu_fan", gpu_fan);
+        // the fans: HWiNFO's, else another tool's (AIDA64, LibreHardwareMonitor),
+        // each under that tool's own name; none when nothing reports them
+        let fan_src: &'static str = if self.hw.is_some() {
+            r.fans = rh.fans;
+            "HWiNFO64"
+        } else if let Some((tool, list)) = crate::fansrc::fans() {
+            r.fans = fans_of(&list);
+            tool
+        } else {
+            r.fans = fans_of(&[]);
+            ""
+        };
+        *FAN_SRC.lock().unwrap() = fan_src;
+        for (k, key) in FAN_KEYS.iter().enumerate() {
+            if r.fans[k].is_some() {
+                from.push((key, fan_src));
+            }
+        }
+        // testing only: FLFPS_FAKE_GPU=1 swings the GPU readings between long
+        // figures for 2 s and short ones for 8 s
+        if std::env::var("FLFPS_FAKE_GPU").is_ok() {
+            let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+            let hi = t % 10 < 2;
+            r.gpu_util = Some(if hi { 100.0 } else { 5.0 });
+            r.gpu_temp = Some(if hi { 101.0 } else { 9.0 });
+            r.gpu_hot = Some(if hi { 108.0 } else { 40.0 });
+            r.vram_used = Some(if hi { 15.9 } else { 1.5 });
+            r.vram_total = Some(16.0);
+            r.gpu_power = Some(if hi { 360.0 } else { 9.0 });
+            r.gpu_clk = Some(if hi { 2950.0 } else { 210.0 });
+            r.gpu_fan = Some(if hi { 100.0 } else { 0.0 });
+        }
         take!("", pin_w);
         take!("pin16v", pin_v);
         take!("cpu_clk", cpu_clk);
         take!("", cpu_clk_avg);
-        take!("pump", pump);
-        take!("rad_fans", rad_fans);
-        take!("case_fans", case_fans);
         take!("ram_t", ram_temp);
         take!("ram_rd", ram_read);
         take!("ram_wr", ram_write);
@@ -1369,7 +1420,8 @@ impl Sampler {
                 windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW(
                     wide(&format!("{sys}\\")).as_ptr(), &mut free, &mut total, &mut tfree)
             };
-            self.disk = (ok != 0 && total > 0).then(|| (free as f64 / 1e9, total as f64 / 1e9));
+            // in the units Windows Explorer uses (1024 × 1024 × 1024 bytes a GB)
+            self.disk = (ok != 0 && total > 0).then(|| (free as f64 / 1073741824.0, total as f64 / 1073741824.0));
         }
         if let Some((f, t)) = self.disk {
             r.free_gb = Some(f);
@@ -1391,7 +1443,7 @@ impl Sampler {
         if r.sys_pwr.is_some() {
             from.push(("sys_pwr", if crate::settings::get_normal().pc_idle_w > 0 { "your idle + live CPU and GPU" } else { "estimate" }));
         }
-        for k in ["cpu_max", "ssd_free", "clock"] {
+        for k in ["cpu_max", "ssd_free", "clock", "self"] {
             from.push((k, "Windows"));
         }
         found().lock().unwrap().from = from;
@@ -1404,7 +1456,7 @@ impl Sampler {
 /// "NVIDIA GeForce RTX 5080" -> "RTX 5080";
 /// "AMD Ryzen 7 9800X3D 8-Core Processor" -> "Ryzen 7 9800X3D"
 fn short_name(s: &str) -> String {
-    let mut t = s.replace("(R)", "").replace("(TM)", "").replace("(tm)", "");
+    let mut t = s.replace("(R)", "").replace("(TM)", "").replace("(tm)", "").replace(" Laptop GPU", " Laptop");
     if let Some(i) = t.find(" @ ") {
         t.truncate(i); // "... CPU @ 3.60GHz"
     }
@@ -1421,6 +1473,15 @@ fn short_name(s: &str) -> String {
 fn discrete_name(l: &str) -> bool {
     l.contains("nvidia") || l.contains("geforce") || l.contains("rtx") || l.contains("radeon rx")
         || l.contains("radeon pro") || ["arc(tm) a", "arc(tm) b", "arc a", "arc b"].iter().any(|x| l.contains(x))
+}
+
+/// The GPU being read is the processor's own (Intel UHD / Iris, AMD Radeon
+/// Graphics): it has no hotspot, memory temperature, fan or power cables.
+pub fn gpu_builtin() -> bool {
+    match crate::winsens::main_adapter() {
+        Some(a) if !a.name.is_empty() => !discrete_name(&a.name.to_lowercase()),
+        _ => false,
+    }
 }
 
 fn gpu_name() -> Option<String> {
@@ -1688,4 +1749,65 @@ pub fn sensor_list() -> String {
         out += "  HWiNFO isn't running (or Shared Memory Support is off)\n";
     }
     out
+}
+
+
+/// How many fans the overlay can show, one reading each.
+pub const FAN_SLOTS: usize = 8;
+const FAN_KEYS: [&str; FAN_SLOTS] = ["fan1", "fan2", "fan3", "fan4", "fan5", "fan6", "fan7", "fan8"];
+/// Which tool the fans come from now ("" when none reports them).
+static FAN_SRC: std::sync::Mutex<&'static str> = std::sync::Mutex::new("");
+
+/// Which tool the fans come from now: "HWiNFO64", "AIDA64", "LibreHardwareMonitor", or "".
+pub fn fan_source() -> &'static str {
+    *FAN_SRC.lock().unwrap()
+}
+/// The fans that have spun this session (by name) and the names in each slot.
+static FANS_SEEN: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+static FAN_NAMES: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// The slots from HWiNFO's fans: a fan gets one once it has spun (an empty
+/// header reads 0 RPM and never does), and keeps it if it stops later
+/// (zero-RPM modes), so readings don't jump between slots.
+fn fans_of(fans: &[(String, f64)]) -> [Option<f64>; FAN_SLOTS] {
+    let mut seen = FANS_SEEN.lock().unwrap();
+    // fans seen spinning before (FrameLens's own fans.txt), so a fan resting in
+    // a zero-RPM mode when FrameLens starts still shows, at 0 RPM
+    static LOADED: std::sync::Once = std::sync::Once::new();
+    LOADED.call_once(|| {
+        if let Some(t) = fans_file().and_then(|p| std::fs::read_to_string(p).ok()) {
+            seen.extend(t.lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty() && !l.starts_with('#')));
+        }
+    });
+    let vals: Vec<(String, f64)> = fans.to_vec();
+    let mut added = false;
+    for (n, v) in &vals {
+        if v.is_finite() && *v > 100.0 && *v < 10000.0 && !seen.contains(n) {
+            seen.push(n.clone());
+            added = true;
+        }
+    }
+    if added {
+        if let Some(p) = fans_file() {
+            let _ = std::fs::write(p, format!("# fans seen spinning on this PC (names as HWiNFO, AIDA64 or LibreHardwareMonitor show them)\n{}\n", seen.join("\n")));
+        }
+    }
+    let mut out = [None; FAN_SLOTS];
+    let mut names = Vec::new();
+    for (n, v) in vals.iter().filter(|(n, _)| seen.contains(n)).take(FAN_SLOTS) {
+        out[names.len()] = Some(if v.is_finite() && *v >= 0.0 && *v < 10000.0 { *v } else { 0.0 });
+        names.push(n.clone());
+    }
+    *FAN_NAMES.lock().unwrap() = names;
+    out
+}
+
+/// Where FrameLens remembers the fans it has seen spin (its own folder).
+fn fans_file() -> Option<std::path::PathBuf> {
+    std::env::var("APPDATA").ok().map(|a| std::path::PathBuf::from(a).join("FrameLens FPS").join("fans.txt"))
+}
+
+/// The name of the fan in a slot, as its tool shows it ("CPU", "System 2"), if one is there.
+pub fn fan_name(slot: usize) -> Option<String> {
+    FAN_NAMES.lock().unwrap().get(slot).cloned()
 }

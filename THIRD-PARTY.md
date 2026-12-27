@@ -7,4 +7,4 @@ Included in the release download as `PresentMon-2.6.1-x64.exe`, unchanged, from 
 ## Fonts
 
 The overlay's fonts are under the SIL Open Font Licence 1.1; each font's licence is in the release download's `fonts licence` folder:
-Audiowide, Bangers, Bowlby One, Chakra Petch, Creepster, Special Elite, Fredoka, JetBrains Mono, Manrope, Orbitron, Press Start 2P, Rajdhani, Share Tech, Stardos Stencil, VT323, and the theme fonts added in later versions (from the Google Fonts collection).
+Audiowide, Bangers, Barlow (as Barlow FL and Barlow SC FL, the app's window font and the overlay's default), Roboto Mono (as Roboto Mono FL, for the overlay's figures), Bowlby One, Chakra Petch, Creepster, Special Elite, Fredoka, JetBrains Mono, Manrope, Orbitron, Press Start 2P, Rajdhani, Share Tech, Stardos Stencil, VT323, and the theme fonts added in later versions (from the Google Fonts collection).

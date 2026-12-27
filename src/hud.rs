@@ -80,6 +80,7 @@ const HOTKEY_ID: i32 = 1;
 const BENCH_HOTKEY: i32 = 2;
 const PEEK_HOTKEY: i32 = 4;
 const PEEK_TIMER: usize = 12;
+const ANIM_TIMER: usize = 14;
 const TIMER_ID: usize = 3;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -112,7 +113,7 @@ enum Act {
     CbSafe(bool),
     BackupSave,
     BackupLoad,
-    UpdateCheck,
+    UpdateNow,         // look for a newer FrameLens now
     BenchImage,
     AnimAs(bool), // animation error: tick or untick AVERAGE (true) or REAL (false)
 
@@ -141,6 +142,9 @@ enum Act {
     Overlay,
     AppMenu,
     AppPage(u8),
+    OpenSources,       // App settings, the Sources page
+    HideNa,            // readings with no data leave the overlay
+    WinSize(i32),      // this window: small, normal or large
     GameMode(i32),
     DeskMode(i32),
     QuietAlerts(i32),
@@ -181,10 +185,51 @@ enum Act {
     EditIgnore,
     AddIgnore,
     HistGame(String),
-    HistRange(u8),
+    HistLevel(u8),     // the strip's scale: 0 years, 1 months, 2 weeks, 3 days
+    HistPick(usize),   // a button on the strip's page
+    HistCrumb(u8),     // back out along the trail
+    HistSPage(i32),    // the strip's page
+    HistCal(i32),      // 0 open or close the calendar, -1 / 1 its month
+    HistDay(i32, u32, u32), // open a day
+    HistHeat(bool),    // heatmap by hours (true) or real FPS
+    Noop,
+    CopyUse,           // put what FrameLens uses on the clipboard
+    Outline(bool),     // No panel: outline (true) or shadow round the text
+    DashOpen,          // open the dashboard window
+    DashOn,            // the dashboard on or off (App settings)
+    DashEdit,
+    DashDim,
+    DashFull,
+    DashTick(usize),   // a reading on or off the dashboard
+    DashPick(usize),   // open the colour picker for a reading
+    DashCol(usize, u32),
+    DashOledOk,
     HistOpen(i64), // 0: back to the game
     HistPage(i32),
     HistList(i32),
+    HistSort(u8),      // History's games list: last played, most played, A to Z
+    PaceOn,            // the frame pacing panel on or off
+    PaceMins(i32),     // how long it covers
+    PaceSpot(i32),     // where it sits
+    PaceSize(i32),     // its size: small, normal, large, extra large
+    EditHistSearch,    // typing in History's games search
+    HistKeep(i32),     // how long minute detail is kept
+    SetLog,            // the settings log on or off
+    SetLogOpen,        // open its folder
+    SetLogClear,       // delete it
+    SetLogReport,      // a GitHub issue for the game in it, to paste it into
+    SetSeen,           // the note about settings files has been read
+    SetMore,           // read more about it (App settings, Backup)
+    OnlineYes(String), // a close Steam match is this game
+    OnlineNo(String),  // a Steam match isn't this game
+    OnlineLook,        // online look up of pictures and requirements on or off
+    OnlineClear,       // forget looked up matches and pictures
+    ReadSettings,      // reading games' settings files on or off (beta)
+    NvVsync,           // reading NVIDIA Control Panel's V-Sync on or off
+    UpdateCheck,       // looking for a newer FrameLens on or off
+    UpdateGet,         // open the download page for the newer version
+    UpdateLater,       // not this version
+    ReportGame(String), // a GitHub issue for a game's settings recipe
     HistPreset(String, i64),
     HistExport,
     HistDelete,
@@ -195,6 +240,13 @@ enum Act {
     ApplyDraft,
     ApplyPick(String),
     ApplySave,
+    // the "apply these settings?" pop-up
+    ApplyDraftNow,
+    UiTheme(i32),
+    Autostart(bool),
+    ApplySaveNow(Vec<(String, String)>),
+    ProfReplaceNow(String),
+    ConfirmNo,
     ApplyScroll(i32),
     ProfUse(String, bool),
     ProfReplace(String),
@@ -246,6 +298,7 @@ enum Editing {
     Ignore(String),
     Label(String),
     BenchSearch(String),
+    HistSearch(String),
     IdleW(String),
 }
 
@@ -272,12 +325,16 @@ struct Ui {
     hits: Vec<(RECT, Act)>,
     edit: Editing,
     drag: Option<Act>,
+    /// The window shows part of the picture when it's shorter: how far down
+    /// (pixels), and how tall the part shown is.
+    wy: i32,
+    view_h: i32,
 }
 
 thread_local! {
     static UI: RefCell<Ui> = RefCell::new(Ui { hwnd: null_mut(), k: 1.0, tab: 0, cv: None, tab_h: [0.0; 9], scroll: [0.0; 9], tall: None,
                                                hits: Vec::new(),
-                                               edit: Editing::None, drag: None });
+                                               edit: Editing::None, drag: None, wy: 0, view_h: 0 });
 }
 
 /// A view onto the canvas in the mockup's units (1600 × 900).
@@ -319,6 +376,17 @@ impl P<'_> {
         self.maxy = self.maxy.max(y + h);
         let (px, py, pw, ph) = (self.s(x), self.s(y), self.s(x + w) - self.s(x), self.s(y + h) - self.s(y));
         self.cv.fill(px, py, pw, ph, rgb, a);
+    }
+    /// A solid outline the same number of pixels thick on every side,
+    /// whatever the window's zoom.
+    fn outline(&mut self, x: f64, y: f64, w: f64, h: f64, thick: f64, rgb: u32) {
+        self.maxy = self.maxy.max(y + h);
+        let (a, b, c, d) = (self.s(x), self.s(y), self.s(x + w) - self.s(x), self.s(y + h) - self.s(y));
+        let t = self.s(thick).max(1);
+        self.cv.fill(a, b, c, t, rgb, 1.0);
+        self.cv.fill(a, b + d - t, c, t, rgb, 1.0);
+        self.cv.fill(a, b, t, d, rgb, 1.0);
+        self.cv.fill(a + c - t, b, t, d, rgb, 1.0);
     }
     fn border(&mut self, x: f64, y: f64, w: f64, h: f64, rgb: u32) {
         self.maxy = self.maxy.max(y + h);
@@ -446,6 +514,12 @@ impl P<'_> {
         self.hit(x - 8.0, y - 14.0, w + 16.0, 32.0, Act::Slide(which, x0, x1));
     }
     fn scene(&mut self, x: f64, y: f64, w: f64, h: f64) {
+        // a picture of a game: never in the light theme's colours
+        let light = std::mem::replace(&mut self.cv.light, false);
+        self.scene_at(x, y, w, h);
+        self.cv.light = light;
+    }
+    fn scene_at(&mut self, x: f64, y: f64, w: f64, h: f64) {
         // a plain game-like scene behind the previews: sky, sun, hills
         self.fill(x, y, w, h, 0x3A5873);
         let (sx, sy, r) = (x + w * 0.76, y + h * 0.2, w.min(h) * 0.11);
@@ -515,6 +589,31 @@ fn value_text(key: &str) -> String {
     crate::overlay::text_now(key)
 }
 
+/// Sensors, at the foot: ticked readings that are waiting for HWiNFO64.
+fn hwinfo_note(p: &mut P, st: &Settings) {
+    let n = METRICS.iter().enumerate()
+        .filter(|(i, m)| m.group > 0 && st.on[*i] && settings::fan_slot(*i).is_none()
+                && crate::overlay::no_data(m.key) && source_of(m.key).contains("HWiNFO"))
+        .count();
+    if n == 0 {
+        return;
+    }
+    let running = crate::sensors::found().lock().unwrap().hwinfo;
+    let t = if running {
+        // HWiNFO is there: these are readings it doesn't have on this PC
+        format!("HWiNFO64 doesn't report {n} ticked reading{} on this PC", if n == 1 { "" } else { "s" })
+    } else {
+        format!("{n} ticked reading{} need{} HWiNFO64 (free): run it with Shared Memory Support on", if n == 1 { "" } else { "s" }, if n == 1 { "s" } else { "" })
+    };
+    let link = "HOW TO SET IT UP \u{203a}";
+    let lw = p.width(link, Face::Bold, 11.0);
+    let tw = p.width(&t, Face::Medium, 11.0);
+    let x1 = 1568.0;
+    p.text(x1 - lw, 936.0, lw, 18.0, link, Face::Bold, 11.0, AMBER, LEFT);
+    p.hit(x1 - lw - 6.0, 932.0, lw + 12.0, 26.0, Act::OpenSources);
+    p.text(x1 - lw - 14.0 - tw, 936.0, tw, 18.0, &t, Face::Medium, 11.0, MUTED, LEFT);
+}
+
 fn source_of(key: &str) -> String {
     let fd = crate::sensors::found().lock().unwrap().clone();
     if ["fps", "ft", "low1", "low01", "gpu_busy", "cpu_busy", "bottleneck", "session", "stutters", "anim"].contains(&key) {
@@ -526,16 +625,27 @@ fn source_of(key: &str) -> String {
     if key == "lat" {
         return "PresentMon or Reflex".into();
     }
-    fd.from.iter().find(|(k, _)| *k == key).map(|(_, s)| s.to_string()).unwrap_or_else(|| match key {
+    if let Some((_, s)) = fd.from.iter().find(|(k, _)| *k == key) {
+        return s.to_string();
+    }
+    // not something HWiNFO64 would add: the hardware doesn't have it
+    let builtin = crate::sensors::gpu_builtin();
+    match key {
+        "gpu_hot" | "gpu_mem" | "gpu_fan" | "pin16v" if builtin => return "not on built-in graphics".into(),
+        "pin16v" => return "16-pin power plug only \u{b7} needs HWiNFO64".into(),
+        _ => {}
+    }
+    match key {
         "gpu_hot" | "gpu_mem" | "cpu_t" => "needs HWiNFO64, GPU-Z or Afterburner".into(),
-        "cpu_pwr" | "pin16" | "pin16v" | "cpu_clk" | "pump" | "rad_fans" | "case_fans" => "needs HWiNFO64".into(),
+        "cpu_pwr" | "pin16" | "pin16v" | "cpu_clk" => "needs HWiNFO64".into(),
+        "fan1" | "fan2" | "fan3" | "fan4" | "fan5" | "fan6" | "fan7" | "fan8" => "needs HWiNFO64, AIDA64 or LibreHardwareMonitor".into(),
         "ram_t" => "needs HWiNFO64 and DDR5".into(),
         "ram_rd" | "ram_wr" => "needs HWiNFO64 (DRAM bandwidth)".into(),
         "sys_pwr" => "estimate: needs GPU and CPU power".into(),
         "battery" => "laptops and handhelds only".into(),
         "gpu_clk" | "mem_clk" | "gpu_fan" => "needs HWiNFO64 or the GPU driver".into(),
         _ => "not available".into(),
-    })
+    }
 }
 
 // ---- the tabs --------------------------------------------------------------------
@@ -602,6 +712,22 @@ fn header(p: &mut P, tab: u8) {
         p.button(x, 56.0, w, 34.0, TABS[i], i as u8 == tab, 13.0, Act::Tab(i as u8));
         x -= 4.0;
     }
+    let _ = x;
+    if settings::get_normal().dash {
+        // beside the page title, well away from the tabs
+        let l = "DASHBOARD";
+        let w = p.width(l, Face::Semi, 12.0) + 26.0;
+        let tx = 154.0 + p.width(title, Face::Bold, 34.0) + 22.0;
+        p.button(tx, 53.0, w, 30.0, l, dash_is_open(), 12.0, Act::DashOpen);
+    }
+    // a newer FrameLens is out: a small lime note under the title
+    if let Some((v, _)) = crate::update::newer() {
+        let l = format!("FRAMELENS {v} IS OUT \u{b7} DOWNLOAD");
+        let w = p.width(&l, Face::Bold, 10.5) + 20.0;
+        p.fill(154.0 + 260.0, 24.0, w, 22.0, lime());
+        p.text(154.0 + 260.0, 24.0, w, 22.0, &l, Face::Bold, 10.5, 0x07090C, CENTRE);
+        p.hit(154.0 + 260.0, 24.0, w, 22.0, Act::UpdateGet);
+    }
     p.fill(32.0, 100.0, 1536.0, 1.0, LINE);
     // Sensors, Look and Place show your normal settings: save them to a game
     if tab <= 2 {
@@ -648,7 +774,21 @@ fn header(p: &mut P, tab: u8) {
                 None => ("These are your normal settings".to_string(), MUTED),
             }
         };
-        p.text(1568.0 - bw - 430.0, 16.0, 418.0, 30.0, &note, Face::Semi, 12.0, ncol, RIGHT);
+        // the running game's profile, ON or OFF, beside APPLY (ON uses it, OFF
+        // your normal settings; the profile is kept either way)
+        let mut right = 1568.0 - bw - 12.0;
+        let np = now_playing();
+        if let Some(pf) = (!np.exe.is_empty()).then(|| settings::profile_of(&np.exe)).flatten() {
+            p.fill(right, 20.0, 1.0, 22.0, LINE2);
+            right -= 12.0 + 104.0;
+            p.button(right, 16.0, 52.0, 30.0, "ON", pf.auto, 11.0, Act::ProfUse(pf.key.clone(), true));
+            p.button(right + 52.0, 16.0, 52.0, 30.0, "OFF", !pf.auto, 11.0, Act::ProfUse(pf.key.clone(), false));
+            let lw = p.width("PROFILE", Face::Semi, 11.0);
+            right -= 10.0 + lw;
+            p.text(right, 16.0, lw, 30.0, "PROFILE", Face::Semi, 11.0, MUTED, LEFT);
+            right -= 12.0;
+        }
+        p.text(right - 418.0, 16.0, 418.0, 30.0, &note, Face::Semi, 12.0, ncol, RIGHT);
     }
 }
 
@@ -696,40 +836,46 @@ fn tab_sensors(p: &mut P, st: &Settings, ed: &Editing) {
         p.text(966.0, 126.0, 260.0, 16.0, "TOTAL PLAYTIME", Face::Semi, 11.0, MUTED, LEFT);
         p.text(966.0, 141.0, 260.0, 24.0, &history::played(total), Face::Bold, 18.0, TEXT, LEFT);
         p.text(966.0, 163.0, 260.0, 16.0, &format!("This session {}", history::played(session)), Face::Medium, 11.5, MUTED, LEFT);
-        // the game's profile: ON uses it, OFF your normal settings (the profile is kept)
-        p.fill(1236.0, 128.0, 1.0, 46.0, LINE);
-        p.text(1258.0, 126.0, 290.0, 16.0, "GAME PROFILE", Face::Semi, 11.0, MUTED, LEFT);
-        match settings::profile_of(&np.exe) {
-            Some(pf) => {
-                p.button(1258.0, 144.0, 140.0, 30.0, "ON", pf.auto, 11.0, Act::ProfUse(pf.key.clone(), true));
-                p.button(1398.0, 144.0, 140.0, 30.0, "OFF", !pf.auto, 11.0, Act::ProfUse(pf.key.clone(), false));
-            }
-            None => {
-                p.fill(1258.0, 144.0, 140.0, 30.0, 0x161C24);
-                p.text(1258.0, 144.0, 140.0, 30.0, "ON", Face::Bold, 11.0, FAINT, CENTRE);
-                p.fill(1398.0, 144.0, 140.0, 30.0, 0x161C24);
-                p.text(1398.0, 144.0, 140.0, 30.0, "OFF", Face::Bold, 11.0, FAINT, CENTRE);
-                p.text(1360.0, 126.0, 178.0, 16.0, "No profile yet", Face::Medium, 11.0, FAINT, RIGHT);
-            }
-        }
     }
 
-    // one column per piece of hardware; CPU with Cooling, System with SSD
+    // one column per piece of hardware; CPU with SSD, System with Cooling
     let (gpu, cpu, ssd, _) = names3();
     let (gd, cd, sd) = details();
     let grp = |g: usize| -> Vec<usize> { (0..METRICS.len()).filter(|&i| METRICS[i].group == g).collect() };
-    let fans = {
-        let hw = crate::sensors::hardware().lock().unwrap().clone();
-        let _ = hw;
-        "AIO pump, radiator and case fans".to_string()
+    // only fans a tool has reported spinning, each under that tool's name;
+    // nothing listed when none can be detected
+    let fan_n = (0..crate::sensors::FAN_SLOTS).filter(|&k| crate::sensors::fan_name(k).is_some()).count();
+    let tool = crate::sensors::fan_source();
+    let fans = match (fan_n, tool) {
+        (0, _) => "No fans detected".to_string(),
+        (1, t) => format!("1 fan \u{b7} names from {t}"),
+        (n, t) => format!("{n} fans \u{b7} names from {t}"),
     };
+    let cooling: Vec<usize> = grp(4).into_iter()
+        .filter(|&i| settings::fan_slot(i).map_or(false, |k| crate::sensors::fan_name(k).is_some()))
+        .collect();
+    // a reading's sub-readings sit straight under it, and only while it's on
+    let st_on = |k: &str| st.on[settings::metric(k)];
+    let with_subs = |g: usize| -> Vec<usize> {
+        let base: Vec<usize> = grp(g).into_iter().filter(|&i| settings::parent_of(METRICS[i].key).is_none()).collect();
+        let mut out = Vec::new();
+        for i in base {
+            out.push(i);
+            if st_on(METRICS[i].key) {
+                out.extend((0..METRICS.len()).filter(|&j| settings::parent_of(METRICS[j].key) == Some(METRICS[i].key)));
+            }
+        }
+        out
+    };
+    let is_net = |i: &usize| matches!(METRICS[*i].key, "ping" | "jitter" | "loss");
     let cards: Vec<(usize, &str, String, String, Vec<usize>)> = vec![
-        (0, "FRAME", if np.game.is_empty() { "From PresentMon".into() } else { np.game.clone() }, "From PresentMon".into(), grp(0)),
-        (1, "GPU", gpu, gd, grp(1)),
-        (2, "CPU", cpu, cd, grp(2)),
-        (3, "SYSTEM", "This PC".into(), "RAM, power, network, the time".into(), grp(3)),
-        (2, "COOLING", "Fans and pump".into(), fans, grp(4)),
-        (3, "SSD", ssd, sd, grp(5)),
+        (0, "FRAME", "Frame timing".into(), "From PresentMon".into(), with_subs(0)),
+        (1, "GPU", gpu, gd, with_subs(1)),
+        (1, "NETWORK", "Connection".into(), "Ping, jitter and lost packets".into(), grp(3).into_iter().filter(is_net).collect()),
+        (2, "CPU", cpu, cd, with_subs(2)),
+        (3, "SYSTEM", "This PC".into(), "RAM, power and the time".into(), grp(3).into_iter().filter(|i| !is_net(i)).collect()),
+        (3, "COOLING", "Fans".into(), fans, cooling),
+        (2, "SSD", ssd, sd, grp(5)),
     ];
     let cw = (1536.0 - 42.0) / 4.0;
     let row_h = 42.0;
@@ -740,8 +886,8 @@ fn tab_sensors(p: &mut P, st: &Settings, ed: &Editing) {
     let on_k = |key: &str| st.on[settings::metric(key)];
     let block_h = |key: &str| -> f64 {
         let mut h = row_h;
-        let opts = matches!(key, "ft" | "cpu") || on_k(key);
-        if opts && matches!(key, "ft" | "fps" | "vram" | "ram" | "cpu_clk" | "cpu" | "anim" | "lat" | "gpu_clk") {
+        let opts = on_k(key);
+        if opts && matches!(key, "ft" | "fps" | "vram" | "ram" | "cpu_clk" | "cpu" | "anim" | "lat" | "gpu_clk" | "self") {
             h += 34.0;
         }
         if key == "ping" && on_k(key) {
@@ -750,11 +896,14 @@ fn tab_sensors(p: &mut P, st: &Settings, ed: &Editing) {
         if key == "sys_pwr" && on_k(key) {
             h += 34.0;
         }
-        if key == "ft" {
-            h += 34.0 + 22.0;
+        if key == "ft" && opts {
+            // the graph's status line, and the frame pacing panel's switch and
+            // how long (where the graph and the pacing panel go is on Place)
+            h += 22.0 + row_h + if st.pace_on { 34.0 } else { 0.0 };
         }
-        if key == "cpu" {
-            h += row_h + 34.0 * 2.0;
+        if key == "cpu" && opts {
+            // the thread panel's switch (how and where it shows is on Place)
+            h += row_h;
         }
         h
     };
@@ -801,21 +950,27 @@ fn tab_sensors(p: &mut P, st: &Settings, ed: &Editing) {
         let h = heights[ci_card];
         p.card(x, y, cw, h, CARD, LINE);
         p.fill(x, y, cw, 2.0, st.accent());
+        // the box beside the name: outlined in the maker's colour for the GPU
+        // and CPU (never changes with the accent), else in the accent
+        let brand = match *kind { "GPU" => crate::overlay::brand_bar(1), "CPU" => crate::overlay::brand_bar(2), _ => None };
+        let bc = brand.unwrap_or(lime());
         p.fill(x + 16.0, y + 19.0, 40.0, 40.0, 0x161D26);
-        p.fill(x + 30.0, y + 33.0, 12.0, 12.0, lime());
+        // solid and even on every side, whatever the window's zoom
+        p.outline(x + 16.0, y + 19.0, 40.0, 40.0, 2.0, bc);
+        p.fill(x + 30.0, y + 33.0, 12.0, 12.0, bc);
         p.text(x + 68.0, y + 12.0, cw - 80.0, 16.0, kind, Face::Semi, 11.0, MUTED, LEFT);
-        // the GPU and CPU names: a bar in the maker's colour in front
-        let bar = match *kind { "GPU" => crate::overlay::brand_bar(1), "CPU" => crate::overlay::brand_bar(2), _ => None };
-        let nx = match bar {
-            Some(b) => {
-                p.fill(x + 68.0, y + 30.0, 8.0, 16.0, b);
-                x + 68.0 + 15.0
-            }
-            None => x + 68.0,
-        };
-        p.text(nx, y + 27.0, cw - 12.0 - nx + x, 22.0, name, Face::Bold, 16.0, TEXT, LEFT);
+        p.text(x + 68.0, y + 27.0, cw - 80.0, 22.0, name, Face::Bold, 16.0, TEXT, LEFT);
         p.text(x + 68.0, y + 48.0, cw - 80.0, 18.0, detail, Face::Medium, 12.0, MUTED, LEFT);
         p.fill(x, y + 76.0, cw, 1.0, LINE);
+        // no fans detected: say what can report them, and list nothing
+        if items.is_empty() && *kind == "COOLING" {
+            p.text(x + 20.0, y + 90.0, cw - 40.0, 20.0, "Your fans show once one of these shares them:",
+                   Face::Medium, 12.0, MUTED, LEFT);
+            p.text(x + 20.0, y + 110.0, cw - 40.0, 20.0, "HWiNFO64 or AIDA64 (shared memory on),",
+                   Face::Medium, 12.0, FAINT, LEFT);
+            p.text(x + 20.0, y + 128.0, cw - 40.0, 20.0, "or LibreHardwareMonitor (web server on).",
+                   Face::Medium, 12.0, FAINT, LEFT);
+        }
         // which readings fit, from the scrolled-to one
         let mut body = h - 80.0 - 10.0;
         let hs: Vec<f64> = items.iter().map(|&i| block_h(METRICS[i].key)).collect();
@@ -834,17 +989,43 @@ fn tab_sensors(p: &mut P, st: &Settings, ed: &Editing) {
             body -= 24.0;
             last_first = fit_from(body);
         }
-        let first = firsts[ci_card.min(5)].min(last_first).min(items.len().saturating_sub(1));
-        firsts[ci_card.min(5)] = first;
-        let mut shown = 0usize;
-        let mut used = 0.0;
-        for k2 in first..items.len() {
-            if shown > 0 && used + hs[k2] > body + 0.5 {
-                break;
+        let mut first = firsts[ci_card.min(6)].min(last_first).min(items.len().saturating_sub(1));
+        let fits = |first: usize| {
+            let (mut shown, mut used) = (0usize, 0.0);
+            for k2 in first..items.len() {
+                if shown > 0 && used + hs[k2] > body + 0.5 {
+                    break;
+                }
+                used += hs[k2];
+                shown += 1;
             }
-            used += hs[k2];
-            shown += 1;
+            shown
+        };
+        let mut shown = fits(first);
+        if std::mem::take(&mut REVEAL.lock().unwrap()[ci_card.min(6)]) && first + shown < items.len() && first > 0 {
+            let k = first + shown;
+            let was = first - 1;
+            let mut f2 = was;
+            while k >= f2 + fits(f2) && f2 < k && f2 < last_first {
+                f2 += 1;
+            }
+            first = f2.max(first).min(last_first);
+            shown = fits(first);
         }
+        // the reading just ticked: scroll just enough that all of it shows
+        let keep = *KEEP_IN_VIEW.lock().unwrap();
+        if let Some(k) = keep.and_then(|m| items.iter().position(|&i| i == m)) {
+            if k < first {
+                first = k;
+            }
+            while k >= first + shown && first < k {
+                first += 1;
+                shown = fits(first);
+            }
+            shown = fits(first);
+            *KEEP_IN_VIEW.lock().unwrap() = None;
+        }
+        firsts[ci_card.min(6)] = first;
         if last_first > 0 {
             // the whole box scrolls with the wheel, heading and foot included
             p.wheel(x, y, cw, h, Act::CardScroll(ci_card as u8, 1), row_h);
@@ -854,6 +1035,10 @@ fn tab_sensors(p: &mut P, st: &Settings, ed: &Editing) {
         for &i in items.iter().skip(first).take(shown) {
             let m = &METRICS[i];
             let on = st.on[i];
+            // a sub-reading sits indented under the one it belongs to
+            let ind = if settings::parent_of(m.key).is_some() { 24.0 } else { 0.0 };
+            let x = x + ind;
+            let cw = cw - ind;
             p.tick(x + 16.0, ry + 12.0, 18.0, on);
             // cleaner: the source line only when the reading needs something
             // (where each reading comes from is in App settings, Sources)
@@ -884,17 +1069,17 @@ fn tab_sensors(p: &mut P, st: &Settings, ed: &Editing) {
                 else { "estimate \u{b7} add your idle watts below".to_string() }
             } else { src };
             if needs {
-                p.text(x + 44.0, ry + 2.0, cw - 170.0, 22.0, m.full, Face::Semi, 14.0, if on { TEXT } else { MUTED }, LEFT);
+                p.text(x + 44.0, ry + 2.0, cw - 170.0, 22.0, &settings::metric_full(i), Face::Semi, 14.0, if on { TEXT } else { MUTED }, LEFT);
                 p.text(x + 44.0, ry + 21.0, cw - 170.0, 16.0, &src, Face::Medium, 11.0, FAINT, LEFT);
             } else {
-                p.text(x + 44.0, ry, cw - 170.0, row_h, m.full, Face::Semi, 14.0, if on { TEXT } else { MUTED }, LEFT);
+                p.text(x + 44.0, ry, cw - 170.0, row_h, &settings::metric_full(i), Face::Semi, 14.0, if on { TEXT } else { MUTED }, LEFT);
             }
             let v = value_text(m.key);
             p.text(x + cw - 140.0, ry, 124.0, row_h, &v, Face::Mono, 14.0, if on && v != "--" { m.colour } else { 0x4A5563 }, RIGHT);
             p.fill(x + 16.0, ry + row_h - 1.0, cw - 32.0, 1.0, LINE3);
             p.hit(x + 10.0, ry, cw - 20.0, row_h, Act::Metric(i));
             ry += row_h;
-            let opts = matches!(m.key, "ft" | "cpu") || on;
+            let opts = on;
             if opts && m.key == "gpu_clk" {
                 // why the clock is held back, in place of MHz (NVIDIA's own reasons)
                 p.tick(x + 44.0, ry + 9.0, 16.0, st.clk_why);
@@ -944,12 +1129,13 @@ fn tab_sensors(p: &mut P, st: &Settings, ed: &Editing) {
             // show as: two tick boxes under some readings
             let sub: Option<(&str, &str, bool, bool, Act, Act)> = if !opts { None } else { match m.key {
                 "ft" => Some(("NUMBER", "GRAPH", st.ft_number, st.ftg_on, Act::FtNumber, Act::FtgOn)),
-                "fps" => Some(("FG TAG", "REAL FPS", st.fg_tag, st.real_fps, Act::FgTag, Act::RealFps)),
+                "fps" => Some(("TECH TAG", "REAL FPS", st.fg_tag, st.real_fps, Act::FgTag, Act::RealFps)),
                 "anim" => Some(("REAL", "AVERAGE", st.anim_real, st.anim_avg, Act::AnimAs(false), Act::AnimAs(true))),
                 "cpu_clk" => Some(("FASTEST CORE", "AVERAGE", st.clk_fast, st.clk_avg, Act::ShowAs(6), Act::ShowAs(7))),
                 "cpu" => Some(("PERCENT", "EACH THREAD", !st.cpu_threads, st.cpu_threads, Act::CpuAs(false), Act::CpuAs(true))),
                 "vram" => Some(("GB", "%", st.vram_gb, st.vram_pct, Act::ShowAs(2), Act::ShowAs(3))),
                 "ram" => Some(("GB", "%", st.ram_gb, st.ram_pct, Act::ShowAs(4), Act::ShowAs(5))),
+                "self" => Some(("MB", "CPU %", st.self_mb, st.self_cpu, Act::ShowAs(8), Act::ShowAs(9))),
                 _ => None,
             } };
             if let Some((a, b, on_a, on_b, act_a, act_b)) = sub {
@@ -978,55 +1164,47 @@ fn tab_sensors(p: &mut P, st: &Settings, ed: &Editing) {
                 p.fill(x + 16.0, ry + 33.0, cw - 32.0, 1.0, LINE3);
                 ry += 34.0;
             }
-            if m.key == "cpu" {
-                // the thread panel: each thread's clock and use, its own panel and spot
+            if m.key == "cpu" && opts {
+                // the thread panel: each thread's clock and use (how and where
+                // it shows is on the Place tab)
                 let on = st.thr_panel;
                 p.tick(x + 16.0, ry + 12.0, 18.0, on);
                 p.text(x + 44.0, ry + 2.0, cw - 60.0, 22.0, "Thread panel", Face::Semi, 14.0, if on { TEXT } else { MUTED }, LEFT);
-                p.text(x + 44.0, ry + 21.0, cw - 60.0, 16.0, "Each thread's clock and use \u{b7} Windows", Face::Medium, 11.0, FAINT, LEFT);
+                p.text(x + 44.0, ry + 21.0, cw - 60.0, 16.0, "Each thread's clock and use \u{b7} placed on the Place tab", Face::Medium, 11.0, FAINT, LEFT);
                 p.fill(x + 16.0, ry + row_h - 1.0, cw - 32.0, 1.0, LINE3);
                 p.hit(x + 10.0, ry, cw - 20.0, row_h, Act::ThrPanel);
                 ry += row_h;
-                let tc = if on { TEXT } else { MUTED };
-                p.text(x + 44.0, ry, 80.0, 34.0, "SHOW", Face::Semi, 12.0, MUTED, LEFT);
-                p.tick(x + 120.0, ry + 9.0, 16.0, !st.thr_across);
-                p.text(x + 142.0, ry, 80.0, 34.0, "DOWN", Face::Semi, 12.0, tc, LEFT);
-                p.hit(x + 116.0, ry, 90.0, 34.0, Act::ThrAcross(false));
-                p.tick(x + 222.0, ry + 9.0, 16.0, st.thr_across);
-                p.text(x + 244.0, ry, 90.0, 34.0, "ACROSS", Face::Semi, 12.0, tc, LEFT);
-                p.hit(x + 218.0, ry, 110.0, 34.0, Act::ThrAcross(true));
-                p.fill(x + 16.0, ry + 33.0, cw - 32.0, 1.0, LINE3);
-                ry += 34.0;
-                p.text(x + 44.0, ry, 80.0, 34.0, "SPOT", Face::Semi, 12.0, MUTED, LEFT);
-                let si = st.thr_spot.clamp(0, 8);
-                let (sx, sw) = (x + 120.0, cw - 120.0 - 16.0);
-                p.button(sx, ry + 5.0, 26.0, 24.0, "<", false, 12.0, Act::ThrSpot(si - 1));
-                p.fill(sx + 30.0, ry + 5.0, sw - 60.0, 24.0, 0x0A0D11);
-                p.border(sx + 30.0, ry + 5.0, sw - 60.0, 24.0, LINE2);
-                p.text(sx + 30.0, ry + 5.0, sw - 60.0, 24.0, &PLACES[si as usize].to_uppercase(), Face::Semi, 10.5,
-                       if on { lime() } else { MUTED }, CENTRE);
-                p.button(sx + sw - 26.0, ry + 5.0, 26.0, 24.0, ">", false, 12.0, Act::ThrSpot(si + 1));
-                p.fill(x + 16.0, ry + 33.0, cw - 32.0, 1.0, LINE3);
-                ry += 34.0;
             }
-            if m.key == "ft" {
-                // the frame time graph's panel: where it sits among the others
-                p.text(x + 44.0, ry, 80.0, 34.0, "PANEL", Face::Semi, 12.0, MUTED, LEFT);
-                let slots = ["FIRST", "AFTER FRAME", "AFTER GPU", "AFTER CPU", "AFTER SYSTEM", "AFTER COOLING", "AFTER SSD"];
-                let si = st.ftg_slot.clamp(0, 6);
-                let (sx, sw) = (x + 120.0, cw - 120.0 - 16.0);
-                p.button(sx, ry + 5.0, 26.0, 24.0, "<", false, 12.0, Act::FtgSlot((si - 1).max(0)));
-                p.fill(sx + 30.0, ry + 5.0, sw - 60.0, 24.0, 0x0A0D11);
-                p.border(sx + 30.0, ry + 5.0, sw - 60.0, 24.0, LINE2);
-                p.text(sx + 30.0, ry + 5.0, sw - 60.0, 24.0, slots[si as usize], Face::Semi, 10.5,
-                       if st.ftg_on { lime() } else { MUTED }, CENTRE);
-                p.button(sx + sw - 26.0, ry + 5.0, 26.0, 24.0, ">", false, 12.0, Act::FtgSlot((si + 1).min(6)));
+            if m.key == "ft" && opts {
+                // where the graph's figures come from (RTSS only); its panel is placed on Place
+                let status = crate::overlay::ftg_status(st);
+                // a problem first; otherwise where its panel is placed
+                let line = if status.contains("not") || status.contains("start") { format!("Graph: {status}") } else { format!("Graph: {status} \u{b7} placed on the Place tab") };
+                p.text(x + 44.0, ry, cw - 60.0, 22.0, &line, Face::Medium, 11.0, FAINT, LEFT);
+                ry += 22.0;
+                // the frame pacing panel: FPS, frame time and latency on one timeline
+                let on = st.pace_on;
+                p.tick(x + 16.0, ry + 12.0, 18.0, on);
+                p.text(x + 44.0, ry + 2.0, cw - 60.0, 22.0, "Frame pacing panel", Face::Semi, 14.0, if on { TEXT } else { MUTED }, LEFT);
+                p.text(x + 44.0, ry + 21.0, cw - 60.0, 16.0, "FPS, frame time and latency on one timeline", Face::Medium, 11.0, FAINT, LEFT);
+                p.fill(x + 16.0, ry + row_h - 1.0, cw - 32.0, 1.0, LINE3);
+                p.hit(x + 10.0, ry, cw - 20.0, row_h, Act::PaceOn);
+                ry += row_h;
+                // how long it shows: only while the panel is on
+                if on {
+                let tc = TEXT;
+                p.text(x + 44.0, ry, 80.0, 34.0, "SHOW", Face::Semi, 12.0, MUTED, LEFT);
+                let mut bx = x + 120.0;
+                for m in [1, 2, 5] {
+                    p.tick(bx, ry + 9.0, 16.0, st.pace_mins == m);
+                    let l = format!("{m} MIN");
+                    p.text(bx + 22.0, ry, 60.0, 34.0, &l, Face::Semi, 12.0, tc, LEFT);
+                    p.hit(bx - 4.0, ry, 80.0, 34.0, Act::PaceMins(m));
+                    bx += 84.0;
+                }
                 p.fill(x + 16.0, ry + 33.0, cw - 32.0, 1.0, LINE3);
                 ry += 34.0;
-                // where the graph's figures come from (RTSS only)
-                let status = crate::overlay::ftg_status(st);
-                p.text(x + 44.0, ry, cw - 60.0, 22.0, &format!("Graph: {status}"), Face::Medium, 11.0, FAINT, LEFT);
-                ry += 22.0;
+                }
             }
         }
         if last_first > 0 {
@@ -1262,9 +1440,9 @@ fn tab_look(p: &mut P, st: &Settings) {
     group_head(p, tx, y, "TEXT AND SIZE");
     let cy = y + 20.0;
     let edge_lines = any_plain;
-    let ch: f64 = if edge_lines { 164.0 } else { 124.0 };
+    let ch: f64 = if edge_lines { 204.0 } else { 164.0 };
     let has_note = !themed.is_empty();
-    let th_ = if has_note { 188.0 } else { 136.0 };
+    let th_ = if has_note { 232.0 } else { 180.0 };
     let bh = ch.max(th_);
     p.fill(cx, cy, hw, bh, CARD);
     p.border(cx, cy, hw, bh, LINE);
@@ -1295,10 +1473,19 @@ fn tab_look(p: &mut P, st: &Settings) {
             p.button(bx, cy + 112.0, bw, 28.0, l, st.edge_lines == j as i32, 10.5, Act::EdgeLines(j as i32));
         }
     }
+    // the settings window's own look (the overlay keeps its styles)
+    let wy = cy + if edge_lines { 152.0 } else { 112.0 };
+    row(p, cx + 14.0, wy, "WINDOW THEME");
+    let ui_t = settings::get_normal().ui_theme;
+    for (j, l) in ["DARK", "LIGHT", "FOLLOW WINDOWS"].iter().enumerate() {
+        let bw = [70.0, 70.0, 140.0][j];
+        let bx = cx + 124.0 + [0.0, 74.0, 148.0][j];
+        p.button(bx, wy, bw, 28.0, l, ui_t == j as i32, 10.5, Act::UiTheme(j as i32));
+    }
     // text and size
     p.fill(tx, cy, hw, bh, CARD);
     p.border(tx, cy, hw, bh, LINE);
-    p.heading(tx + 14.0, cy + 12.0, "OVERLAY FONT \u{b7} this window always uses Bahnschrift");
+    p.heading(tx + 14.0, cy + 12.0, "OVERLAY FONT");
     let n = settings::FONTS.len() as i32;
     let cur = st.font.clamp(0, n - 1);
     let (label, name) = settings::FONTS[cur as usize];
@@ -1324,14 +1511,14 @@ fn tab_look(p: &mut P, st: &Settings) {
     p.off = None;
     let mut ty = cy + 72.0;
     if has_note {
-        let who = if themed.len() == 1 && !mixing { format!("{} uses its own fonts", STYLES[themed[0] as usize]) }
-                  else { "Themed sections use their own fonts".to_string() };
-        let tail = if st.font_figures { ": your font is used for the figures." } else { ", so the font above only applies with the tick below." };
+        let who = if themed.len() == 1 && !mixing { format!("{} has its own fonts", STYLES[themed[0] as usize]) }
+                  else { "Themed sections have their own fonts".to_string() };
+        let tail = if st.font_figures { ": yours is used for the figures." } else { ": tick below to use yours." };
         p.text(fxx, ty, fw, 18.0, &format!("{who}{tail}"), Face::Medium, 11.5, AMBER, LEFT);
         ty += 24.0;
         p.tick(fxx, ty + 2.0, 14.0, st.font_figures);
         p.text(fxx + 22.0, ty - 2.0, fw - 22.0, 22.0, "Use my font for figures", Face::Semi, 12.5, TEXT, LEFT);
-        p.text(fxx + 22.0, ty + 16.0, fw - 22.0, 18.0, "The style keeps its headings and FPS; readings and names use your font.", Face::Medium, 11.0, FAINT, LEFT);
+        p.text(fxx + 22.0, ty + 16.0, fw - 22.0, 18.0, "Headings and FPS keep the style's font.", Face::Medium, 11.0, FAINT, LEFT);
         p.hit(fxx - 4.0, ty - 4.0, fw, 40.0, Act::FontFigures);
         ty += 44.0;
     }
@@ -1343,12 +1530,27 @@ fn tab_look(p: &mut P, st: &Settings) {
         p.text(x, ty, sl_w, 18.0, &format!("{v}%"), Face::Mono, 11.5, lime(), RIGHT);
         p.slider(x, ty + 30.0, sl_w, v, lo, hi, sl);
     }
+    // units (was its own page in App settings): the superscript button shows what it does
+    let uy = ty + 54.0;
+    p.fill(fxx, uy - 8.0, fw, 1.0, 0x161C24);
+    p.text(fxx, uy, 100.0, 28.0, "UNITS", Face::Semi, 10.5, MUTED, LEFT);
+    let ubw = ((fw - 100.0 - 6.0) / 2.0).min(170.0);
+    p.button(fxx + 100.0, uy, ubw, 28.0, "NORMAL \u{b7} 7.0 ms", !st.units_sup, 10.5, Act::UnitsSup(false));
+    let bx = fxx + 106.0 + ubw;
+    p.button(bx, uy, ubw, 28.0, "", st.units_sup, 10.5, Act::UnitsSup(true));
+    let ink_c = if st.units_sup { ink() } else { TEXT };
+    let ulw = p.width("SUPERSCRIPT \u{b7} 7.0", Face::Bold, 10.5);
+    let uuw = p.width("ms", Face::Bold, 7.0);
+    let usx = bx + (ubw - ulw - uuw - 2.0) / 2.0;
+    p.text(usx, uy, ulw + 2.0, 28.0, "SUPERSCRIPT \u{b7} 7.0", Face::Bold, 10.5, ink_c, LEFT);
+    p.text(usx + ulw + 2.0, uy - 4.0, uuw + 2.0, 28.0, "ms", Face::Bold, 7.0, ink_c, LEFT);
 
     prof_mark("panel");
     // ---- PANEL, in the side column: only what applies ----
     group_head(p, sx, 106.0, "PANEL");
     let mut py = 126.0;
-    let rows_n = if st.background == 2 { 4.0 } else { 5.0 };
+    let edge_row = st.style_all == 5;
+    let rows_n = if st.background == 2 { 4.0 } else { 5.0 } + if edge_row { 1.0 } else { 0.0 };
     let pch = 16.0 + rows_n * 50.0;
     p.fill(sx, py, sw_, pch, CARD);
     p.border(sx, py, sw_, pch, LINE);
@@ -1375,6 +1577,11 @@ fn tab_look(p: &mut P, st: &Settings) {
     py += 50.0;
     seg(p, py, "HARDWARE NAMES", &[("FULL", st.hw_names == 0, Act::HwNames(0)), ("SHORT", st.hw_names == 1, Act::HwNames(1)), ("GPU/CPU", st.hw_names == 2, Act::HwNames(2))]);
     py += 50.0;
+    // No panel: a soft shadow or a thin outline round the text
+    if edge_row {
+        seg(p, py, "TEXT EDGE", &[("SHADOW", !st.outline, Act::Outline(false)), ("OUTLINE", st.outline, Act::Outline(true))]);
+        py += 50.0;
+    }
     p.text(sx, py + 8.0, sw_, 36.0, "Frame panel order and FPS beside the other figures are on the Place tab.", Face::Medium, 11.0, FAINT, LEFT);
 
     prof_mark("preview_start");
@@ -1615,10 +1822,39 @@ fn tab_place(p: &mut P, st: &Settings, ed: &Editing) {
     let hw = (w - 36.0) / 2.0;
     p.button(x + 16.0, y + 38.0, hw, 34.0, "VERTICAL", !st.horizontal, 13.0, Act::Horizontal(false));
     p.button(x + 20.0 + hw, y + 38.0, hw, 34.0, "HORIZONTAL", st.horizontal, 13.0, Act::Horizontal(true));
-    // arrangement: where the frame panel sits, and the FPS beside the figures
-    y += 94.0;
-    p.fill(x, y, w, 132.0, CARD);
-    p.border(x, y, w, 132.0, LINE);
+    // the thread panel: how and where it shows (its switch is in Sensors, CPU)
+    y += 82.0 + 12.0;
+    p.fill(x, y, w, 128.0, CARD);
+    p.border(x, y, w, 128.0, LINE);
+    p.heading(x + 16.0, y + 12.0, "THREAD PANEL");
+    let thr = st.thr_panel && st.on[settings::metric("cpu")];
+    p.text(x + w - 316.0, y + 10.0, 300.0, 20.0, if thr { "on" } else { "off \u{b7} tick it in Sensors, CPU" },
+           Face::Medium, 11.0, if thr { MUTED } else { FAINT }, RIGHT);
+    if !thr {
+        p.off = Some("The thread panel is off: tick it in Sensors, under CPU".into());
+    } else if !st.horizontal {
+        p.off = Some("In the vertical layout the thread panel sits in the CPU box: SHOW and SPOT are for the horizontal layout".into());
+    }
+    let hw2 = (w - 96.0 - 16.0 - 6.0) / 2.0;
+    p.text(x + 16.0, y + 38.0, 80.0, 34.0, "SHOW", Face::Semi, 11.0, MUTED, LEFT);
+    p.button(x + 96.0, y + 38.0, hw2, 34.0, "DOWN", !st.thr_across, 12.0, Act::ThrAcross(false));
+    p.button(x + 102.0 + hw2, y + 38.0, hw2, 34.0, "ACROSS", st.thr_across, 12.0, Act::ThrAcross(true));
+    p.text(x + 16.0, y + 82.0, 80.0, 34.0, "SPOT", Face::Semi, 11.0, MUTED, LEFT);
+    let si = st.thr_spot.clamp(0, 8);
+    let sw3 = w - 96.0 - 16.0;
+    p.button(x + 96.0, y + 82.0, 34.0, 34.0, "<", false, 13.0, Act::ThrSpot(si - 1));
+    p.fill(x + 134.0, y + 82.0, sw3 - 76.0, 34.0, 0x0A0D11);
+    p.border(x + 134.0, y + 82.0, sw3 - 76.0, 34.0, LINE2);
+    p.text(x + 134.0, y + 82.0, sw3 - 76.0, 34.0, &PLACES[si as usize].to_uppercase(), Face::Semi, 12.0, if thr && p.off.is_none() { lime() } else { MUTED }, CENTRE);
+    p.button(x + 96.0 + sw3 - 34.0, y + 82.0, 34.0, 34.0, ">", false, 13.0, Act::ThrSpot(si + 1));
+    p.off = None;
+    // below the screen, side by side: the arrangement and the frame pacing
+    // panel, so the right-hand column only says where the overlay goes
+    let _ = y;
+    let (x, w) = (32.0, 500.0);
+    let y = my + mh + 132.0;
+    p.fill(x, y, w, 178.0, CARD);
+    p.border(x, y, w, 178.0, LINE);
     p.heading(x + 16.0, y + 12.0, "ARRANGEMENT");
     p.text(x + 16.0, y + 36.0, 170.0, 34.0, "FRAME PANEL", Face::Semi, 11.0, MUTED, LEFT);
     let slots = ["FIRST", "AFTER GPU", "AFTER CPU", "AFTER SYSTEM", "AFTER COOLING", "LAST"];
@@ -1639,6 +1875,45 @@ fn tab_place(p: &mut P, st: &Settings, ed: &Editing) {
             p.button(bx + i as f64 * (w3 + 6.0), y + 82.0, w3, 34.0, l, st.fps_pos == i as i32, 12.0, Act::FpsPos(i as i32));
         }
     }
+    // the frame time graph's panel: where it sits among the others (its
+    // switch is in Sensors, Frame time)
+    p.text(x + 16.0, y + 128.0, 170.0, 34.0, "FRAME TIME GRAPH", Face::Semi, 11.0, MUTED, LEFT);
+    let g_on = st.ftg_on && st.on[settings::metric("ft")];
+    if !g_on {
+        p.off = Some("The frame time graph is off: tick GRAPH in Sensors, under Frame time".into());
+    }
+    let gslots = ["FIRST", "AFTER FRAME", "AFTER GPU", "AFTER CPU", "AFTER SYSTEM", "AFTER COOLING", "AFTER SSD"];
+    let gi = st.ftg_slot.clamp(0, 6);
+    p.button(bx, y + 128.0, 34.0, 34.0, "<", false, 13.0, Act::FtgSlot((gi - 1).max(0)));
+    p.fill(bx + 38.0, y + 128.0, bw - 76.0, 34.0, 0x0A0D11);
+    p.border(bx + 38.0, y + 128.0, bw - 76.0, 34.0, LINE2);
+    p.text(bx + 38.0, y + 128.0, bw - 76.0, 34.0, gslots[gi as usize], Face::Semi, 12.0, if g_on { lime() } else { MUTED }, CENTRE);
+    p.button(bx + bw - 34.0, y + 128.0, 34.0, 34.0, ">", false, 13.0, Act::FtgSlot((gi + 1).min(6)));
+    p.off = None;
+    // the frame pacing panel: its own size and spot
+    let (x, w) = (32.0 + 512.0, 500.0);
+    p.fill(x, y, w, 178.0, CARD);
+    p.border(x, y, w, 178.0, LINE);
+    p.heading(x + 16.0, y + 12.0, "FRAME PACING PANEL");
+    p.text(x + w - 316.0, y + 10.0, 300.0, 20.0, if st.pace_on { "on" } else { "off \u{b7} tick it in Sensors, Frame time" },
+           Face::Medium, 11.0, if st.pace_on { MUTED } else { FAINT }, RIGHT);
+    if !st.pace_on {
+        p.off = Some("The frame pacing panel is off: tick it in Sensors, under Frame time".into());
+    }
+    p.text(x + 16.0, y + 36.0, 80.0, 34.0, "SIZE", Face::Semi, 11.0, MUTED, LEFT);
+    let w4 = (w - 96.0 - 16.0 - 18.0) / 4.0;
+    for (i, l) in ["SMALL", "NORMAL", "LARGE", "XL"].iter().enumerate() {
+        p.button(x + 96.0 + i as f64 * (w4 + 6.0), y + 36.0, w4, 34.0, l, st.pace_size == i as i32, 12.0, Act::PaceSize(i as i32));
+    }
+    p.text(x + 16.0, y + 82.0, 80.0, 34.0, "SPOT", Face::Semi, 11.0, MUTED, LEFT);
+    let si = st.pace_spot.clamp(0, 8);
+    let sw2 = w - 96.0 - 16.0;
+    p.button(x + 96.0, y + 82.0, 34.0, 34.0, "<", false, 13.0, Act::PaceSpot((si + 8) % 9));
+    p.fill(x + 134.0, y + 82.0, sw2 - 76.0, 34.0, 0x0A0D11);
+    p.border(x + 134.0, y + 82.0, sw2 - 76.0, 34.0, LINE2);
+    p.text(x + 134.0, y + 82.0, sw2 - 76.0, 34.0, &PLACES[si as usize].to_uppercase(), Face::Semi, 12.0, if st.pace_on { lime() } else { MUTED }, CENTRE);
+    p.button(x + 96.0 + sw2 - 34.0, y + 82.0, 34.0, 34.0, ">", false, 13.0, Act::PaceSpot((si + 1) % 9));
+    p.off = None;
     let _ = (y, ed);
 }
 
@@ -1888,7 +2163,8 @@ fn sources_table(p: &mut P, st: &Settings, x0: f64, ty: f64, tw: f64) {
         ("CPU power", "cpu_pwr", &["hwinfo", "afterburner"]),
         ("GPU clocks and fan", "gpu_clk", &["hwinfo", "nvidia"]),
         ("Graphics card power cables", "pin16v", &["hwinfo"]),
-        ("CPU clock; pump and fans", "pump", &["hwinfo"]),
+        ("CPU clock", "cpu_clk", &["hwinfo"]),
+        ("Fans", "fan1", &["hwinfo", "aida64", "lhm"]),
         ("RAM temp, read and write", "ram_t", &["hwinfo"]),
         ("Busiest thread, free space, clock", "cpu_max", &[]),
         ("CPU utilisation, RAM", "cpu", &[]),
@@ -1914,6 +2190,10 @@ fn sources_table(p: &mut P, st: &Settings, x0: f64, ty: f64, tw: f64) {
         let backup = if *key == "ftg" {
             // RTSS only: nothing takes over
             if src == "RTSS" { "nothing else (RTSS only)".to_string() } else { "start RTSS to see the graph".to_string() }
+        } else if *key == "fan1" {
+            // the fans: HWiNFO first, then the other two tools, always in that order
+            let others: Vec<&str> = ["HWiNFO64", "AIDA64", "LibreHardwareMonitor"].into_iter().filter(|n| *n != src.as_str()).collect();
+            others.join(", then ")
         } else if can.is_empty() {
             if *key == "fps" {
                 // PresentMon works out animation error from when each frame starts,
@@ -2134,11 +2414,180 @@ fn hw_log_card(p: &mut P, x: f64, y: f64, w: f64) {
 
 // ---- the window ------------------------------------------------------------------
 
+const WIN_STYLE: u32 = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_THICKFRAME;
+
+/// How big this window is drawn (k: the mockup's 1600 × 960 to pixels) and
+/// how tall it can be on its screen. Its size choice, the screen's scaling
+/// and the screen decide: NORMAL never goes below 85% just to fit a short
+/// screen (it scrolls instead), LARGE goes by width alone.
+fn win_k(h: HWND) -> (f64, i32) {
+    use windows_sys::Win32::UI::HiDpi::{GetDpiForWindow, AdjustWindowRectExForDpi};
+    unsafe {
+        let mon = if h.is_null() { MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY) } else { MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST) };
+        let mut mi: MONITORINFO = std::mem::zeroed();
+        mi.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+        GetMonitorInfoW(mon, &mut mi);
+        let wk = mi.rcWork;
+        let dpi_raw = if h.is_null() { GetDpiForSystem() } else { GetDpiForWindow(h) }.max(96);
+        let dpi = dpi_raw as f64 / 96.0;
+        // the frame round the window
+        let mut fr = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+        AdjustWindowRectExForDpi(&mut fr, WIN_STYLE, 0, 0, dpi_raw);
+        let (fw, fh) = ((fr.right - fr.left) as f64, (fr.bottom - fr.top) as f64);
+        let (sw, sh) = ((wk.right - wk.left) as f64 - fw, (wk.bottom - wk.top) as f64 - fh);
+        let by_dpi = 0.85 * 1.25 * dpi;
+        let fit_w = sw * 0.97 / 1600.0;
+        let fit_h = sh * 0.97 / 960.0;
+        let k = match settings::get_normal().win_size {
+            0 => by_dpi.min(fit_w).min(fit_h) * 0.85,
+            2 => (by_dpi * 1.2).min(fit_w),
+            _ => by_dpi.min(fit_w).min(fit_h.max(0.85)),
+        }.max(0.5);
+        let view_h = ((960.0 * k).round() as i32).min(sh as i32);
+        (k, view_h)
+    }
+}
+
+/// Size the window for its screen and size choice (and draw it again).
+fn win_fit(_resize: bool) {
+    let h = UI.with(|u| u.borrow().hwnd);
+    if h.is_null() {
+        return;
+    }
+    let (k, view_h) = win_k(h);
+    UI.with(|u| {
+        let mut ui = u.borrow_mut();
+        ui.k = k;
+        ui.cv = None;
+        ui.tall = None;
+        ui.view_h = view_h;
+        ui.wy = 0;
+    });
+    unsafe {
+        let dpi = windows_sys::Win32::UI::HiDpi::GetDpiForWindow(h).max(96);
+        let mut r = RECT { left: 0, top: 0, right: (1600.0 * k).round() as i32, bottom: view_h };
+        windows_sys::Win32::UI::HiDpi::AdjustWindowRectExForDpi(&mut r, WIN_STYLE, 0, 0, dpi);
+        let (w, wh) = (r.right - r.left, r.bottom - r.top);
+        // keep it on its screen
+        let mut wr = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+        GetWindowRect(h, &mut wr);
+        let mut mi: MONITORINFO = std::mem::zeroed();
+        mi.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+        GetMonitorInfoW(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &mut mi);
+        let wk = mi.rcWork;
+        let x = wr.left.min(wk.right - w).max(wk.left);
+        let y = wr.top.min(wk.bottom - wh).max(wk.top);
+        SetWindowPos(h, null_mut(), x, y, w, wh, SWP_NOZORDER | SWP_NOACTIVATE);
+    }
+    redraw();
+}
+
+/// How far down the window is scrolled (pixels).
+fn win_y() -> i32 {
+    UI.with(|u| u.borrow().wy)
+}
+
+/// Scroll the window by `dy` pixels (0: just keep it in range).
+fn win_scroll(dy: f64) {
+    let h = UI.with(|u| {
+        let mut ui = u.borrow_mut();
+        let full = (960.0 * ui.k).round() as i32;
+        let max = (full - ui.view_h).max(0);
+        let ny = ((ui.wy as f64 + dy * ui.k).round() as i32).clamp(0, max);
+        let moved = ny != ui.wy;
+        ui.wy = ny;
+        if moved { ui.hwnd } else { null_mut() }
+    });
+    if !h.is_null() {
+        unsafe { InvalidateRect(h, null(), 0) };
+    }
+}
+
+/// The tab is scrolled as far as it goes that way (n = 1 down, -1 up).
+fn tab_at_end(n: i32) -> bool {
+    UI.with(|u| {
+        let ui = u.borrow();
+        let t = ui.tab as usize;
+        if n < 0 {
+            ui.scroll[t] <= 0.0
+        } else {
+            // as in render_tab: the tab's content against the window's foot
+            ui.tab_h[t] <= 938.0 || ui.scroll[t] >= (ui.tab_h[t] + 16.0 - 928.0).max(0.0) - 1.0
+        }
+    })
+}
+
 fn render(ui: &mut Ui) {
     render_tab(ui);
+    if history::view().lock().unwrap().anim.is_some() && !ui.hwnd.is_null() {
+        unsafe { SetTimer(ui.hwnd, ANIM_TIMER, 15, None) };
+    }
     draw_apply(ui);
     draw_hw_notice(ui);
     draw_why(ui);
+    draw_confirm(ui);
+}
+
+/// The "apply these settings?" pop-up: title, what happens, what gets saved, and the action on yes.
+struct Confirm {
+    title: String,
+    body: String,
+    chips: Vec<String>,
+    ok: String,
+    act: Act,
+}
+static CONFIRM: std::sync::Mutex<Option<Confirm>> = std::sync::Mutex::new(None);
+
+fn ask(title: String, body: String, chips: Vec<String>, ok: String, act: Act) {
+    *CONFIRM.lock().unwrap() = Some(Confirm { title, body, chips, ok, act });
+}
+
+fn draw_confirm(ui: &mut Ui) {
+    let Some((title, body, list, ok, act)) = CONFIRM.lock().unwrap().as_ref()
+        .map(|c| (c.title.clone(), c.body.clone(), c.chips.clone(), c.ok.clone(), c.act.clone())) else { return };
+    let Some(mut cv) = ui.cv.take() else { return };
+    let k = ui.k;
+    {
+        let mut p = P { cv: &mut cv, k, hits: &mut ui.hits, maxy: 0.0, off: None };
+        // a click outside is a no
+        p.hit(0.0, 0.0, 1600.0, 960.0, Act::ConfirmNo);
+        p.fill_a(0.0, 0.0, 1600.0, 960.0, 0x000000, 0.55);
+        let (w, x) = (520.0, (1600.0 - 520.0) / 2.0);
+        let lines = wrap_lines(&mut p, &body, Face::Medium, 12.5, w - 48.0);
+        // measure the chips off screen first, so the box fits them
+        let ch = if list.is_empty() { 0.0 } else {
+            let (mut cx, mut rows) = (x + 24.0, 1.0);
+            for c in &list {
+                let cw = p.width(c, Face::Semi, 11.5) + 18.0;
+                if cx + cw > x + w - 24.0 && cx > x + 24.0 { cx = x + 24.0; rows += 1.0; }
+                cx += cw + 6.0;
+            }
+            22.0 + rows * 28.0 - 6.0 + 22.0
+        };
+        let h = 66.0 + lines.len() as f64 * 19.0 + 14.0 + ch + 70.0;
+        let y = ((960.0 - h) / 2.0).max(40.0);
+        p.fill(x - 6.0, y + 6.0, w + 12.0, h, 0x000000);
+        p.fill(x, y, w, h, 0x0B0F14);
+        p.border(x, y, w, h, lime());
+        p.hit(x, y, w, h, Act::Nothing);
+        p.text(x + 24.0, y + 20.0, w - 48.0, 26.0, &title, Face::Bold, 17.0, TEXT, LEFT);
+        let mut ry = y + 58.0;
+        for l in &lines {
+            p.text(x + 24.0, ry, w - 48.0, 19.0, l, Face::Medium, 12.5, MUTED, LEFT);
+            ry += 19.0;
+        }
+        ry += 14.0;
+        if !list.is_empty() {
+            p.text(x + 24.0, ry, w - 48.0, 16.0, "WHAT GETS SAVED", Face::Bold, 10.5, MUTED, LEFT);
+            chips(&mut p, x + 24.0, ry + 22.0, x + w - 24.0, &list);
+            ry += ch;
+        }
+        p.fill(x, ry, w, 1.0, LINE);
+        let ow = p.width(&ok, Face::Bold, 12.0) + 40.0;
+        p.button(x + w - 24.0 - ow, ry + 18.0, ow, 34.0, &ok, true, 12.0, act);
+        p.button(x + w - 24.0 - ow - 12.0 - 110.0, ry + 18.0, 110.0, 34.0, "DON'T APPLY", false, 12.0, Act::ConfirmNo);
+    }
+    ui.cv = Some(cv);
 }
 
 /// The note for a greyed control, for a few seconds after it's clicked.
@@ -2151,7 +2600,8 @@ fn draw_why(ui: &mut Ui) {
         let mut p = P { cv: &mut cv, k, hits: &mut ui.hits, maxy: 0.0, off: None };
         let w = p.width(&t, Face::Semi, 13.0) + 64.0;
         let x = (1600.0 - w) / 2.0;
-        let y = 870.0;
+        // just above the bottom of the part of the window in view
+        let y = if ui.view_h > 0 { (((ui.wy + ui.view_h) as f64 / k) - 90.0).min(870.0) } else { 870.0 };
         p.fill(x, y, w, 40.0, 0x1E1A10);
         p.border(x, y, w, 40.0, AMBER);
         p.fill(x, y, 4.0, 40.0, AMBER);
@@ -2159,6 +2609,33 @@ fn draw_why(ui: &mut Ui) {
         p.text(x + 40.0, y, w - 52.0, 40.0, &t, Face::Semi, 13.0, TEXT, LEFT);
     }
     ui.cv = Some(cv);
+}
+
+/// The settings window and dashboard in the light theme now.
+fn ui_light() -> bool {
+    match settings::get_normal().ui_theme {
+        1 => true,
+        2 => crate::patches::windows_light(),
+        _ => false,
+    }
+}
+
+/// The window's title bar follows the theme (dark or light), set only when it changes.
+fn tc_title(h: HWND, light: bool) {
+    static LAST: std::sync::Mutex<Option<(usize, bool)>> = std::sync::Mutex::new(None);
+    if h.is_null() {
+        return;
+    }
+    let mut l = LAST.lock().unwrap();
+    if *l == Some((h as usize, light)) {
+        return;
+    }
+    *l = Some((h as usize, light));
+    let dark: i32 = if light { 0 } else { 1 };
+    unsafe {
+        // DWMWA_USE_IMMERSIVE_DARK_MODE
+        windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute(h, 20, &dark as *const i32 as *const _, 4);
+    }
 }
 
 fn render_tab(ui: &mut Ui) {
@@ -2169,6 +2646,10 @@ fn render_tab(ui: &mut Ui) {
         Some(c) if c.w == w && c.h == h => c,
         _ => Canvas::new(w, h),
     };
+    let light = ui_light();
+    cv.light = light;
+    cv.cleartype = true;
+    tc_title(ui.hwnd, light);
     cv.clear(BG);
     ui.hits.clear();
     WHEEL.with(|z| z.borrow_mut().clear());
@@ -2179,6 +2660,9 @@ fn render_tab(ui: &mut Ui) {
         header(&mut p, ui.tab);
         p.text(32.0, 936.0, 600.0, 18.0, &format!("{APP} {VERSION} \u{b7} closing this window keeps the overlay running (tray icon by the clock)"),
                Face::Medium, 11.0, FAINT, LEFT);
+        if ui.tab == 0 {
+            hwinfo_note(&mut p, &st);
+        }
     }
     // the tab itself: drawn straight onto the window when it fits, or onto a
     // taller picture that the window shows part of, scrolled with the wheel
@@ -2197,6 +2681,8 @@ fn render_tab(ui: &mut Ui) {
         Canvas::new(1, 1)
     };
     let used = {
+        tcv.light = light;
+        tcv.cleartype = true;
         let target: &mut Canvas = if tall { tcv.clear(BG); &mut tcv } else { &mut cv };
         let mut p = P { cv: target, k, hits: &mut tab_hits, maxy: 0.0, off: None };
         // a game's profile on show: its highlights in the profile colour
@@ -2207,7 +2693,7 @@ fn render_tab(ui: &mut Ui) {
             1 => tab_look(&mut p, &st),
             2 => tab_place(&mut p, &st, &ui.edit),
             3 | 4 => {}
-            5 => tab_history(&mut p),
+            5 => tab_history(&mut p, &ui.edit),
             6 => tab_bench(&mut p, &st, &ui.edit),
             APP_TAB => tab_app(&mut p, &st, &ui.edit),
             _ => tab_games(&mut p, &st),
@@ -2312,6 +2798,9 @@ fn commit_edit(ui: &mut Ui) {
         Editing::BenchSearch(t) => {
             *BENCH_SEARCH.lock().unwrap() = t.trim().to_string();
         }
+        Editing::HistSearch(t) => {
+            *HIST_SEARCH.lock().unwrap() = t.trim().to_string();
+        }
         Editing::IdleW(t) => {
             // typed at the desktop: note the CPU and GPU draw now, so the rest of
             // the PC can be worked out (in a game it's learned at idle instead)
@@ -2415,6 +2904,7 @@ fn click(mx: i32, my: i32) {
                             | (Some(Act::EditIgnore), Editing::Ignore(..))
                             | (Some(Act::EditLabel), Editing::Label(..))
                             | (Some(Act::EditBenchSearch), Editing::BenchSearch(..))
+                            | (Some(Act::EditHistSearch), Editing::HistSearch(..))
                             | (Some(Act::EditIdleW), Editing::IdleW(..)));
         if ui.edit != Editing::None && !keep {
             commit_edit(&mut ui);
@@ -2541,6 +3031,7 @@ fn run_act_on(act: Act) {
             IGN_FIRST.store(v.max(0) as usize, std::sync::atomic::Ordering::Relaxed);
         }
         Act::Tab(t) => {
+            UI.with(|u| u.borrow_mut().wy = 0);
             *LOOK_GROUP.lock().unwrap() = None;
             BENCH_BIG.store(false, std::sync::atomic::Ordering::Relaxed);
             LOOK_BIG.store(false, std::sync::atomic::Ordering::Relaxed);
@@ -2567,6 +3058,7 @@ fn run_act_on(act: Act) {
             v.game = Some(k);
             v.sess = None;
             v.page = 0;
+            v.fitted.clear();
             v.del = false;
             v.note.clear();
             drop(v);
@@ -2584,13 +3076,17 @@ fn run_act_on(act: Act) {
             BENCH_PICK.lock().unwrap().clear();
             UI.with(|u| u.borrow_mut().tab = 6);
         }
-        Act::Metric(i) => settings::update(|s| s.on[i] = !s.on[i]),
+        Act::Metric(i) => {
+            settings::update(|s| s.on[i] = !s.on[i]);
+            // a reading that grows its options when ticked stays in view
+            *KEEP_IN_VIEW.lock().unwrap() = Some(i);
+        }
         Act::FtNumber => settings::update(|s| s.ft_number = !s.ft_number),
         // one of the two always stays ticked
         Act::CbSafe(v) => settings::update(|s| s.cb_safe = v),
         Act::BackupSave => crate::polish::export_backup(),
         Act::BackupLoad => crate::polish::import_backup(),
-        Act::UpdateCheck => crate::polish::check_update(),
+        Act::UpdateNow => crate::update::check_now(),
         Act::BenchImage => {
             let key = BENCH_SHOWN_KEY.lock().unwrap().clone();
             let picked = BENCH_PICK.lock().unwrap().clone();
@@ -2664,6 +3160,7 @@ fn run_act_on(act: Act) {
         }),
         Act::AppMenu => UI.with(|u| {
             let mut u = u.borrow_mut();
+            u.wy = 0;
             if u.tab == APP_TAB {
                 u.tab = LAST_TAB.load(std::sync::atomic::Ordering::Relaxed);
             } else {
@@ -2671,6 +3168,23 @@ fn run_act_on(act: Act) {
                 u.tab = APP_TAB;
             }
         }),
+        Act::OpenSources => {
+            UI.with(|u| {
+                let mut u = u.borrow_mut();
+                u.wy = 0;
+                if u.tab != APP_TAB {
+                    LAST_TAB.store(u.tab, std::sync::atomic::Ordering::Relaxed);
+                    u.tab = APP_TAB;
+                }
+                u.scroll[APP_TAB as usize] = 0.0;
+            });
+            APP_PAGE.store(8, std::sync::atomic::Ordering::Relaxed);
+        }
+        Act::HideNa => settings::update(|s| s.hide_na = !s.hide_na),
+        Act::WinSize(n) => {
+            settings::update(|s| s.win_size = n.clamp(0, 2));
+            win_fit(true);
+        }
         Act::AppPage(n) => {
             APP_PAGE.store(n, std::sync::atomic::Ordering::Relaxed);
             UI.with(|u| u.borrow_mut().scroll[APP_TAB as usize] = 0.0);
@@ -2724,6 +3238,8 @@ fn run_act_on(act: Act) {
                 4 => s.ram_gb = !s.ram_gb || !s.ram_pct,
                 5 => s.ram_pct = !s.ram_pct || !s.ram_gb,
                 6 => s.clk_fast = !s.clk_fast || !s.clk_avg,
+                8 => s.self_mb = !s.self_mb || !s.self_cpu,
+                9 => s.self_cpu = !s.self_cpu || !s.self_mb,
                 _ => s.clk_avg = !s.clk_avg || !s.clk_fast,
             }
         }),
@@ -2737,8 +3253,11 @@ fn run_act_on(act: Act) {
         Act::ThrPanel => settings::update(|s| s.thr_panel = !s.thr_panel),
         Act::CardScroll(c, n) => {
             let mut f = CARD_FIRST.lock().unwrap();
-            let i = (c as usize).min(5);
+            let i = (c as usize).min(6);
             f[i] = (f[i] as i32 + n).max(0) as usize;
+            if n > 0 {
+                REVEAL.lock().unwrap()[i] = true;
+            }
         }
         Act::ThrAcross(a) => settings::update(|s| s.thr_across = a),
         Act::ThrSpot(i) => settings::update(|s| s.thr_spot = i.rem_euclid(9)),
@@ -2788,10 +3307,178 @@ fn run_act_on(act: Act) {
             v.game = Some(k);
             v.sess = None;
             v.page = 0;
+            v.fitted.clear();
             v.del = false;
             v.note.clear();
         }
-        Act::HistRange(r) => history::view().lock().unwrap().range = r,
+        Act::Noop => {}
+        Act::DashOpen => dash_open(),
+        Act::Outline(o) => settings::update(|s| s.outline = o),
+        Act::DashOn => {
+            settings::update(|s| s.dash = !s.dash);
+            if !settings::get_normal().dash {
+                dash_close();
+            }
+        }
+        Act::DashEdit => DASH.with(|d| {
+            let mut d = d.borrow_mut();
+            d.edit = !d.edit;
+            d.pick = None;
+        }),
+        Act::DashDim => DASH.with(|d| {
+            let mut d = d.borrow_mut();
+            d.dim = !d.dim;
+        }),
+        Act::DashFull => {
+            let h = DASH.with(|d| d.borrow().hwnd);
+            if !h.is_null() {
+                unsafe { dash_full(h) };
+            }
+        }
+        Act::DashTick(i) => settings::update(|s| {
+            if let Some(v) = s.dash_on.get_mut(i) {
+                *v = !*v;
+            }
+        }),
+        Act::DashPick(i) => DASH.with(|d| {
+            let mut d = d.borrow_mut();
+            d.pick = if d.pick == Some(i) { None } else { Some(i) };
+        }),
+        Act::DashCol(i, c) => {
+            settings::update(|s| {
+                if let Some(v) = s.dash_col.get_mut(i) {
+                    *v = c;
+                }
+            });
+            DASH.with(|d| d.borrow_mut().pick = None);
+        }
+        Act::DashOledOk => settings::update(|s| s.dash_oled_ok = true),
+        Act::CopyUse => {
+            if let Some(u) = crate::selfuse::now() {
+                let gpu = match u.gpu_pct() {
+                    Some(g) => format!(" and {g:.1}% GPU (FrameLens {:.1}, PresentMon {:.1})", u.fl_gpu.unwrap_or(0.0), u.pm_gpu.unwrap_or(0.0)),
+                    None => String::new(),
+                };
+                let t = format!("FrameLens FPS {VERSION} uses {:.0} MB of memory (FrameLens {:.0}, PresentMon {:.0}), {:.1}% CPU (FrameLens {:.1}, PresentMon {:.1}){gpu}.",
+                                u.mb(), u.fl_mb, u.pm_mb.unwrap_or(0.0), u.cpu_pct(), u.fl_cpu, u.pm_cpu.unwrap_or(0.0));
+                crate::selfuse::copy(&t);
+            }
+        }
+        Act::HistLevel(l) => {
+            let dd = current_hist_key().map(|k| history::days(&k));
+            let mut v = history::view().lock().unwrap();
+            if l == 3 && v.level != 3 {
+                // the latest month played in the year in view
+                if let Some(dd) = &dd {
+                    let yr = if v.level == 0 { dd.days.last().map_or(v.year, |d| d.y) } else { v.year };
+                    if let Some(d) = dd.days.iter().filter(|d| d.y == yr).last() {
+                        v.year = d.y;
+                        v.month = d.m;
+                    }
+                }
+            }
+            v.level = l;
+            v.sel = None;
+            v.spage = None;
+            v.anim = None;
+            v.cal = None;
+            v.page = 0;
+        }
+        Act::HistPick(i) => {
+            let Some(k) = current_hist_key() else { return };
+            let dd = history::days(&k);
+            let mut v = history::view().lock().unwrap();
+            let (items, _) = hist_items(&dd, &v);
+            let per = strip_per(v.level);
+            let pages = ((items.len() + per - 1) / per).max(1);
+            let page = v.spage.unwrap_or(pages - 1).min(pages - 1);
+            let Some(it) = items.get(page_span(items.len(), per, page).0 + i) else { return };
+            v.cal = None;
+            v.page = 0;
+            if let Some((l, y, m)) = it.open {
+                // years and months open on one click
+                v.level = l;
+                v.year = y;
+                if l == 3 {
+                    v.month = m;
+                }
+                v.sel = None;
+                v.spage = None;
+                v.anim = None;
+            } else if v.sel != Some(i) {
+                // weeks and days: the graph slides across to it
+                let from = v.sel.map_or(-1, |s| s as i32);
+                v.anim = Some((std::time::Instant::now(), from, i as i32));
+                v.sel = Some(i);
+                v.spage = Some(page);
+            }
+        }
+        Act::HistCrumb(c) => {
+            let mut v = history::view().lock().unwrap();
+            match c {
+                0 => { v.level = 0; v.spage = None; }
+                1 => { v.level = 1; v.spage = None; }
+                9 => return,
+                _ => {}
+            }
+            if v.sel.is_some() && c >= 2 {
+                let from = v.sel.map_or(-1, |s| s as i32);
+                v.anim = Some((std::time::Instant::now(), from, -1));
+            } else {
+                v.anim = None;
+            }
+            v.sel = None;
+            v.cal = None;
+            v.page = 0;
+        }
+        Act::HistSPage(d) => {
+            let Some(k) = current_hist_key() else { return };
+            let dd = history::days(&k);
+            let mut v = history::view().lock().unwrap();
+            let (items, _) = hist_items(&dd, &v);
+            let per = strip_per(v.level);
+            let pages = ((items.len() + per - 1) / per).max(1);
+            let page = v.spage.unwrap_or(pages - 1).min(pages - 1) as i32;
+            v.spage = Some((page + d).clamp(0, pages as i32 - 1) as usize);
+            v.sel = None;
+            v.anim = None;
+            v.page = 0;
+        }
+        Act::HistCal(d) => {
+            let dd = current_hist_key().map(|k| history::days(&k));
+            let mut v = history::view().lock().unwrap();
+            if d == 0 {
+                v.cal = if v.cal.is_some() {
+                    None
+                } else if v.level == 3 {
+                    Some((v.year, v.month))
+                } else {
+                    dd.as_ref().and_then(|dd| dd.days.last().map(|x| (x.y, x.m))).or(Some((v.year, v.month)))
+                };
+            } else if let Some((y, m)) = v.cal {
+                let t = y * 12 + m as i32 - 1 + d;
+                v.cal = Some((t.div_euclid(12), t.rem_euclid(12) as u32 + 1));
+            }
+        }
+        Act::HistDay(y, m, d) => {
+            let Some(k) = current_hist_key() else { return };
+            let dd = history::days(&k);
+            let in_month: Vec<&history::Day> = dd.days.iter().filter(|x| x.y == y && x.m == m).collect();
+            let idx = in_month.iter().position(|x| x.d == d);
+            let mut v = history::view().lock().unwrap();
+            v.level = 3;
+            v.year = y;
+            v.month = m;
+            v.cal = None;
+            v.anim = None;
+            v.page = 0;
+            if let Some(i) = idx {
+                let (pg, at) = page_of(in_month.len(), strip_per(3), i);
+                v.spage = Some(pg);
+                v.sel = Some(at);
+            }
+        }
+        Act::HistHeat(h) => history::view().lock().unwrap().heat_hours = h,
         Act::HistOpen(t) => {
             let mut v = history::view().lock().unwrap();
             v.sess = if t == 0 { None } else { Some(t) };
@@ -2803,10 +3490,78 @@ fn run_act_on(act: Act) {
             v.page = (v.page as i32 + d).max(0) as usize;
         }
         Act::HistList(d) => {
-            let n = history::games().len();
+            let n = hist_shown(&history::games(), &HIST_SEARCH.lock().unwrap().clone()).len();
             let mut v = history::view().lock().unwrap();
-            let cur = v.list.min(n.saturating_sub(7)) as i32;
-            v.list = (cur + d).clamp(0, n.saturating_sub(7) as i32) as usize;
+            let cur = v.list.min(n.saturating_sub(HIST_PER)) as i32;
+            v.list = (cur + d).clamp(0, n.saturating_sub(HIST_PER) as i32) as usize;
+        }
+        Act::PaceOn => settings::update(|s| s.pace_on = !s.pace_on),
+        Act::PaceMins(m) => settings::update(|s| s.pace_mins = m),
+        Act::PaceSpot(v) => settings::update(|s| s.pace_spot = v.clamp(0, 8)),
+        Act::PaceSize(v) => settings::update(|s| s.pace_size = v.clamp(0, 3)),
+        Act::HistSort(n) => {
+            HIST_SORT.store(n, std::sync::atomic::Ordering::Relaxed);
+            history::view().lock().unwrap().list = 0;
+        }
+        Act::EditHistSearch => UI.with(|u| {
+            let mut ui = u.borrow_mut();
+            if !matches!(ui.edit, Editing::HistSearch(..)) {
+                ui.edit = Editing::HistSearch(HIST_SEARCH.lock().unwrap().clone());
+            }
+        }),
+        Act::SetLog => {
+            settings::update(|s| s.set_log = !s.set_log);
+            if settings::get().set_log {
+                crate::upmode::relog();
+            }
+        }
+        Act::SetLogOpen => {
+            if let Some(d) = crate::upmode::log_dir() {
+                let _ = std::fs::create_dir_all(&d);
+                unsafe {
+                    ShellExecuteW(null_mut(), wide("open").as_ptr(), wide(&d.to_string_lossy()).as_ptr(), null(), null(), SW_SHOWNORMAL);
+                }
+            }
+        }
+        Act::SetLogClear => crate::upmode::clear_log(),
+        Act::ReadSettings => settings::update(|s| s.read_settings = !s.read_settings),
+        Act::NvVsync => settings::update(|s| s.nv_vsync = !s.nv_vsync),
+        Act::UpdateCheck => settings::update(|s| s.update_check = !s.update_check),
+        Act::UpdateGet => {
+            if let Some(n) = crate::update::newer() {
+                unsafe {
+                    ShellExecuteW(null_mut(), wide("open").as_ptr(), wide(&n.1).as_ptr(), null(), null(), SW_SHOWNORMAL);
+                }
+            }
+        }
+        Act::UpdateLater => {
+            if let Some(n) = crate::update::newer() {
+                settings::update(|s| s.update_skip = n.0.clone());
+            }
+        }
+        Act::SetLogReport => report_game(&crate::upmode::last_log().map(|g| g.0).unwrap_or_else(|| "a game".into())),
+        Act::ReportGame(g) => report_game(&g),
+        Act::SetSeen => settings::update(|s| s.set_seen = true),
+        Act::OnlineYes(k) => crate::online::answer(&k, true),
+        Act::OnlineNo(k) => crate::online::answer(&k, false),
+        Act::OnlineLook => settings::update(|s| s.online_look = !s.online_look),
+        Act::OnlineClear => crate::online::clear(),
+        Act::SetMore => {
+            settings::update(|s| s.set_seen = true);
+            UI.with(|u| {
+                let mut u = u.borrow_mut();
+                u.wy = 0;
+                if u.tab != APP_TAB {
+                    LAST_TAB.store(u.tab, std::sync::atomic::Ordering::Relaxed);
+                    u.tab = APP_TAB;
+                }
+                u.scroll[APP_TAB as usize] = 0.0;
+            });
+            APP_PAGE.store(10, std::sync::atomic::Ordering::Relaxed);
+        }
+        Act::HistKeep(n) => {
+            settings::update(|s| s.hist_keep = n.clamp(0, 3));
+            history::TRIM_NOW.store(true, std::sync::atomic::Ordering::Relaxed);
         }
         Act::HistPreset(k, start) => {
             let cur = history::load(&k).iter().find(|s| s.start == start).map(|s| s.preset.clone()).unwrap_or_default();
@@ -2839,8 +3594,24 @@ fn run_act_on(act: Act) {
         }
         Act::ApplyClose => *APPLY.lock().unwrap() = None,
         Act::ApplyDraft => {
+            let name = settings::draft_info().map(|d| d.0).unwrap_or_default();
+            ask(format!("APPLY TO {}?", short_name(&name, 30).to_uppercase()),
+                format!("The settings shown now become the {} profile. They're used whenever you play it.", short_name(&name, 34)),
+                summary_chips(&settings::get_for_tabs()), "APPLY".into(), Act::ApplyDraftNow);
+        }
+        Act::ApplyDraftNow => {
+            *CONFIRM.lock().unwrap() = None;
             settings::apply_draft();
             crate::overlay::refresh(true);
+        }
+        Act::ConfirmNo => *CONFIRM.lock().unwrap() = None,
+        Act::UiTheme(i) => settings::update(|s| s.ui_theme = i),
+        Act::Autostart(on) => {
+            let ok = crate::autostart::set(on);
+            settings::update(|s| s.autostart = if ok { on } else { crate::autostart::is_on() });
+            if !ok {
+                *WHY.lock().unwrap() = Some(("Windows didn't let FrameLens change its shortcut in your Startup folder".into(), std::time::Instant::now()));
+            }
         }
         Act::ApplyPick(k) => {
             if let Some(a) = APPLY.lock().unwrap().as_mut() {
@@ -2863,9 +3634,22 @@ fn run_act_on(act: Act) {
             let list: Vec<(String, String)> = picked.iter()
                 .filter_map(|k| games.iter().find(|g| &g.0 == k).map(|g| (g.0.clone(), g.1.clone()))).collect();
             if !list.is_empty() {
-                settings::save_to_games(&list);
-                crate::overlay::refresh(true);
+                let names: Vec<String> = list.iter().map(|g| short_name(&g.1, 30)).collect();
+                let title = if list.len() == 1 { format!("APPLY TO {}?", names[0].to_uppercase()) } else { format!("APPLY TO {} GAMES?", list.len()) };
+                let replacing: Vec<String> = list.iter().filter(|g| settings::profile_of(&g.0).is_some()).map(|g| short_name(&g.1, 30)).collect();
+                let mut body = format!("Your normal settings are saved to {}.", names.join(", "));
+                if list.len() == 1 && replacing.len() == 1 {
+                    body.push_str(" This replaces its profile.");
+                } else if !replacing.is_empty() {
+                    body.push_str(&format!(" This replaces the profile of {}.", replacing.join(", ")));
+                }
+                ask(title, body, summary_chips(&settings::get_normal()), "APPLY".into(), Act::ApplySaveNow(list));
             }
+        }
+        Act::ApplySaveNow(list) => {
+            *CONFIRM.lock().unwrap() = None;
+            settings::save_to_games(&list);
+            crate::overlay::refresh(true);
         }
         Act::ProfRescan => {
             // the window redraws twice a second, so the result shows by itself
@@ -2876,6 +3660,13 @@ fn run_act_on(act: Act) {
             crate::overlay::refresh(true);
         }
         Act::ProfReplace(k) => {
+            let name = settings::profile_of(&k).map(|p| p.name).unwrap_or_default();
+            ask(format!("APPLY TO {}?", short_name(&name, 30).to_uppercase()),
+                format!("The {} profile is replaced with your normal settings.", short_name(&name, 34)),
+                summary_chips(&settings::get_normal()), "APPLY".into(), Act::ProfReplaceNow(k));
+        }
+        Act::ProfReplaceNow(k) => {
+            *CONFIRM.lock().unwrap() = None;
             let name = settings::profile_of(&k).map(|p| p.name).unwrap_or_default();
             settings::save_to_games(&[(k, name)]);
             crate::overlay::refresh(true);
@@ -3216,8 +4007,23 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 }
                 if let Some(cv) = &ui.cv {
                     let bi = cv.bitmap_info();
-                    SetDIBitsToDevice(dc, 0, 0, cv.w as u32, cv.h as u32, 0, 0, 0, cv.h as u32,
+                    SetDIBitsToDevice(dc, 0, -ui.wy, cv.w as u32, cv.h as u32, 0, 0, 0, cv.h as u32,
                                       cv.px.as_ptr() as *const _, &bi, DIB_RGB_COLORS);
+                    // more above or below: a thin bar at the right edge
+                    if ui.view_h > 0 && cv.h > ui.view_h {
+                        let bw = (4.0 * ui.k).round().max(3.0) as i32;
+                        let th = (ui.view_h as i64 * ui.view_h as i64 / cv.h as i64).max(30) as i32;
+                        let ty = ((ui.view_h - th) as i64 * ui.wy as i64 / (cv.h - ui.view_h).max(1) as i64) as i32;
+                        let track = CreateSolidBrush(0x00221A14);
+                        let (r, g, b) = ((lime() >> 16) & 255, (lime() >> 8) & 255, lime() & 255);
+                        let thumb = CreateSolidBrush(r | (g << 8) | (b << 16));
+                        let rc = RECT { left: cv.w - bw - 2, top: 0, right: cv.w - 2, bottom: ui.view_h };
+                        FillRect(dc, &rc, track);
+                        let rt = RECT { left: cv.w - bw - 2, top: ty, right: cv.w - 2, bottom: ty + th };
+                        FillRect(dc, &rt, thumb);
+                        DeleteObject(track as _);
+                        DeleteObject(thumb as _);
+                    }
                 }
             });
             EndPaint(h, &ps);
@@ -3231,6 +4037,11 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 crate::overlay::PEEK.store(false, std::sync::atomic::Ordering::Relaxed);
                 crate::overlay::refresh(true);
             }
+            0
+        }
+        WM_TIMER if wp == ANIM_TIMER => {
+            KillTimer(h, ANIM_TIMER);
+            redraw();
             0
         }
         WM_TIMER if wp == SLIDE_TIMER => {
@@ -3254,13 +4065,49 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             let delta = ((wp >> 16) & 0xFFFF) as i16 as i32;
             let mut pt = POINT { x: (lp & 0xFFFF) as i16 as i32, y: ((lp >> 16) & 0xFFFF) as i16 as i32 };
             ScreenToClient(h, &mut pt);
-            if let Some((a, _)) = wheel_at(pt.x, pt.y) {
-                run_act(notch(&a, if delta < 0 { 1 } else { -1 }));
+            let n = if delta < 0 { 1 } else { -1 };
+            let inner = wheel_at(pt.x, pt.y + win_y()).filter(|(a, _)| !(matches!(a, Act::TabScroll(_)) && tab_at_end(n)));
+            match inner {
+                Some((a, _)) => run_act(notch(&a, n)),
+                // nothing to scroll there (or the tab is at its end): the window itself
+                None => win_scroll(n as f64 * 80.0),
             }
             0
         }
+        WM_SIZE => {
+            let ch = ((lp >> 16) & 0xFFFF) as i32;
+            if ch > 0 {
+                UI.with(|u| u.borrow_mut().view_h = ch);
+                win_scroll(0.0);
+            }
+            0
+        }
+        WM_GETMINMAXINFO => {
+            // as wide as the picture; as tall as you like, up to all of it
+            let mi = &mut *(lp as *mut MINMAXINFO);
+            let k = UI.with(|u| u.borrow().k);
+            let dpi = windows_sys::Win32::UI::HiDpi::GetDpiForWindow(h).max(96);
+            let mut r = RECT { left: 0, top: 0, right: (1600.0 * k).round() as i32, bottom: (960.0 * k).round() as i32 };
+            windows_sys::Win32::UI::HiDpi::AdjustWindowRectExForDpi(&mut r, WIN_STYLE, 0, 0, dpi);
+            let mut r0 = RECT { left: 0, top: 0, right: 0, bottom: (300.0 * k).round() as i32 };
+            windows_sys::Win32::UI::HiDpi::AdjustWindowRectExForDpi(&mut r0, WIN_STYLE, 0, 0, dpi);
+            mi.ptMinTrackSize = POINT { x: r.right - r.left, y: r0.bottom - r0.top };
+            mi.ptMaxTrackSize = POINT { x: r.right - r.left, y: r.bottom - r.top };
+            0
+        }
+        // moved to a screen with other scaling, or the screens changed
+        0x02E0 /* WM_DPICHANGED */ => {
+            let sug = &*(lp as *const RECT);
+            SetWindowPos(h, null_mut(), sug.left, sug.top, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+            win_fit(true);
+            0
+        }
+        WM_DISPLAYCHANGE => {
+            win_fit(true);
+            0
+        }
         WM_LBUTTONDOWN => {
-            let (x, y) = ((lp & 0xFFFF) as i16 as i32, ((lp >> 16) & 0xFFFF) as i16 as i32);
+            let (x, y) = ((lp & 0xFFFF) as i16 as i32, ((lp >> 16) & 0xFFFF) as i16 as i32 + win_y());
             // inside a scrolling area (and not on a slider): wait to see whether
             // it's a click or a drag
             let slider = UI.with(|u| u.borrow().hits.iter().rev()
@@ -3277,7 +4124,7 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
         }
         WM_MOUSEMOVE => {
             let x = (lp & 0xFFFF) as i16 as i32;
-            let y = ((lp >> 16) & 0xFFFF) as i16 as i32;
+            let y = ((lp >> 16) & 0xFFFF) as i16 as i32 + win_y();
             if (wp & 1) != 0 && PRESS.with(|p| p.borrow().is_some()) {
                 drag_scroll(y);
                 return 0;
@@ -3321,6 +4168,7 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             let mut pt = POINT { x: 0, y: 0 };
             GetCursorPos(&mut pt);
             ScreenToClient(h, &mut pt);
+            pt.y += win_y();
             let over = UI.with(|u| u.borrow().hits.iter().any(|(r, _)| pt.x >= r.left && pt.x < r.right && pt.y >= r.top && pt.y < r.bottom));
             if (lp & 0xFFFF) as u32 == HTCLIENT && over {
                 SetCursor(LoadCursorW(null_mut(), IDC_HAND));
@@ -3375,6 +4223,17 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                         }
                         *BENCH_SEARCH.lock().unwrap() = t.clone();
                         BENCH_LIST_FIRST.store(0, std::sync::atomic::Ordering::Relaxed);
+                    }
+                    Editing::HistSearch(t) => {
+                        if ch == '\u{8}' {
+                            t.pop();
+                        } else if ch == '\r' || ch == '\u{1b}' {
+                            done = true;
+                        } else if !ch.is_control() && t.chars().count() < 40 {
+                            t.push(ch);
+                        }
+                        *HIST_SEARCH.lock().unwrap() = t.clone();
+                        history::view().lock().unwrap().list = 0;
                     }
                     Editing::Label(t) => {
                         if ch == '\u{8}' {
@@ -3533,11 +4392,7 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
 
 pub fn run() {
     unsafe {
-        let dpi = GetDpiForSystem().max(96) as f64 / 96.0;
-        // fit the screen: the mockup's 1600 × 900, a little smaller
-        let sw = GetSystemMetrics(SM_CXSCREEN) as f64;
-        let sh = GetSystemMetrics(SM_CYSCREEN) as f64;
-        let k = (0.85 * 1.25 * dpi).min(sw * 0.9 / 1600.0).min(sh * 0.9 / 960.0);
+        let (k, view_h) = win_k(null_mut());
         UI.with(|u| {
             let mut ui = u.borrow_mut();
             ui.k = k;
@@ -3568,16 +4423,24 @@ pub fn run() {
             lpszClassName: cls.as_ptr(),
         };
         RegisterClassW(&wc);
-        let style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
-        let mut r = RECT { left: 0, top: 0, right: (1600.0 * k).round() as i32, bottom: (960.0 * k).round() as i32 };
+        let style = WIN_STYLE;
+        UI.with(|u| u.borrow_mut().view_h = view_h);
+        let mut r = RECT { left: 0, top: 0, right: (1600.0 * k).round() as i32, bottom: view_h };
         AdjustWindowRect(&mut r, style, 0);
         let h = CreateWindowExW(0, cls.as_ptr(), wide(&format!("{APP} {VERSION}")).as_ptr(), style,
                                 CW_USEDEFAULT, CW_USEDEFAULT, r.right - r.left, r.bottom - r.top,
                                 null_mut(), null_mut(), inst, null());
-        // a dark title bar to match
-        let dark: i32 = 1;
-        windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute(h, 20, &dark as *const i32 as *const _, 4);
-        show(h);
+        // the title bar matches the window's theme
+        tc_title(h, ui_light());
+        // started with Windows: straight to the tray, the overlay running
+        if !std::env::args().any(|a| a == "--tray") {
+            show(h);
+        }
+        // the Start with Windows shortcut points at this copy of FrameLens,
+        // wherever it's been moved to
+        if settings::get_normal().autostart {
+            std::thread::spawn(|| { crate::autostart::set(true); });
+        }
         let mut msg: MSG = std::mem::zeroed();
         while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
             TranslateMessage(&msg);
@@ -3687,7 +4550,25 @@ fn change_text(v: Option<f32>, better_up: bool) -> (String, u32) {
     }
 }
 
-fn tab_history(p: &mut P) {
+/// History's games list: the search typed and the order (0 last played,
+/// 1 most played, 2 A to Z).
+static HIST_SEARCH: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+static HIST_SORT: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+const HIST_PER: usize = 7;
+
+/// The games list as shown: searched and in the chosen order.
+fn hist_shown(games: &[history::Game], q: &str) -> Vec<history::Game> {
+    let ql = q.trim().to_lowercase();
+    let mut v: Vec<history::Game> = games.iter().filter(|g| ql.is_empty() || g.title.to_lowercase().contains(&ql)).cloned().collect();
+    match HIST_SORT.load(std::sync::atomic::Ordering::Relaxed) {
+        1 => v.sort_by(|a, b| b.secs.total_cmp(&a.secs)),
+        2 => v.sort_by_key(|g| g.title.to_lowercase()),
+        _ => {}
+    }
+    v
+}
+
+fn tab_history(p: &mut P, ed: &Editing) {
     let games = history::games();
     let v = history::view().lock().unwrap().clone();
     if games.is_empty() {
@@ -3715,28 +4596,49 @@ fn tab_history(p: &mut P) {
             return;
         }
     }
-    hist_list(p, &games, &key, &v);
+    hist_list(p, &games, &key, &v, ed);
     hist_game(p, &key, &game, &ss, &v);
 }
 
-fn hist_list(p: &mut P, games: &[history::Game], key: &str, v: &history::View) {
+fn hist_list(p: &mut P, all: &[history::Game], key: &str, v: &history::View, ed: &Editing) {
     let (x, y, w, h) = (32.0, 116.0, 300.0, 804.0);
     p.fill(x, y, w, h, 0x0B0F14);
     p.border(x, y, w, h, LINE);
-    p.text(x + 14.0, y + 10.0, 200.0, 16.0, &format!("YOUR GAMES \u{b7} {}", games.len()), Face::Semi, 10.5, FAINT, LEFT);
-    p.fill(x, y + 34.0, w, 1.0, LINE);
-    let per = 7usize;
+    // search and order
+    let typing = matches!(ed, Editing::HistSearch(_));
+    let q = match ed { Editing::HistSearch(t) => t.clone(), _ => HIST_SEARCH.lock().unwrap().clone() };
+    let shown_list = hist_shown(all, &q);
+    let games = &shown_list[..];
+    let head = if q.trim().is_empty() { format!("YOUR GAMES \u{b7} {}", all.len()) } else { format!("YOUR GAMES \u{b7} {} OF {}", games.len(), all.len()) };
+    p.text(x + 14.0, y + 10.0, 200.0, 16.0, &head, Face::Semi, 10.5, FAINT, LEFT);
+    p.fill(x + 12.0, y + 34.0, w - 24.0, 26.0, if typing { 0x121A23 } else { 0x0E1319 });
+    p.border(x + 12.0, y + 34.0, w - 24.0, 26.0, if typing { lime() } else { LINE2 });
+    let qs = if typing { format!("{q}|") } else if q.is_empty() { "search your games".into() } else { q.clone() };
+    p.text(x + 20.0, y + 34.0, w - 40.0, 26.0, &qs, Face::Medium, 12.0, if q.is_empty() && !typing { FAINT } else { TEXT }, LEFT);
+    p.hit(x + 12.0, y + 34.0, w - 24.0, 26.0, Act::EditHistSearch);
+    let sort = HIST_SORT.load(std::sync::atomic::Ordering::Relaxed);
+    let mut bx = x + 12.0;
+    for (i, l) in ["LAST PLAYED", "MOST PLAYED", "A TO Z"].iter().enumerate() {
+        let bw = (w - 24.0 - 8.0) / 3.0;
+        p.button(bx, y + 66.0, bw, 22.0, l, sort == i as u8, 10.0, Act::HistSort(i as u8));
+        bx += bw + 4.0;
+    }
+    p.fill(x, y + 96.0, w, 1.0, LINE);
+    let per = HIST_PER;
     let first = v.list.min(games.len().saturating_sub(per));
     if games.len() > per {
         p.text(x + w - 160.0, y + 7.0, 84.0, 20.0, &format!("{}\u{2013}{} of {}", first + 1, (first + per).min(games.len()), games.len()),
                Face::Medium, 10.5, FAINT, RIGHT);
-        p.button(x + w - 70.0, y + 7.0, 28.0, 20.0, "\u{25b2}", false, 10.0, Act::HistList(-4));
-        p.button(x + w - 38.0, y + 7.0, 28.0, 20.0, "\u{25bc}", false, 10.0, Act::HistList(4));
-        p.scrollbar(x + w - 7.0, y + 38.0, per as f64 * 84.0 - 6.0, first, per, games.len());
+        p.button(x + w - 70.0, y + 7.0, 28.0, 20.0, "\u{25b2}", false, 10.0, Act::HistList(-3));
+        p.button(x + w - 38.0, y + 7.0, 28.0, 20.0, "\u{25bc}", false, 10.0, Act::HistList(3));
+        p.scrollbar(x + w - 7.0, y + 100.0, per as f64 * 84.0 - 6.0, first, per, games.len());
     }
-    p.wheel(x, y, w, h, Act::HistList(1), 84.0);
+    p.wheel(x, y + 97.0, w, per as f64 * 84.0, Act::HistList(1), 84.0);
+    if games.is_empty() {
+        p.text(x + 14.0, y + 112.0, w - 28.0, 20.0, "No game matches", Face::Medium, 12.5, MUTED, LEFT);
+    }
     for (i, g) in games.iter().skip(first).take(per).enumerate() {
-        let gy = y + 35.0 + i as f64 * 84.0;
+        let gy = y + 97.0 + i as f64 * 84.0;
         let on = g.key == key;
         if on {
             p.fill(x + 1.0, gy, w - 2.0, 84.0, 0x121A23);
@@ -3775,26 +4677,12 @@ fn hist_list(p: &mut P, games: &[history::Game], key: &str, v: &history::View) {
     let total: f32 = games.iter().map(|g| g.secs).sum();
     let since = games.iter().map(|g| g.first).min().unwrap_or(0);
     p.fill(x, y + h - 96.0, w, 1.0, LINE);
-    // game pictures: covers and banners here, on Sensors and on Benchmark
-    let st = settings::get_normal();
-    p.fill(x, y + h - 172.0, w, 1.0, LINE);
-    p.text(x + 14.0, y + h - 164.0, 180.0, 16.0, "GAME PICTURES", Face::Semi, 10.5, FAINT, LEFT);
-    p.text(x + 120.0, y + h - 164.0, w - 134.0, 16.0, "FIND AGAIN", Face::Semi, 10.0, MUTED, RIGHT);
-    let fw = p.width("FIND AGAIN", Face::Semi, 10.0);
-    p.hit(x + w - 14.0 - fw, y + h - 166.0, fw, 20.0, Act::ArtAgain);
-    let mut bx = x + 14.0;
-    for (i, l) in ["OFF", "THIS PC", "PC + STEAM ONLINE"].iter().enumerate() {
-        let bw = p.width(l, Face::Semi, 10.0) + 16.0;
-        p.button(bx, y + h - 142.0, bw, 24.0, l, st.game_art == i as i32, 10.0, Act::GameArt(i as i32));
-        bx += bw + 4.0;
-    }
-    p.text(x + 14.0, y + h - 114.0, w - 28.0, 16.0, "From Steam, Xbox games or the game's own icon.", Face::Medium, 10.5, FAINT, LEFT);
-    p.text(x + 14.0, y + h - 86.0, w - 28.0, 16.0, &format!("{} logged since {}.", history::played(total), history::short_day(since)),
+    // what's logged, and where pictures are set (App settings, Game info)
+    p.text(x + 14.0, y + h - 84.0, w - 28.0, 16.0, &format!("{} logged since {}.", history::played(total), history::short_day(since)),
            Face::Medium, 11.5, MUTED, LEFT);
-    p.text(x + 14.0, y + h - 68.0, w - 28.0, 16.0, "Saved on this PC. Nothing is shared.", Face::Medium, 11.5, MUTED, LEFT);
-    p.fill(x + 14.0, y + h - 42.0, 132.0, 20.0, lime());
-    p.text(x + 14.0, y + h - 42.0, 132.0, 20.0, "COMMUNITY READY", Face::Bold, 10.0, ink(), CENTRE);
-    p.text(x + 154.0, y + h - 42.0, 140.0, 20.0, "compare with others: soon", Face::Medium, 10.5, FAINT, LEFT);
+    p.text(x + 14.0, y + h - 66.0, w - 28.0, 16.0, "Saved on this PC. Nothing is shared.", Face::Medium, 11.5, MUTED, LEFT);
+    p.text(x + 14.0, y + h - 40.0, w - 28.0, 16.0, "Game pictures: App settings, Game info \u{203a}", Face::Medium, 11.0, FAINT, LEFT);
+    p.hit(x + 10.0, y + h - 44.0, w - 20.0, 24.0, Act::SetMore);
 }
 
 const C_PATCH: u32 = 0x80CBC4;
@@ -3882,37 +4770,367 @@ fn change_rgb(kind: u8) -> u32 {
     }
 }
 
-/// The sessions the range picks: the last one, the last 30 days, or all.
-fn in_range<'a>(ss: &'a [history::Sess], range: u8) -> Vec<&'a history::Sess> {
-    match range {
-        0 => ss.last().into_iter().collect(),
-        1 => {
-            let from = history::unix_now() - 30 * 86400;
-            ss.iter().filter(|s| s.end() >= from).collect()
+/// One button on the History strip: a year, a month, a week or a day.
+struct Item {
+    top: String,
+    big: String,
+    name: String,
+    title: String,
+    days: Vec<usize>, // into history::Days::days
+    open: Option<(u8, i32, u32)>, // a level to open on one click (years and months)
+    panel: Panel,
+}
+
+enum Panel {
+    Buckets(Vec<(String, Vec<usize>)>), // one point per bucket of days
+    Sessions(usize),                    // one day, its sessions minute by minute
+    Heat,                               // every day, as squares
+}
+
+const HEAT_FPS: [u32; 5] = [0x3A1712, 0x7A2E14, 0xB7791F, 0x9DB82A, 0xC6F432];
+const HEAT_HOURS: [u32; 5] = [0x0F2738, 0x15435F, 0x1F6E96, 0x33A3D6, 0x7DD3FC];
+
+fn hist_items(dd: &history::Days, v: &history::View) -> (Vec<Item>, Item) {
+    let days = &dd.days;
+    let mon = history::MONTHS;
+    let of = |f: &dyn Fn(&history::Day) -> bool| -> Vec<usize> { (0..days.len()).filter(|&i| f(&days[i])).collect() };
+    let (y, m) = (v.year, v.month);
+    // nothing past today
+    let (ty, tm, td, _, _, _) = history::local(history::unix_now());
+    let last_month = if y == ty { tm } else { 12 };
+    let mut items = Vec::new();
+    let overview;
+    match v.level {
+        0 => {
+            let (y0, y1) = (days.first().map_or(y, |d| d.y), days.last().map_or(y, |d| d.y));
+            for yy in y0..=y1 {
+                let ds = of(&|d| d.y == yy);
+                let era = ds.last().map(|&i| dd.eras.get(days[i].era).map(|e| e.gpu.clone()).unwrap_or_default()).unwrap_or_default();
+                let b = (1..=12u32).map(|mm| (mon[mm as usize - 1].to_string(), of(&|d| d.y == yy && d.m == mm))).collect();
+                items.push(Item { top: if era.is_empty() { "YEAR".into() } else { era.to_uppercase() }, big: yy.to_string(), name: yy.to_string(),
+                                  title: format!("{yy} \u{b7} ONE POINT PER MONTH"), days: ds, open: Some((1, yy, 1)), panel: Panel::Buckets(b) });
+            }
+            overview = Item { top: String::new(), big: String::new(), name: "all time".into(),
+                              title: format!("ALL TIME \u{b7} EVERY DAY YOU PLAYED{}", if v.heat_hours { ", BY HOURS" } else { ", REAL FPS AGAINST ITS GPU'S AVERAGE" }),
+                              days: (0..days.len()).collect(), open: None, panel: Panel::Heat };
         }
-        _ => ss.iter().collect(),
+        1 => {
+            for mm in 1..=last_month {
+                let ds = of(&|d| d.y == y && d.m == mm);
+                let b = ds.iter().map(|&i| (days[i].d.to_string(), vec![i])).collect();
+                items.push(Item { top: y.to_string(), big: mon[mm as usize - 1].into(), name: format!("{} {y}", mon[mm as usize - 1]),
+                                  title: format!("{} {y} \u{b7} ONE POINT PER DAY PLAYED", mon[mm as usize - 1].to_uppercase()), days: ds,
+                                  open: Some((3, y, mm)), panel: Panel::Buckets(b) });
+            }
+            let b = (1..=12u32).map(|mm| (mon[mm as usize - 1].to_string(), of(&|d| d.y == y && d.m == mm))).collect();
+            overview = Item { top: String::new(), big: String::new(), name: y.to_string(), title: format!("{y} \u{b7} ONE POINT PER MONTH"),
+                              days: of(&|d| d.y == y), open: None, panel: Panel::Buckets(b) };
+        }
+        2 => {
+            let last = if y == ty { history::week_of(ty, tm, td) } else { history::week_of(y, 12, 31) };
+            let jan1 = (history::weekday(y, 1, 1) + 6) % 7; // Monday = 0
+            let start_of = |w: u32| -> (u32, u32) {
+                // the week's first day in this year
+                let mut doy = (w * 7).saturating_sub(jan1);
+                let mut mm = 1;
+                while mm < 12 && doy >= history::month_len(y, mm) {
+                    doy -= history::month_len(y, mm);
+                    mm += 1;
+                }
+                (mm, doy + 1)
+            };
+            let mut wb = Vec::new();
+            for w in 0..=last {
+                let ds = of(&|d| d.y == y && history::week_of(d.y, d.m, d.d) == w);
+                let (mm, d0) = start_of(w);
+                let b = (0..7u32).map(|k| {
+                    let doy = (w * 7 + k) as i64 - jan1 as i64;
+                    let hit: Vec<usize> = ds.iter().copied().filter(|&i| history::day_of_year(y, days[i].m, days[i].d) as i64 == doy).collect();
+                    (history::DAYS[((k + 1) % 7) as usize].to_string(), hit)
+                }).collect();
+                wb.push((if w % 4 == 0 { format!("W{}", w + 1) } else { String::new() }, ds.clone()));
+                items.push(Item { top: format!("WEEK {}", w + 1), big: format!("{d0} {}", mon[mm as usize - 1]),
+                                  name: format!("Week of {d0} {}", mon[mm as usize - 1]),
+                                  title: format!("WEEK OF {d0} {} {y} \u{b7} EACH DAY", mon[mm as usize - 1].to_uppercase()), days: ds, open: None,
+                                  panel: Panel::Buckets(b) });
+            }
+            overview = Item { top: String::new(), big: String::new(), name: y.to_string(), title: format!("{y} \u{b7} ONE POINT PER WEEK"),
+                              days: of(&|d| d.y == y), open: None, panel: Panel::Buckets(wb) };
+        }
+        _ => {
+            let ds = of(&|d| d.y == y && d.m == m);
+            for &i in &ds {
+                let d = &days[i];
+                items.push(Item { top: history::DAYS[d.wd as usize % 7].to_uppercase(), big: d.d.to_string(),
+                                  name: format!("{} {} {}", history::DAYS[d.wd as usize % 7], d.d, mon[m as usize - 1]),
+                                  title: format!("{} {} {} {y} \u{b7} EACH SESSION, MINUTE BY MINUTE", history::DAYS[d.wd as usize % 7].to_uppercase(), d.d,
+                                                 mon[m as usize - 1].to_uppercase()),
+                                  days: vec![i], open: None, panel: Panel::Sessions(i) });
+            }
+            let b = ds.iter().map(|&i| (days[i].d.to_string(), vec![i])).collect();
+            overview = Item { top: String::new(), big: String::new(), name: format!("{} {y}", mon[m as usize - 1]),
+                              title: format!("{} {y} \u{b7} ONE POINT PER DAY PLAYED", mon[m as usize - 1].to_uppercase()), days: ds, open: None,
+                              panel: Panel::Buckets(b) };
+        }
+    }
+    (items, overview)
+}
+
+/// The strip's pages run back from the newest, so the last page is always
+/// full and the first may be short. Which items a page holds:
+fn page_span(len: usize, per: usize, page: usize) -> (usize, usize) {
+    let pages = ((len + per - 1) / per).max(1);
+    let end = len.saturating_sub((pages - 1 - page.min(pages - 1)) * per);
+    (end.saturating_sub(per), end)
+}
+/// The page and place on it of item i.
+fn page_of(len: usize, per: usize, i: usize) -> (usize, usize) {
+    let pages = ((len + per - 1) / per).max(1);
+    let from_end = len - 1 - i.min(len.saturating_sub(1));
+    let page = pages - 1 - from_end / per;
+    (page, i - page_span(len, per, page).0)
+}
+
+/// How many strip buttons fit on a page at this level.
+fn strip_per(level: u8) -> usize {
+    if level == 2 { 13 } else { 14 }
+}
+
+/// The view that suits a game's record: days for a few weeks, months for a
+/// year, the heatmap beyond.
+fn hist_fit(v: &mut history::View, dd: &history::Days) {
+    let (Some(a), Some(b)) = (dd.days.first(), dd.days.last()) else { return };
+    let span = (b.y - a.y) * 12 + b.m as i32 - a.m as i32;
+    v.year = b.y;
+    v.month = b.m;
+    v.level = if span == 0 { 3 } else if b.y == a.y || span < 12 { if span <= 1 { 3 } else { 1 } } else { 0 };
+    v.sel = None;
+    v.spage = None;
+    v.anim = None;
+    v.cal = None;
+    v.page = 0;
+}
+
+fn sum_of(dd: &history::Days, ds: &[usize]) -> history::Sum {
+    history::merge(ds.iter().map(|&i| &dd.days[i].sum))
+}
+
+/// One point per bucket of days, the lines broken where nothing was played.
+/// `ox` slides the panel; only what falls between lo and hi is drawn.
+fn draw_buckets(p: &mut P, dd: &history::Days, b: &[(String, Vec<usize>)], gx: f64, gy: f64, gw: f64, gh: f64, top: f32, ox: f64, lo: f64, hi: f64) {
+    let n = b.len().max(1);
+    let step = gw / n as f64;
+    let cx = |i: usize| gx + ox + step * (i as f64 + 0.5);
+    let yv = |v: f32| gy + gh - (v.min(top) / top) as f64 * gh;
+    let inside = |x: f64| x >= lo && x <= hi;
+    // graphics-card eras: shade the newer one and mark where it starts
+    let mut prev: Option<usize> = None;
+    for (i, (_, ds)) in b.iter().enumerate() {
+        let (first, e) = (ds.first().map(|&k| dd.days[k].era), ds.last().map(|&k| dd.days[k].era));
+        // a new card from here: since the bucket before, or within this one
+        let from = match (prev, first, e) {
+            (Some(a), Some(f), _) if f != a => Some(a),
+            (_, Some(f), Some(l)) if f != l => Some(f),
+            _ => None,
+        };
+        if let (Some(_), Some(e2)) = (from, e) {
+            {
+                let x = gx + ox + step * i as f64;
+                let (x0, x1) = (x.max(lo), (gx + ox + gw).min(hi));
+                if x1 > x0 {
+                    p.fill_a(x0, gy, x1 - x0, gh, lime(), 0.05);
+                }
+                if inside(x) {
+                    p.fill(x, gy, 1.0, gh, 0x6E8A1E);
+                    let t = format!("NEW GPU \u{b7} {}", dd.eras.get(e2).map(|e| e.gpu.to_uppercase()).unwrap_or_default());
+                    let tw = p.width(&t, Face::Bold, 9.5) + 10.0;
+                    if x + tw < hi {
+                        p.text(x + 5.0, gy + 2.0, tw, 14.0, &t, Face::Bold, 9.5, lime(), LEFT);
+                    }
+                }
+            }
+        }
+        if e.is_some() {
+            prev = e;
+        }
+    }
+    // the lines
+    let mut seg: Vec<(Vec<(f64, f64)>, Vec<(f64, f64)>, Vec<(f64, f64)>)> = Vec::new();
+    let mut open = false;
+    for (i, (_, ds)) in b.iter().enumerate() {
+        let s = sum_of(dd, ds);
+        if ds.is_empty() || !s.real.is_finite() {
+            open = false;
+            continue;
+        }
+        if !open {
+            seg.push((Vec::new(), Vec::new(), Vec::new()));
+            open = true;
+        }
+        let x = cx(i);
+        if !inside(x) {
+            continue;
+        }
+        let l = seg.last_mut().unwrap();
+        if s.shown.is_finite() { l.0.push((x, yv(s.shown))); }
+        l.1.push((x, yv(s.real)));
+        if s.low1.is_finite() { l.2.push((x, yv(s.low1))); }
+        if n <= 40 {
+            p.fill(x - 2.5, yv(s.real) - 2.5, 5.0, 5.0, C_REAL);
+        }
+    }
+    for (sh, re, lw) in &seg {
+        p.line(sh, 1.5, C_SHOWN, 0.9);
+        p.line(re, 2.0, C_REAL, 1.0);
+        p.dashed(lw, 1.3, C_LOW);
+    }
+    // dates, thinned so they never meet
+    let mut last_end = f64::MIN;
+    for (i, (label, _)) in b.iter().enumerate() {
+        if label.is_empty() {
+            continue;
+        }
+        let lw = p.width(label, Face::Semi, 10.5) + 8.0;
+        let x = cx(i);
+        if x - lw / 2.0 < last_end + 6.0 || x - lw / 2.0 < lo || x + lw / 2.0 > hi {
+            continue;
+        }
+        p.text(x - lw / 2.0, gy + gh + 6.0, lw, 14.0, label, Face::Semi, 10.5, MUTED, CENTRE);
+        last_end = x + lw / 2.0;
+    }
+}
+
+/// One day: its sessions side by side, minute by minute, with what changed
+/// before each marked.
+fn draw_day(p: &mut P, ss: &[history::Sess], dd: &history::Days, di: usize, chg: &[Change], gx: f64, gy: f64, gw: f64, gh: f64, top: f32,
+            ox: f64, lo: f64, hi: f64) {
+    let day = &dd.days[di];
+    let total: usize = day.sess.iter().map(|&i| ss[i].minutes()).sum::<usize>().max(1);
+    let gap = 14.0;
+    let px = (gw - gap * (day.sess.len() as f64 - 1.0)) / total as f64;
+    let yv = |v: f32| gy + gh - (v.min(top) / top) as f64 * gh;
+    let mut x0 = gx + ox;
+    for (k, &si) in day.sess.iter().enumerate() {
+        let s = &ss[si];
+        let w = s.minutes() as f64 * px;
+        // a whole-session line sits in the middle of its stretch
+        let px = if s.whole() { w } else { px };
+        let (a, b) = (x0.max(lo), (x0 + w).min(hi));
+        if k % 2 == 0 && b > a {
+            p.fill_a(a, gy, b - a, gh, lime(), 0.04);
+        }
+        let series = |f: fn(&history::Minute) -> f32| -> Vec<(f64, f64)> {
+            s.mins.iter().enumerate().filter(|(_, m)| f(m).is_finite())
+                .map(|(j, m)| (x0 + (j as f64 + 0.5) * px, yv(f(m)))).filter(|(x, _)| *x >= lo && *x <= hi).collect()
+        };
+        let (sh, re, lw) = (series(|m| m.shown), series(|m| m.real), series(|m| m.low1));
+        p.line(&sh, 1.5, C_SHOWN, 0.9);
+        p.line(&re, 2.0, C_REAL, 1.0);
+        p.dashed(&lw, 1.3, C_LOW);
+        if s.mins.len() == 1 {
+            for (pts, rgb) in [(&sh, C_SHOWN), (&re, C_REAL)] {
+                if let Some(&(x, y)) = pts.first() {
+                    p.fill(x - 2.0, y - 2.0, 4.0, 4.0, rgb);
+                }
+            }
+        }
+        let label = format!("{} \u{b7} {}", history::clock(s.start), history::played(s.sum().secs));
+        let lw2 = p.width(&label, Face::Semi, 10.5) + 8.0;
+        let mid = x0 + w / 2.0;
+        if mid - lw2 / 2.0 >= lo && mid + lw2 / 2.0 <= hi && lw2 < w + gap {
+            p.text(mid - lw2 / 2.0, gy + gh + 6.0, lw2, 14.0, &label, Face::Semi, 10.5, MUTED, CENTRE);
+        }
+        // what changed just before this session
+        let mut row = 0.0;
+        for c in chg.iter().filter(|c| c.at == si) {
+            if x0 >= lo && x0 <= hi {
+                let rgb = change_rgb(c.kind);
+                p.fill(x0, gy, 1.5, gh, rgb);
+                let tw = p.width(&c.label, Face::Bold, 10.0) + 10.0;
+                if x0 + tw < hi {
+                    p.fill(x0 + 3.0, gy + 2.0 + row, tw, 15.0, 0x10161C);
+                    p.text(x0 + 8.0, gy + 2.0 + row, tw, 15.0, &c.label, Face::Bold, 10.0, rgb, LEFT);
+                }
+                row += 17.0;
+            }
+        }
+        x0 += w + gap;
+    }
+}
+
+/// Every day played, one square each: a row of weeks per year, Monday at the top.
+fn draw_heat(p: &mut P, dd: &history::Days, heat_hours: bool, x: f64, y: f64, w: f64) {
+    let days = &dd.days;
+    let (Some(f), Some(l)) = (days.first(), days.last()) else { return };
+    let y1 = l.y;
+    let y0 = f.y.max(y1 - 5); // the latest six years; older ones from the year buttons
+    let ramp = if heat_hours { HEAT_HOURS } else { HEAT_FPS };
+    let colw = (w - 20.0) / 2.0;
+    for (k, yy) in (y0..=y1).enumerate() {
+        let bx = x + (k % 2) as f64 * (colw + 20.0);
+        let by = y + (k / 2) as f64 * 80.0;
+        let ys: Vec<&history::Day> = days.iter().filter(|d| d.y == yy).collect();
+        let hours = ys.iter().map(|d| d.sum.secs).sum::<f32>() / 3600.0;
+        p.text(bx, by, 50.0, 18.0, &yy.to_string(), Face::Bold, 14.0, TEXT, LEFT);
+        p.text(bx, by + 18.0, 50.0, 14.0, &format!("{hours:.0} h"), Face::Medium, 10.5, FAINT, LEFT);
+        let pad = (history::weekday(yy, 1, 1) + 6) % 7;
+        let n = if history::month_len(yy, 2) == 29 { 366 } else { 365 };
+        let gx = bx + 50.0;
+        for doy in 0..n {
+            let c = (pad + doy) / 7;
+            let r = (pad + doy) % 7;
+            p.fill(gx + c as f64 * 10.0, by + r as f64 * 10.0, 9.0, 9.0, 0x10151B);
+        }
+        for d in ys {
+            let doy = history::day_of_year(d.y, d.m, d.d);
+            let (c, r) = ((pad + doy) / 7, (pad + doy) % 7);
+            let lv = if heat_hours {
+                (d.sum.secs / 2700.0).floor().clamp(0.0, 4.0) as usize
+            } else {
+                let avg = dd.eras.get(d.era).map(|e| e.real).unwrap_or(f32::NAN);
+                if d.sum.real.is_finite() && avg.is_finite() && avg > 0.0 {
+                    ((d.sum.real / avg - 1.0) / 0.05 + 2.0).round().clamp(0.0, 4.0) as usize
+                } else {
+                    2
+                }
+            };
+            let (cx, cy) = (gx + c as f64 * 10.0, by + r as f64 * 10.0);
+            p.fill(cx, cy, 9.0, 9.0, ramp[lv]);
+            p.hit(cx, cy, 10.0, 10.0, Act::HistDay(d.y, d.m, d.d));
+        }
     }
 }
 
 fn hist_game(p: &mut P, key: &str, game: &history::Game, ss: &[history::Sess], v: &history::View) {
+    let dd = history::days(key);
+    // fit the view to this game's record the first time it's shown
+    let v = {
+        let mut g = history::view().lock().unwrap();
+        if g.fitted != key {
+            g.fitted = key.to_string();
+            hist_fit(&mut g, &dd);
+        }
+        if g.anim.map_or(false, |(t, _, _)| t.elapsed().as_millis() > 450) {
+            g.anim = None;
+        }
+        let _ = v;
+        g.clone()
+    };
     let x0 = 348.0;
     let w0 = 1220.0;
     p.game_backdrop(x0, 104.0, w0, 68.0, key);
-    p.text(x0, 112.0, 760.0, 34.0, &game.title, Face::Bold, 25.0, TEXT, LEFT);
+    p.text(x0, 112.0, 700.0, 34.0, &game.title, Face::Bold, 25.0, TEXT, LEFT);
+    let eras = if dd.eras.len() > 1 {
+        format!(" \u{b7} graphics cards: {}", dd.eras.iter().map(|e| e.gpu.clone()).collect::<Vec<_>>().join(" \u{2192} "))
+    } else {
+        String::new()
+    };
     p.text(x0, 146.0, 900.0, 18.0,
-           &format!("First played {} \u{b7} last played {} \u{b7} one continuous record, picks up where you left off",
-                    history::day_text(game.first), history::ago(game.last).to_lowercase()),
+           &format!("First played {} {} \u{b7} {} days played \u{b7} last played {}{eras}",
+                    history::day_text(game.first), history::local(game.first).0, dd.days.len(), history::ago(game.last).to_lowercase()),
            Face::Medium, 12.5, MUTED, LEFT);
-    // range, export, delete
+    // patch notes, export, delete
     let mut bx = x0 + w0;
-    for (i, l) in ["ALL", "30 DAYS", "LAST SESSION"].iter().enumerate() {
-        let r = 2 - i as u8;
-        let bw = p.width(l, Face::Semi, 11.5) + 22.0;
-        bx -= bw;
-        p.button(bx, 116.0, bw, 26.0, l, v.range == r, 11.5, Act::HistRange(r));
-        bx -= 4.0;
-    }
-    bx -= 14.0;
     let del = if v.del { "CLICK AGAIN TO DELETE" } else { "DELETE GAME" };
     let bw = p.width(del, Face::Semi, 11.5) + 22.0;
     bx -= bw;
@@ -3935,245 +5153,396 @@ fn hist_game(p: &mut P, key: &str, game: &history::Game, ss: &[history::Sess], v
         p.text(x0 + w0 - 700.0, 148.0, 700.0, 16.0, &v.note, Face::Medium, 11.0, C_OK, RIGHT);
     }
 
-    let sel = in_range(ss, v.range);
-    let mins: Vec<history::Minute> = sel.iter().flat_map(|s| s.mins.iter().cloned()).collect();
-    let all = history::sum(&mins);
-    let (first, last) = (sel.first().map(|s| s.sum()), sel.last().map(|s| s.sum()));
-    let two = sel.len() >= 2;
-    let since = sel.first().map(|s| history::short_day(s.start)).unwrap_or_default();
+    let (items, overview) = hist_items(&dd, &v);
+    let per = strip_per(v.level);
+    let pages = ((items.len() + per - 1) / per).max(1);
+    let page = v.spage.unwrap_or(pages - 1).min(pages - 1);
+    let (a, b) = page_span(items.len(), per, page);
+    let shown: Vec<&Item> = items[a..b].iter().collect();
+    let sel = v.sel.filter(|&i| i < shown.len());
+    let cur: &Item = sel.map(|i| shown[i]).unwrap_or(&overview);
+    let mon = history::MONTHS;
+
+    // the trail, on the left
+    let ry = 178.0;
+    let mut crumbs: Vec<(String, Act)> = vec![("All time".into(), Act::HistCrumb(0))];
+    if v.level >= 1 {
+        crumbs.push((v.year.to_string(), Act::HistCrumb(1)));
+    }
+    if v.level == 2 {
+        crumbs.push(("Weeks".into(), Act::HistCrumb(2)));
+    }
+    if v.level == 3 {
+        crumbs.push((mon[v.month as usize - 1].into(), Act::HistCrumb(3)));
+    }
+    if let Some(i) = sel {
+        crumbs.push((shown[i].name.clone(), Act::HistCrumb(9)));
+    }
+    let mut cx = x0;
+    for (i, (t, a)) in crumbs.iter().enumerate() {
+        let last = i == crumbs.len() - 1;
+        let face = if last { Face::Bold } else { Face::Medium };
+        let tw = p.width(t, face, 13.5);
+        p.text(cx, ry, tw + 4.0, 22.0, t, face, 13.5, if last { lime() } else { MUTED }, LEFT);
+        if !last {
+            p.hit(cx, ry, tw, 22.0, a.clone());
+            p.text(cx + tw + 6.0, ry, 14.0, 22.0, "\u{203a}", Face::Medium, 13.5, 0x3A444F, LEFT);
+        }
+        cx += tw + 22.0;
+    }
+    // the scale, and the calendar, on the right
+    let mut bx = x0 + w0;
+    let gw_ = p.width("GO TO DATE", Face::Semi, 11.0) + 22.0;
+    bx -= gw_;
+    p.button(bx, ry - 1.0, gw_, 24.0, "GO TO DATE", v.cal.is_some(), 11.0, Act::HistCal(0));
+    let cal_x = bx;
+    bx -= 10.0;
+    for (i, l) in ["DAYS", "WEEKS", "MONTHS", "YEARS"].iter().enumerate() {
+        let lv = 3 - i as u8;
+        let bw = p.width(l, Face::Semi, 11.0) + 20.0;
+        bx -= bw;
+        p.button(bx, ry - 1.0, bw, 24.0, l, v.level == lv, 11.0, Act::HistLevel(lv));
+        bx -= 2.0;
+    }
+
+    // the strip
+    let sy = 210.0;
+    let sh = 58.0;
+    p.button(x0, sy, 28.0, sh, "\u{2039}", false, 16.0, Act::HistSPage(-1));
+    p.button(x0 + w0 - 28.0, sy, 28.0, sh, "\u{203a}", false, 16.0, Act::HistSPage(1));
+    if page == 0 {
+        p.fill_a(x0 + 1.0, sy + 1.0, 26.0, sh - 2.0, 0x07090C, 0.6);
+    }
+    if page + 1 >= pages {
+        p.fill_a(x0 + w0 - 27.0, sy + 1.0, 26.0, sh - 2.0, 0x07090C, 0.6);
+    }
+    let n = shown.len().max(1);
+    let sw = (w0 - 72.0 - (n as f64 - 1.0) * 6.0) / n as f64;
+    let maxs = shown.iter().map(|it| sum_of(&dd, &it.days).secs).fold(1.0f32, f32::max);
+    for (i, it) in shown.iter().enumerate() {
+        let x = x0 + 36.0 + i as f64 * (sw + 6.0);
+        let s = sum_of(&dd, &it.days);
+        let played = !it.days.is_empty();
+        let on = sel == Some(i);
+        let (bg, fg, edge) = if on { (lime(), ink(), lime()) } else if played { (0x0B0F14, TEXT, LINE) } else { (0x07090C, 0x3A444F, LINE3) };
+        p.fill(x, sy, sw, sh, bg);
+        p.border(x, sy, sw, sh, edge);
+        p.text(x, sy + 6.0, sw, 13.0, &it.top, Face::Semi, 9.5, if on { ink() } else if played { FAINT } else { 0x2E3740 }, CENTRE);
+        p.text(x, sy + 19.0, sw, 20.0, &it.big, Face::Bold, 15.5, fg, CENTRE);
+        let mins = (s.secs / 60.0).round() as i64;
+        let sub = if !played { "not played".to_string() } else if mins < 60 { format!("{mins} m") } else if mins < 600 { format!("{} h {:02}", mins / 60, mins % 60) } else { format!("{} h", (mins + 30) / 60) };
+        p.text(x, sy + 38.0, sw, 13.0, &sub, Face::Medium, 10.0, if on { ink() } else { MUTED }, CENTRE);
+        let bw = sw * 0.6;
+        p.fill(x + (sw - bw) / 2.0, sy + sh - 7.0, bw, 3.0, if on { 0x8FB024 } else { LINE });
+        p.fill(x + (sw - bw) / 2.0, sy + sh - 7.0, bw * (s.secs / maxs) as f64, 3.0, if on { ink() } else { C_REAL });
+        if played {
+            p.hit(x, sy, sw, sh, Act::HistPick(i));
+        }
+    }
+
+    // five figures for what's picked
+    let all = sum_of(&dd, &cur.days);
+    let era = cur.days.last().map(|&i| dd.days[i].era).unwrap_or(0);
+    let era_avg = dd.eras.get(era).map(|e| e.real).unwrap_or(f32::NAN);
+    let era_name = dd.eras.get(era).map(|e| e.gpu.clone()).unwrap_or_default();
+    let nsess: usize = cur.days.iter().map(|&i| dd.days[i].sess.len()).sum();
     let cw = (w0 - 50.0) / 6.0;
-    let y = 176.0;
+    let y = 278.0;
     let secs = all.secs as i64;
-    let played = format!("{}:{:02}", secs / 3600, (secs % 3600) / 60);
-    p.stat(x0, y, cw, "PLAYED", &played, "h", &format!("{} session{} since {}", sel.len(), if sel.len() == 1 { "" } else { "s" }, since),
-           MUTED, TEXT);
-    let fg = sel.last().map(|s| s.mins.last().map(|m| m.fg.clone()).unwrap_or_default()).unwrap_or_default();
+    p.stat(x0, y, cw, "PLAYED", &format!("{}:{:02}", secs / 3600, (secs % 3600) / 60), "h",
+           &format!("{} session{} \u{b7} {}", nsess, if nsess == 1 { "" } else { "s" }, cur.name), MUTED, TEXT);
+    let fg = cur.days.last().and_then(|&i| dd.days[i].sess.last()).and_then(|&si| ss[si].mins.last()).map(|m| m.fg.clone()).unwrap_or_default();
     let fgt = if fg.is_empty() { "no frame generation".to_string() } else { format!("FG {}", fg.split_whitespace().next().unwrap_or("")) };
     p.stat(x0 + (cw + 10.0), y, cw, "FPS SHOWN", &num_or(all.shown, 0), "avg", &fgt, MUTED, C_SHOWN);
-    let ch = |f: fn(&history::Sum) -> f32, up: bool| -> (String, u32) {
-        if two { change_text(pct(f(first.as_ref().unwrap()), f(last.as_ref().unwrap())), up) } else { (String::new(), MUTED) }
-    };
-    let (t, c) = ch(|s| s.real, true);
+    let (t, c) = change_text(pct(era_avg, all.real), true);
+    let vs = if dd.eras.len() > 1 { format!("{era_name} avg") } else { "your avg".into() };
     p.stat(x0 + 2.0 * (cw + 10.0), y, cw, "REAL FPS", &num_or(all.real, 0), "avg",
-           &if t.is_empty() { "the game's own frames".into() } else { format!("{t} first to last session") }, c, C_REAL);
-    let (t, c) = ch(|s| s.low1, true);
-    p.stat(x0 + 3.0 * (cw + 10.0), y, cw, "1% LOW", &num_or(all.low1, 0), "real",
-           &if t.is_empty() { format!("0.1% low {}", num_or(all.low01, 0)) } else { format!("{t} first to last session") }, c, C_LOW);
-    let (t, c) = ch(|s| s.stut_h, false);
+           &if v.level == 0 && sel.is_none() { "the game's own frames".into() } else if t.is_empty() { format!("same as {vs}") } else { format!("{t} vs {vs}") },
+           if v.level == 0 && sel.is_none() { MUTED } else { c }, C_REAL);
+    p.stat(x0 + 3.0 * (cw + 10.0), y, cw, "1% LOW", &num_or(all.low1, 0), "real", &format!("0.1% low {}", num_or(all.low01, 0)), MUTED, C_LOW);
     p.stat(x0 + 4.0 * (cw + 10.0), y, cw, "STUTTERS", &num_or(all.stut_h, 1), "/ hour",
-           &if !t.is_empty() { format!("{t} first to last session") } else if all.stut.is_finite() { format!("{:.0} in all", all.stut) } else { "counted from 1.39".into() }, c, TEXT);
+           &if all.stut.is_finite() { format!("{:.0} in all", all.stut) } else { "counted from 1.39".into() }, MUTED, TEXT);
     p.stat(x0 + 5.0 * (cw + 10.0), y, cw, "LATENCY", &num_or(all.lat, 0), "ms avg",
            &if all.lat_max.is_finite() { format!("max {:.0} ms", all.lat_max) } else { "PC latency".into() }, MUTED, TEXT);
 
-    // the chart: every minute of play, side by side, days between left out
-    let (cx, cy, cwid, chh) = (x0, 272.0, w0, 318.0);
+    // the graph
+    let (cx, cy, cwid, chh) = (x0, 372.0, w0, 272.0);
     p.fill(cx, cy, cwid, chh, 0x0B0F14);
     p.border(cx, cy, cwid, chh, LINE);
-    p.text(cx + 14.0, cy + 10.0, 600.0, 14.0, "FPS ACROSS ALL PLAY TIME \u{b7} TIME BETWEEN SESSIONS LEFT OUT", Face::Semi, 10.5, FAINT, LEFT);
-    let mut lx = cx + cwid - 14.0;
-    for (label, rgb, dash) in [("Windows", C_WIN, 2u8), ("Driver", C_CHANGE, 2), ("Game patch", C_PATCH, 2), ("1% low (real)", C_LOW, 1),
-                               ("Real FPS", C_REAL, 0), ("Shown FPS", C_SHOWN, 0)] {
-        let tw = p.width(label, Face::Semi, 11.5);
-        lx -= tw;
-        p.text(lx, cy + 8.0, tw + 4.0, 16.0, label, Face::Semi, 11.5, 0xB4BCC6, LEFT);
-        lx -= 20.0;
-        match dash {
-            0 => p.fill(lx, cy + 15.0, 14.0, 3.0, rgb),
-            1 => {
-                p.fill(lx, cy + 15.0, 5.0, 2.0, rgb);
-                p.fill(lx + 8.0, cy + 15.0, 5.0, 2.0, rgb);
-            }
-            _ => p.fill(lx + 5.0, cy + 10.0, 3.0, 12.0, rgb),
-        }
-        lx -= 12.0;
-    }
-    let (gx, gy, gw, gh) = (cx + 44.0, cy + 34.0, cwid - 64.0, 176.0);
+    p.text(cx + 14.0, cy + 10.0, 760.0, 14.0, &cur.title, Face::Semi, 10.5, FAINT, LEFT);
+    let heat = matches!(cur.panel, Panel::Heat);
     let notes = history::notes(key);
-    let chg = changes(&sel, &notes);
-    let top = chart_top(mins.iter().map(|m| m.shown.max(m.real)).filter(|v| v.is_finite()).fold(30.0, f32::max));
-    for i in 1..=4 {
-        let val = top / 4.0 * i as f32;
-        let yy = gy + gh - gh * i as f64 / 4.0;
-        p.fill_a(gx, yy, gw, 1.0, 0xFFFFFF, 0.07);
-        p.text(cx + 4.0, yy - 7.0, 34.0, 14.0, &format!("{val:.0}"), Face::Mono, 9.5, FAINT, RIGHT);
-    }
-    let n = mins.len().max(2) as f64 - 1.0;
-    let xi = |i: usize| gx + i as f64 / n * gw;
-    let yv = |v: f32| gy + gh - (v.min(top) / top) as f64 * gh;
-    // one date per day, under the middle of that day's sessions, with room
-    // between dates (a day with only a minute of play may give way)
-    {
-        let mut spans: Vec<(String, f64, f64)> = Vec::new();
-        let mut j0 = 0usize;
-        for s in sel.iter() {
-            let m = s.mins.len();
-            let (a, b) = (xi(j0), xi((j0 + m).saturating_sub(1)));
-            let day = history::short_day(s.start);
-            match spans.last_mut() {
-                Some(l) if l.0 == day => l.2 = b,
-                _ => spans.push((day, a, b)),
+    let all_s: Vec<&history::Sess> = ss.iter().collect();
+    let chg = changes(&all_s, &notes);
+    if heat {
+        // colour by, and the scale
+        let mut lx = cx + cwid - 14.0;
+        for (l, hrs) in [("HOURS PLAYED", true), ("REAL FPS", false)] {
+            let bw = p.width(l, Face::Semi, 10.5) + 18.0;
+            lx -= bw;
+            p.button(lx, cy + 6.0, bw, 20.0, l, v.heat_hours == hrs, 10.5, Act::HistHeat(hrs));
+            lx -= 2.0;
+        }
+        let ramp = if v.heat_hours { HEAT_HOURS } else { HEAT_FPS };
+        let (lo, hi) = if v.heat_hours { ("Less", "More") } else { ("Slower", "Faster") };
+        lx -= 12.0;
+        let tw = p.width(hi, Face::Medium, 11.0);
+        lx -= tw;
+        p.text(lx, cy + 6.0, tw + 4.0, 20.0, hi, Face::Medium, 11.0, MUTED, LEFT);
+        for k in (0..5).rev() {
+            lx -= 12.0;
+            p.fill(lx, cy + 11.0, 10.0, 10.0, ramp[k]);
+        }
+        let tw = p.width(lo, Face::Medium, 11.0);
+        lx -= tw + 6.0;
+        p.text(lx, cy + 6.0, tw + 4.0, 20.0, lo, Face::Medium, 11.0, MUTED, LEFT);
+        let t = "Click a day to open it";
+        let tw = p.width(t, Face::Medium, 11.0);
+        lx -= tw + 18.0;
+        p.text(lx, cy + 6.0, tw + 4.0, 20.0, t, Face::Medium, 11.0, MUTED, LEFT);
+        draw_heat(p, &dd, v.heat_hours, cx + 16.0, cy + 36.0, cwid - 32.0);
+    } else {
+        let mut lx = cx + cwid - 14.0;
+        for (label, rgb, dash) in [("Patch, driver, Windows", C_PATCH, 2u8), ("1% low", C_LOW, 1), ("Real FPS", C_REAL, 0), ("Shown FPS", C_SHOWN, 0)] {
+            let tw = p.width(label, Face::Semi, 11.5);
+            lx -= tw;
+            p.text(lx, cy + 8.0, tw + 4.0, 16.0, label, Face::Semi, 11.5, 0xB4BCC6, LEFT);
+            lx -= 20.0;
+            match dash {
+                0 => p.fill(lx, cy + 15.0, 14.0, 3.0, rgb),
+                1 => {
+                    p.fill(lx, cy + 15.0, 5.0, 2.0, rgb);
+                    p.fill(lx + 8.0, cy + 15.0, 5.0, 2.0, rgb);
+                }
+                _ => p.fill(lx + 5.0, cy + 10.0, 3.0, 12.0, rgb),
             }
-            j0 += m;
+            lx -= 12.0;
         }
-        // newest first, so the latest day always has its date
-        let mut label_start = f64::MAX;
-        for (day, a, b) in spans.iter().rev() {
-            let lw = p.width(day, Face::Semi, 10.5) + 10.0;
-            let mid = ((a + b) / 2.0).clamp(gx + lw / 2.0, gx + gw - lw / 2.0);
-            if mid + lw / 2.0 < label_start - 14.0 {
-                p.text(mid - lw / 2.0, gy + gh + 6.0, lw, 14.0, day, Face::Semi, 10.5, MUTED, CENTRE);
-                label_start = mid - lw / 2.0;
-            }
+        let (gx, gy, gw, gh) = (cx + 44.0, cy + 34.0, cwid - 64.0, 140.0);
+        // the panels in play: the one shown, and while sliding the one it came from
+        let panel_of = |i: i32| -> &Item { if i < 0 || i as usize >= shown.len() { &overview } else { shown[i as usize] } };
+        let mut draw: Vec<(&Item, f64)> = vec![(cur, 0.0)];
+        if let Some((t0, from, to)) = v.anim {
+            let k = (t0.elapsed().as_secs_f64() / 0.42).min(1.0);
+            let e = 1.0 - (1.0 - k).powi(3);
+            let dir = if to > from { 1.0 } else { -1.0 };
+            draw = vec![(panel_of(from), -dir * e * gw), (cur, dir * (1.0 - e) * gw)];
         }
-    }
-    let mut i0 = 0usize;
-    for (si, s) in sel.iter().enumerate() {
-        let m = s.mins.len();
-        let (a, b) = (xi(i0), xi((i0 + m).saturating_sub(1)));
-        if si % 2 == 0 {
-            p.fill_a(a, gy, (b - a).max(1.0), gh, lime(), 0.04);
-        }
-        if si > 0 {
-            p.fill_a(a, gy, 1.0, gh, 0x2A3440, 1.0);
-        }
-        // one line per session, so gaps between days stay open
-        let series = |f: fn(&history::Minute) -> f32| -> Vec<(f64, f64)> {
-            s.mins.iter().enumerate().filter(|(_, mm)| f(mm).is_finite()).map(|(j, mm)| (xi(i0 + j), yv(f(mm)))).collect()
-        };
-        let sh = series(|m| m.shown);
-        let re = series(|m| m.real);
-        let lo = series(|m| m.low1);
-        p.line(&sh, 1.5, C_SHOWN, 0.9);
-        p.line(&re, 2.0, C_REAL, 1.0);
-        p.dashed(&lo, 1.3, C_LOW);
-        if m == 1 {
-            // a single minute: a dot instead of a line
-            for (pts, rgb) in [(&sh, C_SHOWN), (&re, C_REAL)] {
-                if let Some(&(px, py)) = pts.first() {
-                    p.fill(px - 2.0, py - 2.0, 4.0, 4.0, rgb);
+        let mut peak = 30.0f32;
+        for (it, _) in &draw {
+            for &i in &it.days {
+                let s = &dd.days[i].sum;
+                peak = peak.max(s.shown.max(s.real));
+                if matches!(it.panel, Panel::Sessions(_)) {
+                    for &si in &dd.days[i].sess {
+                        for m in &ss[si].mins {
+                            if m.shown.is_finite() { peak = peak.max(m.shown); }
+                            if m.real.is_finite() { peak = peak.max(m.real); }
+                        }
+                    }
                 }
             }
         }
-        i0 += m;
-    }
-    // what changed, marked where it happened (labels stack when several)
-    let mut starts = Vec::new();
-    let mut acc = 0usize;
-    for s2 in sel.iter() {
-        starts.push(acc);
-        acc += s2.mins.len();
-    }
-    let mut stacked: std::collections::HashMap<usize, usize> = std::collections::HashMap::new();
-    for c in &chg {
-        let a = xi(starts[c.at]);
-        let rgb = change_rgb(c.kind);
-        let k = stacked.entry(c.at).or_insert(0);
-        p.fill(a, gy, 1.5, gh, rgb);
-        let lw = p.width(&c.label, Face::Bold, 10.0) + 10.0;
-        let ly = gy + 2.0 + *k as f64 * 17.0;
-        p.fill(a + 3.0, ly, lw, 15.0, 0x10161C);
-        p.text(a + 8.0, ly, lw, 15.0, &c.label, Face::Bold, 10.0, rgb, LEFT);
-        *k += 1;
-    }
-    // the latest two changes in view, before and after
-    let by = cy + chh - 78.0;
-    p.fill(cx + 14.0, by, cwid - 28.0, 66.0, 0x10141A);
-    p.border(cx + 14.0, by, cwid - 28.0, 66.0, LINE);
-    let mut latest: Vec<&Change> = chg.iter().collect();
-    latest.sort_by_key(|c| (std::cmp::Reverse(c.at), c.kind));
-    if latest.is_empty() {
-        p.text(cx + 28.0, by, cwid - 56.0, 66.0, "Game patches, driver updates and Windows updates are marked here, with a before and after summary.",
-               Face::Medium, 12.5, 0xB4BCC6, LEFT);
-    }
-    for (j, c) in latest.iter().take(2).enumerate() {
-        let ly = by + 3.0 + j as f64 * 30.0;
-        let rgb = change_rgb(c.kind);
-        p.fill(cx + 26.0, ly + 9.0, 3.0, 14.0, rgb);
-        let mut tw = cwid - 70.0;
-        if !c.url.is_empty() {
-            let bw = p.width("PATCH NOTES", Face::Semi, 10.5) + 18.0;
-            p.button(cx + cwid - 26.0 - bw, ly + 5.0, bw, 22.0, "PATCH NOTES", false, 10.5, Act::OpenUrl(c.url.clone()));
-            tw -= bw + 10.0;
+        let top = chart_top(peak);
+        for i in 1..=4 {
+            let val = top / 4.0 * i as f32;
+            let yy = gy + gh - gh * i as f64 / 4.0;
+            p.fill_a(gx, yy, gw, 1.0, 0xFFFFFF, 0.07);
+            p.text(cx + 4.0, yy - 7.0, 34.0, 14.0, &format!("{val:.0}"), Face::Mono, 9.5, FAINT, RIGHT);
         }
-        p.text(cx + 36.0, ly, tw, 32.0, &c.text, Face::Medium, 12.0, 0xB4BCC6, LEFT);
+        p.fill_a(gx, gy + gh, gw, 1.0, 0xFFFFFF, 0.12);
+        for (it, ox) in &draw {
+            match &it.panel {
+                Panel::Buckets(b) => draw_buckets(p, &dd, b, gx, gy, gw, gh, top, *ox, gx, gx + gw),
+                Panel::Sessions(di) => draw_day(p, ss, &dd, *di, &chg, gx, gy, gw, gh, top, *ox, gx, gx + gw),
+                Panel::Heat => {}
+            }
+        }
+        if cur.days.is_empty() {
+            p.text(gx, gy, gw, gh, "Not played", Face::Medium, 13.0, FAINT, CENTRE);
+        }
+        // the latest two changes in what's shown, before and after
+        let in_view: std::collections::HashSet<usize> = cur.days.iter().flat_map(|&i| dd.days[i].sess.iter().copied()).collect();
+        let mut latest: Vec<&Change> = chg.iter().filter(|c| in_view.contains(&c.at)).collect();
+        latest.sort_by_key(|c| (std::cmp::Reverse(c.at), c.kind));
+        let by = cy + chh - 70.0;
+        p.fill(cx + 14.0, by, cwid - 28.0, 60.0, 0x10141A);
+        p.border(cx + 14.0, by, cwid - 28.0, 60.0, LINE);
+        if latest.is_empty() {
+            p.text(cx + 28.0, by, cwid - 56.0, 60.0, "Game patches, driver updates and Windows updates in this stretch are marked here, with a before and after summary.",
+                   Face::Medium, 12.5, 0xB4BCC6, LEFT);
+        }
+        for (j, c) in latest.iter().take(2).enumerate() {
+            let ly = by + 1.0 + j as f64 * 29.0;
+            let rgb = change_rgb(c.kind);
+            p.fill(cx + 26.0, ly + 8.0, 3.0, 14.0, rgb);
+            let mut tw = cwid - 70.0;
+            if !c.url.is_empty() {
+                let bw = p.width("PATCH NOTES", Face::Semi, 10.5) + 18.0;
+                p.button(cx + cwid - 26.0 - bw, ly + 4.0, bw, 22.0, "PATCH NOTES", false, 10.5, Act::OpenUrl(c.url.clone()));
+                tw -= bw + 10.0;
+            }
+            let when = history::day_text(ss[c.at].start);
+            p.text(cx + 36.0, ly, tw, 30.0, &format!("{when}: {}", c.text), Face::Medium, 12.0, 0xB4BCC6, LEFT);
+        }
     }
 
-    // the sessions, newest first
-    let (tx, ty, tw) = (x0, 604.0, w0);
-    p.fill(tx, ty, tw, 316.0, CARD);
-    p.border(tx, ty, tw, 316.0, LINE);
-    let cols: [(&str, f64, u8); 12] = [("DATE", 12.0, LEFT), ("START", 130.0, LEFT), ("TIME", 250.0, RIGHT), ("SHOWN", 345.0, RIGHT),
-        ("REAL", 425.0, RIGHT), ("1% LOW", 515.0, RIGHT), ("REAL MS", 610.0, RIGHT), ("STUTTER/H", 715.0, RIGHT),
-        ("GPU MAX", 805.0, RIGHT), ("RESOLUTION", 840.0, LEFT), ("DRIVER", 975.0, LEFT), ("PRESET", 1090.0, LEFT)];
-    for (l, cx2, al) in cols {
-        let (xx, ww) = if al == RIGHT { (tx + cx2 - 100.0, 100.0) } else { (tx + cx2, 120.0) };
+    // the table: what the graph shows, newest first
+    let (tx, ty, tw, th) = (x0, 656.0, w0, 264.0);
+    p.fill(tx, ty, tw, th, CARD);
+    p.border(tx, ty, tw, th, LINE);
+    let rows = 7usize;
+    if let Panel::Sessions(di) = cur.panel {
+        let cols: [(&str, f64, u8); 10] = [("START", 12.0, LEFT), ("TIME", 190.0, RIGHT), ("SHOWN", 290.0, RIGHT), ("REAL", 380.0, RIGHT),
+            ("1% LOW", 480.0, RIGHT), ("STUTTER/H", 590.0, RIGHT), ("GPU MAX", 690.0, RIGHT), ("RESOLUTION", 730.0, LEFT), ("DRIVER", 880.0, LEFT),
+            ("PRESET", 1040.0, LEFT)];
+        for (l, c2, al) in cols {
+            let (xx, ww) = if al == RIGHT { (tx + c2 - 100.0, 100.0) } else { (tx + c2, 140.0) };
+            p.text(xx, ty, ww, 28.0, l, Face::Semi, 10.5, FAINT, al);
+        }
+        p.fill(tx, ty + 28.0, tw, 1.0, LINE);
+        let list: Vec<usize> = dd.days[di].sess.iter().rev().copied().collect();
+        for (i, &si) in list.iter().take(rows).enumerate() {
+            let s = &ss[si];
+            let ry = ty + 29.0 + i as f64 * 30.0;
+            let sm = s.sum();
+            p.hit(tx, ry, tw, 30.0, Act::HistOpen(s.start));
+            let cells: [(String, u32); 9] = [
+                (history::clock(s.start), TEXT),
+                (history::played(sm.secs), TEXT),
+                (num_or(sm.shown, 0), C_SHOWN),
+                (num_or(sm.real, 0), C_REAL),
+                (num_or(sm.low1, 0), C_LOW),
+                (num_or(sm.stut_h, 1), if sm.stut_h > 4.0 { AMBER } else { TEXT }),
+                (if sm.gpu_t_max.is_finite() { format!("{:.0}\u{b0}", sm.gpu_t_max) } else { "\u{2013}".into() }, TEXT),
+                (if s.res.is_empty() { "\u{2013}".into() } else { s.res.replace('x', " \u{d7} ") }, TEXT),
+                (if s.driver.is_empty() { "\u{2013}".into() } else { s.driver.clone() }, TEXT),
+            ];
+            for (j, (t, rgb)) in cells.iter().enumerate() {
+                let (_, c2, al) = cols[j];
+                let face = if al == RIGHT { Face::Mono } else { Face::Medium };
+                let (xx, ww) = if al == RIGHT { (tx + c2 - 100.0, 100.0) } else { (tx + c2, 150.0) };
+                p.text(xx, ry, ww, 30.0, t, face, 12.5, *rgb, al);
+            }
+            let pr = if !s.preset.is_empty() { format!("{} \u{25bc}", s.preset) }
+                     else if !s.up.is_empty() { format!("{} \u{25bc}", s.up.to_uppercase()) } else { "SET \u{25bc}".to_string() };
+            let pw = p.width(&pr, Face::Bold, 10.5) + 14.0;
+            p.border(tx + 1040.0, ry + 6.0, pw, 18.0, LINE2);
+            let pc = if !s.preset.is_empty() { 0xB4BCC6 } else if !s.up.is_empty() { 0x76B900 } else { FAINT };
+            p.text(tx + 1040.0, ry + 6.0, pw, 18.0, &pr, Face::Bold, 10.5, pc, CENTRE);
+            p.hit(tx + 1036.0, ry + 2.0, pw + 8.0, 26.0, Act::HistPreset(key.to_string(), s.start));
+            // new hardware since the session before: a lime line and what changed
+            let changed = if si > 0 { hw_diff(&ss[si - 1], s) } else { Vec::new() };
+            if changed.is_empty() {
+                p.fill(tx, ry + 30.0, tw, 1.0, LINE3);
+            } else {
+                p.fill(tx, ry + 29.0, tw, 2.0, lime());
+                let t = changed.join(", ");
+                let cw2 = p.width(&t, Face::Bold, 9.5) + 14.0;
+                p.fill(tx + tw - 10.0 - cw2, ry + 23.0, cw2, 15.0, lime());
+                p.text(tx + tw - 10.0 - cw2, ry + 23.0, cw2, 15.0, &t, Face::Bold, 9.5, ink(), CENTRE);
+            }
+        }
+        p.text(tx + 12.0, ty + th - 30.0, 800.0, 26.0, "Sessions that day \u{b7} click one to open it \u{b7} click PRESET to say which settings you used",
+               Face::Medium, 11.5, FAINT, LEFT);
+        hist_cal(p, &dd, &v, cal_x + gw_, ry);
+        return;
+    }
+    // a row for each year, month, week or day in the graph
+    let first_col = match v.level { 0 => "YEAR", 1 => if sel.is_some() { "DAY" } else { "MONTH" }, 2 => if sel.is_some() { "DAY" } else { "WEEK" }, _ => "DAY" };
+    let cols: [(&str, f64, u8); 9] = [(first_col, 12.0, LEFT), ("DAYS", 300.0, RIGHT), ("SESSIONS", 410.0, RIGHT), ("TIME", 530.0, RIGHT),
+        ("SHOWN", 630.0, RIGHT), ("REAL", 720.0, RIGHT), ("1% LOW", 820.0, RIGHT), ("STUTTER/H", 940.0, RIGHT), ("GPU MAX", 1040.0, RIGHT)];
+    for (l, c2, al) in cols {
+        let (xx, ww) = if al == RIGHT { (tx + c2 - 100.0, 100.0) } else { (tx + c2, 200.0) };
         p.text(xx, ty, ww, 28.0, l, Face::Semi, 10.5, FAINT, al);
     }
     p.fill(tx, ty + 28.0, tw, 1.0, LINE);
-    let rows = 8usize;
-    let newest: Vec<&history::Sess> = ss.iter().rev().collect();
-    let pages = (newest.len() + rows - 1) / rows;
-    let page = v.page.min(pages.saturating_sub(1));
-    let now = history::unix_now();
-    let running_key = crate::frames::current(0.0).0.map(|f| history::key_of(&f.exe));
-    for (i, s) in newest.iter().skip(page * rows).take(rows).enumerate() {
-        let ry = ty + 29.0 + i as f64 * 30.0;
-        let sm = s.sum();
-        p.hit(tx, ry, tw, 30.0, Act::HistOpen(s.start));
-        // only the newest session, and only while that game is still running
-        let live = page == 0 && i == 0 && now - s.end() < 150 && running_key.as_deref() == Some(key);
-        let cells: [(String, u32); 12] = [
-            (history::day_text(s.start), TEXT),
-            (if live { "now".into() } else { history::clock(s.start) }, if live { C_OK } else { MUTED }),
-            (format!("{}:{:02}", sm.secs as i64 / 3600, (sm.secs as i64 % 3600) / 60), TEXT),
-            (num_or(sm.shown, 0), C_SHOWN),
-            (num_or(sm.real, 0), C_REAL),
-            (num_or(sm.low1, 0), C_LOW),
-            (num_or(sm.real_ms, 1), TEXT),
-            (num_or(sm.stut_h, 1), if sm.stut_h > 4.0 { AMBER } else { TEXT }),
-            (if sm.gpu_t_max.is_finite() { format!("{:.0}\u{b0}", sm.gpu_t_max) } else { "\u{2013}".into() }, TEXT),
-            (if s.res.is_empty() { "\u{2013}".into() } else { s.res.replace('x', " \u{d7} ") }, TEXT),
-            (if s.driver.is_empty() { "\u{2013}".into() } else { s.driver.clone() }, TEXT),
-            (String::new(), TEXT),
-        ];
-        for (j, (t, rgb)) in cells.iter().enumerate() {
-            let (_, cx2, al) = cols[j];
-            if j == 11 {
-                continue;
+    // (name, days, what a click does)
+    let mut list: Vec<(String, Vec<usize>, Act)> = Vec::new();
+    match (&cur.panel, sel) {
+        (Panel::Buckets(b), Some(_)) => {
+            for (_, ds) in b.iter() {
+                if let Some(&i) = ds.first() {
+                    let d = &dd.days[i];
+                    list.push((format!("{} {} {} {}", history::DAYS[d.wd as usize % 7], d.d, mon[d.m as usize - 1], d.y), ds.clone(), Act::HistDay(d.y, d.m, d.d)));
+                }
             }
-            let face = if al == RIGHT { Face::Mono } else { Face::Medium };
-            let (xx, ww) = if al == RIGHT { (tx + cx2 - 100.0, 100.0) } else { (tx + cx2, 130.0) };
-            p.text(xx, ry, ww, 30.0, t, face, 12.5, *rgb, al);
         }
-        let pr = if s.preset.is_empty() { "SET \u{25bc}".to_string() } else { format!("{} \u{25bc}", s.preset) };
-        let pw = p.width(&pr, Face::Bold, 10.5) + 14.0;
-        p.border(tx + 1090.0, ry + 6.0, pw, 18.0, LINE2);
-        p.text(tx + 1090.0, ry + 6.0, pw, 18.0, &pr, Face::Bold, 10.5, if s.preset.is_empty() { FAINT } else { 0xB4BCC6 }, CENTRE);
-        p.hit(tx + 1086.0, ry + 2.0, pw + 8.0, 26.0, Act::HistPreset(key.to_string(), s.start));
-        // a change of hardware since the session before: a line under this
-        // one and a tag saying what changed
-        let idx = page * rows + i;
-        let changed = newest.get(idx + 1).map(|o| hw_diff(o, s)).unwrap_or_default();
-        if changed.is_empty() {
-            p.fill(tx, ry + 30.0, tw, 1.0, LINE3);
-        } else {
-            p.fill(tx, ry + 29.0, tw, 2.0, lime());
-            let t = changed.join(", ");
-            let cw2 = p.width(&t, Face::Bold, 9.5) + 14.0;
-            // sits on the line, at its right end, clear of the preset tags
-            p.fill(tx + tw - 10.0 - cw2, ry + 23.0, cw2, 15.0, lime());
-            p.text(tx + tw - 10.0 - cw2, ry + 23.0, cw2, 15.0, &t, Face::Bold, 9.5, ink(), CENTRE);
+        _ => {
+            for (i, it) in shown.iter().enumerate() {
+                if !it.days.is_empty() {
+                    list.push((it.name.clone(), it.days.clone(), Act::HistPick(i)));
+                }
+            }
         }
     }
-    if pages > 1 {
-        let py = ty + 316.0 - 30.0;
-        p.text(tx + 12.0, py, 400.0, 26.0, &format!("{} to {} of {} sessions \u{b7} click a row to open it", page * rows + 1,
-                                                    ((page + 1) * rows).min(newest.len()), newest.len()), Face::Medium, 11.5, FAINT, LEFT);
+    list.reverse();
+    let tpages = ((list.len() + rows - 1) / rows).max(1);
+    let tp = v.page.min(tpages - 1);
+    for (i, (name, ds, act)) in list.iter().skip(tp * rows).take(rows).enumerate() {
+        let ry = ty + 29.0 + i as f64 * 30.0;
+        let s = sum_of(&dd, ds);
+        let ns: usize = ds.iter().map(|&k| dd.days[k].sess.len()).sum();
+        p.hit(tx, ry, tw, 30.0, act.clone());
+        let cells: [(String, u32); 9] = [
+            (name.clone(), TEXT),
+            (ds.len().to_string(), MUTED),
+            (ns.to_string(), MUTED),
+            (history::played(s.secs), TEXT),
+            (num_or(s.shown, 0), C_SHOWN),
+            (num_or(s.real, 0), C_REAL),
+            (num_or(s.low1, 0), C_LOW),
+            (num_or(s.stut_h, 1), if s.stut_h > 4.0 { AMBER } else { TEXT }),
+            (if s.gpu_t_max.is_finite() { format!("{:.0}\u{b0}", s.gpu_t_max) } else { "\u{2013}".into() }, TEXT),
+        ];
+        for (j, (t, rgb)) in cells.iter().enumerate() {
+            let (_, c2, al) = cols[j];
+            let face = if al == RIGHT { Face::Mono } else { Face::Semi };
+            let (xx, ww) = if al == RIGHT { (tx + c2 - 100.0, 100.0) } else { (tx + c2, 260.0) };
+            p.text(xx, ry, ww, 30.0, t, face, 12.5, *rgb, al);
+        }
+        p.fill(tx, ry + 30.0, tw, 1.0, LINE3);
+    }
+    let py = ty + th - 30.0;
+    p.text(tx + 12.0, py, 600.0, 26.0, "Newest first \u{b7} click a row to open it", Face::Medium, 11.5, FAINT, LEFT);
+    if tpages > 1 {
         p.button(tx + tw - 170.0, py + 2.0, 76.0, 22.0, "NEWER", false, 11.0, Act::HistPage(-1));
         p.button(tx + tw - 88.0, py + 2.0, 76.0, 22.0, "OLDER", false, 11.0, Act::HistPage(1));
-    } else {
-        p.text(tx + 12.0, ty + 316.0 - 30.0, 600.0, 26.0, "Click a row to open the session \u{b7} click PRESET to say which settings you used",
-               Face::Medium, 11.5, FAINT, LEFT);
+    }
+
+    hist_cal(p, &dd, &v, cal_x + gw_, ry);
+}
+
+/// The calendar under GO TO DATE: days played lit, a click opens one.
+fn hist_cal(p: &mut P, dd: &history::Days, v: &history::View, right: f64, ry: f64) {
+    let mon = history::MONTHS;
+    if let Some((cyr, cmo)) = v.cal {
+        let (w, h) = (300.0, 268.0);
+        let (px0, py0) = (right - w, ry + 28.0);
+        p.fill(px0 - 4.0, py0 - 4.0, w + 8.0, h + 8.0, 0x000000);
+        p.fill(px0, py0, w, h, 0x0E1319);
+        p.border(px0, py0, w, h, LINE2);
+        p.hit(px0, py0, w, h, Act::Noop);
+        p.button(px0 + 10.0, py0 + 10.0, 28.0, 24.0, "\u{2039}", false, 14.0, Act::HistCal(-1));
+        p.button(px0 + w - 38.0, py0 + 10.0, 28.0, 24.0, "\u{203a}", false, 14.0, Act::HistCal(1));
+        p.text(px0, py0 + 10.0, w, 24.0, &format!("{} {cyr}", mon[cmo as usize - 1]), Face::Bold, 14.0, TEXT, CENTRE);
+        let cw2 = (w - 20.0) / 7.0;
+        for (k, l) in ["M", "T", "W", "T", "F", "S", "S"].iter().enumerate() {
+            p.text(px0 + 10.0 + k as f64 * cw2, py0 + 42.0, cw2, 16.0, l, Face::Semi, 10.0, FAINT, CENTRE);
+        }
+        let pad = (history::weekday(cyr, cmo, 1) + 6) % 7;
+        for d in 1..=history::month_len(cyr, cmo) {
+            let k = pad + d - 1;
+            let (bx2, by2) = (px0 + 10.0 + (k % 7) as f64 * cw2, py0 + 62.0 + (k / 7) as f64 * 28.0);
+            let played = dd.days.iter().any(|x| (x.y, x.m, x.d) == (cyr, cmo, d));
+            if played {
+                p.fill(bx2 + 2.0, by2 + 1.0, cw2 - 4.0, 25.0, 0x121A0A);
+                p.border(bx2 + 2.0, by2 + 1.0, cw2 - 4.0, 25.0, lime());
+                p.hit(bx2 + 2.0, by2 + 1.0, cw2 - 4.0, 25.0, Act::HistDay(cyr, cmo, d));
+            }
+            p.text(bx2, by2 + 1.0, cw2, 25.0, &d.to_string(), if played { Face::Bold } else { Face::Medium }, 12.0, if played { TEXT } else { 0x3A444F }, CENTRE);
+        }
+        p.text(px0 + 12.0, py0 + h - 26.0, w - 24.0, 18.0, "Days you played are lit. Click one to open it.", Face::Medium, 11.0, FAINT, LEFT);
     }
 }
 
@@ -4223,6 +5592,11 @@ fn hist_session(p: &mut P, key: &str, game: &history::Game, s: &history::Sess, s
         p.fill_a(gx, yy, gw, 1.0, 0xFFFFFF, 0.07);
         p.text(cx + 4.0, yy - 7.0, 34.0, 14.0, &format!("{val:.0}"), Face::Mono, 9.5, FAINT, RIGHT);
     }
+    if s.whole() {
+        p.text(gx, gy + gh / 2.0 - 30.0, gw, 22.0, "Minute by minute detail was removed: this session is older than the minute-detail setting",
+               Face::Semi, 13.0, MUTED, CENTRE);
+        p.text(gx, gy + gh / 2.0 - 6.0, gw, 20.0, "Its totals and averages are kept (App settings, Backup and restore)", Face::Medium, 12.0, FAINT, CENTRE);
+    }
     let n = s.mins.len().max(2) as f64 - 1.0;
     let xi = |i: usize| gx + i as f64 / n * gw;
     let yv = |v: f32| gy + gh - (v.min(top) / top) as f64 * gh;
@@ -4254,7 +5628,7 @@ fn hist_session(p: &mut P, key: &str, game: &history::Game, s: &history::Sess, s
     let rows: [(&str, f32, f32, bool, u32, &str); 6] = [
         ("Real FPS", sm.real, avg.real, true, C_REAL, ""),
         ("Shown FPS", sm.shown, avg.shown, true, C_SHOWN, ""),
-        ("1% low", sm.low1, avg.low1, true, C_LOW, ""),
+        ("1% low (real, average of minutes)", sm.low1, avg.low1, true, C_LOW, ""),
         ("Stutters an hour", sm.stut_h, avg.stut_h, false, 0xB4BCC6, ""),
         ("Latency", sm.lat, avg.lat, false, 0xB4BCC6, " ms"),
         ("GPU temperature", sm.gpu_t, avg.gpu_t, false, 0xB4BCC6, "\u{b0}"),
@@ -4302,13 +5676,23 @@ fn hist_session(p: &mut P, key: &str, game: &history::Game, s: &history::Sess, s
     kv(p, 512.0, "Resolution", &if s.res.is_empty() { "\u{2013}".into() } else { s.res.replace('x', " \u{d7} ") });
     kv(p, 543.0, "Frame generation", &if s.fg.is_empty() { "off".into() } else { s.fg.clone() });
     p.text(rx + 14.0, 574.0, 200.0, 30.0, "Your preset", Face::Medium, 13.0, MUTED, LEFT);
-    let pr = if s.preset.is_empty() { "SET \u{25bc}".to_string() } else { format!("{} \u{25bc}", s.preset) };
+    let pr = if !s.preset.is_empty() { format!("{} \u{25bc}", s.preset) }
+             else if !s.up.is_empty() { format!("{} \u{25bc}", s.up.to_uppercase()) } else { "SET \u{25bc}".to_string() };
     let pw = p.width(&pr, Face::Bold, 11.0) + 16.0;
     p.border(rx + rw - 14.0 - pw, 579.0, pw, 20.0, LINE2);
-    p.text(rx + rw - 14.0 - pw, 579.0, pw, 20.0, &pr, Face::Bold, 11.0, if s.preset.is_empty() { FAINT } else { TEXT }, CENTRE);
+    let pc = if !s.preset.is_empty() { TEXT } else if !s.up.is_empty() { 0x76B900 } else { FAINT };
+    p.text(rx + rw - 14.0 - pw, 579.0, pw, 20.0, &pr, Face::Bold, 11.0, pc, CENTRE);
     p.hit(rx + rw - 18.0 - pw, 575.0, pw + 8.0, 28.0, Act::HistPreset(key.to_string(), s.start));
-    p.text(rx + 14.0, 610.0, rw - 28.0, 16.0, "FrameLens can't read in-game settings without touching the game,", Face::Medium, 11.0, FAINT, LEFT);
-    p.text(rx + 14.0, 626.0, rw - 28.0, 16.0, "so click to say which preset you used.", Face::Medium, 11.0, FAINT, LEFT);
+    let (n1, n2) = if !s.preset.is_empty() {
+        ("Set by you. Click to change it.".to_string(),
+         if s.up.is_empty() { String::new() } else { format!("The game's settings file said {}.", s.up) })
+    } else if !s.up.is_empty() {
+        ("Upscaler from the game's settings file, read like Notepad.".to_string(), "Click to set a preset yourself.".to_string())
+    } else {
+        ("This game doesn't save its upscaler where FrameLens can read it,".to_string(), "so click to say which preset you used.".to_string())
+    };
+    p.text(rx + 14.0, 610.0, rw - 28.0, 16.0, &n1, Face::Medium, 11.0, FAINT, LEFT);
+    p.text(rx + 14.0, 626.0, rw - 28.0, 16.0, &n2, Face::Medium, 11.0, FAINT, LEFT);
 
     p.fill(rx, 672.0, rw, 248.0, 0x0B0F14);
     p.border(rx, 672.0, rw, 248.0, LINE);
@@ -4580,6 +5964,16 @@ fn games_list(p: &mut P, st: &Settings, games: &[crate::games::Game]) {
     let head = if games.is_empty() && crate::games::scanning() { "LOOKING FOR GAMES\u{2026}".to_string() }
         else { format!("GAMES \u{b7} {} \u{b7} {} WITH A PROFILE", games.len(), list.len()) };
     p.text(32.0, yy, 800.0, 20.0, &head, Face::Bold, 12.0, TEXT, LEFT);
+    if !st.set_seen {
+        // once: what FrameLens reads to show a game's settings
+        let (bx, by, bw) = (1568.0 - 560.0, yy - 6.0, 560.0);
+        p.fill(bx, by, bw, 32.0, 0x101A10);
+        p.border(bx, by, bw, 32.0, 0x3A5A1A);
+        p.text(bx + 12.0, by, 30.0, 32.0, "NEW", Face::Bold, 10.5, lime(), LEFT);
+        p.text(bx + 46.0, by, bw - 210.0, 32.0, "Beta: FrameLens reads games' settings files: read only, never sent", Face::Medium, 11.5, TEXT, LEFT);
+        p.button(bx + bw - 150.0, by + 4.0, 70.0, 24.0, "MORE", false, 10.0, Act::SetMore);
+        p.button(bx + bw - 74.0, by + 4.0, 66.0, 24.0, "GOT IT", false, 10.0, Act::SetSeen);
+    }
     yy += 30.0;
     let cols: [(&str, f64); 6] = [("GAME", 92.0), ("RELEASED", 640.0), ("SIZE", 800.0), ("PLAYED", 910.0), ("LAST PLAYED", 1040.0), ("PROFILE", 1200.0)];
     for (l, cx) in cols {
@@ -4594,7 +5988,19 @@ fn games_list(p: &mut P, st: &Settings, games: &[crate::games::Game]) {
         p.game_thumb(44.0, yy + 6.0, 32.0, 44.0, &g.key, &g.title, &[crate::art::Kind::Cover]);
         p.text(92.0, yy + 7.0, 530.0, 22.0, &g.title, Face::Bold, 15.0, TEXT, LEFT);
         let sub = [g.launcher.as_str(), g.version.as_str()].iter().filter(|s| !s.is_empty()).cloned().collect::<Vec<_>>().join(" \u{b7} ");
-        p.text(92.0, yy + 29.0, 530.0, 18.0, if sub.is_empty() { "Found from your play" } else { &sub }, Face::Medium, 11.5, FAINT, LEFT);
+        let sub = if sub.is_empty() { "Found from your play".to_string() } else { sub };
+        p.text(92.0, yy + 29.0, 530.0, 18.0, &sub, Face::Medium, 11.5, FAINT, LEFT);
+        // what it ships: DLSS, FSR, XeSS (read from its folder)
+        let mut tx = 92.0 + p.width(&sub, Face::Medium, 11.5) + 12.0;
+        for (n, _) in game_tech(g) {
+            let w = p.width(&n, Face::Bold, 9.0) + 12.0;
+            if tx + w > 628.0 {
+                break;
+            }
+            p.border(tx, yy + 30.0, w, 16.0, crate::tech::colour(&n));
+            p.text(tx, yy + 30.0, w, 16.0, &n.to_uppercase(), Face::Bold, 9.0, crate::tech::colour(&n), CENTRE);
+            tx += w + 5.0;
+        }
         let rel = crate::games::peek(&g.appid).map(|d| d.release.clone()).filter(|r| !r.is_empty())
             .unwrap_or_else(|| "\u{2013}".into());
         p.text(640.0, yy, 150.0, rh - 6.0, &rel, Face::Medium, 12.5, TEXT, LEFT);
@@ -4622,7 +6028,15 @@ fn games_list(p: &mut P, st: &Settings, games: &[crate::games::Game]) {
 }
 
 fn game_page(p: &mut P, st: &Settings, g: &crate::games::Game) {
-    let d = crate::games::details(&g.appid);
+    // Steam games: their own store page. Others: the store's own list (GOG),
+    // else the Steam page matched by name
+    let look = crate::online::lookup(g);
+    let own = crate::online::own_details(g);
+    let appid = if g.appid.is_empty() { look.appid().unwrap_or_default() } else { g.appid.clone() };
+    let d = match &own {
+        Some(o) => Some(Some(o.clone())),
+        None => crate::games::details(&appid),
+    };
     let det = d.clone().flatten();
     // back, and the game's picture behind its name
     p.button(32.0, 106.0, 130.0, 28.0, "\u{2039}  ALL GAMES", false, 11.0, Act::GameBack);
@@ -4669,17 +6083,30 @@ fn game_page(p: &mut P, st: &Settings, g: &crate::games::Game) {
         th += h;
         lay.push((l.clone(), la, lb, mine, ok, h));
     }
-    let ch = (58.0 + th.max(60.0) + 44.0).max(img_w * 1.5 + 80.0);
+    // a match found by name gets a button row: open its page, or say it's wrong
+    let matched = g.appid.is_empty() && own.is_none() && appid.len() > 0;
+    let extra = if matched { 44.0 } else { 0.0 };
+    let ch = (58.0 + th.max(60.0) + 44.0 + extra).max(img_w * 1.5 + 80.0);
     p.card(rx, ry, rw, ch, CARD, LINE);
     p.text(rx + 16.0, ry + 14.0, 500.0, 18.0, "SYSTEM REQUIREMENTS", Face::Bold, 12.0, TEXT, LEFT);
-    let src = match (&d, g.appid.is_empty()) {
-        (_, true) => "Not available for this launcher: only Steam publishes them".to_string(),
+    let found = if own.is_some() { "From GOG's store page \u{b7} compared with your PC" }
+        else if matched { "From Steam's store page \u{b7} matched by name" }
+        else { "From Steam's store page \u{b7} compared with your PC" };
+    let src = match (&d, appid.is_empty() && own.is_none()) {
+        (_, true) => match &look {
+            crate::online::Look::Waiting => "Looking for it on Steam's store by name\u{2026}".to_string(),
+            crate::online::Look::Close(..) => "Close match on Steam: check it".to_string(),
+            crate::online::Look::Nothing => "Not found on Steam's store".to_string(),
+            crate::online::Look::Rejected => "Not this game: none shown".to_string(),
+            _ => "Not available for this launcher: only Steam publishes them".to_string(),
+        },
         (None, _) => "Getting them from Steam\u{2026}".to_string(),
         (Some(None), _) => "Steam didn't send any (offline, or none listed)".to_string(),
         (Some(Some(_)), _) if rows.is_empty() => "Steam lists none for this game".to_string(),
-        _ => "From Steam's store page \u{b7} compared with your PC".to_string(),
+        _ => found.to_string(),
     };
-    p.text(rx + 220.0, ry + 14.0, rw - 246.0, 18.0, &src, Face::Medium, 11.5, FAINT, RIGHT);
+    let src_col = if matched || own.is_some() { 0x4FC3F7 } else if matches!(look, crate::online::Look::Close(..)) { AMBER } else { FAINT };
+    p.text(rx + 220.0, ry + 14.0, rw - 246.0, 18.0, &src, Face::Medium, 11.5, src_col, RIGHT);
     // the cover (or the logo or icon when there's no cover)
     let ih = img_w * 1.5;
     p.game_thumb(rx + 16.0, ry + 46.0, img_w, ih, &g.key, &g.title, &[crate::art::Kind::Cover, crate::art::Kind::Logo]);
@@ -4707,12 +6134,40 @@ fn game_page(p: &mut P, st: &Settings, g: &crate::games::Game) {
             }
             yy += h;
         }
-        p.text(tx, ry + ch - 30.0, tw, 16.0,
+        p.text(tx, ry + ch - 30.0 - extra, tw, 16.0,
                "The tick compares the recommended spec (or the minimum when there is none). No mark: a different make of chip, so judge it yourself.",
                Face::Medium, 11.0, FAINT, LEFT);
+    } else if let crate::online::Look::Close(cid, cname) = &look {
+        // a near match: the user says whether it's the game
+        p.text(tx, ry + 46.0, tw, 20.0, "Is this the game?", Face::Medium, 12.5, MUTED, LEFT);
+        p.text(tx, ry + 68.0, tw, 24.0, &format!("\u{201c}{cname}\u{201d} on Steam"), Face::Bold, 15.0, TEXT, LEFT);
+        p.text(tx, ry + 96.0, tw, 20.0, &format!("Your launcher calls it \u{201c}{}\u{201d}", g.title), Face::Medium, 12.0, FAINT, LEFT);
+        p.button(tx, ry + 128.0, 150.0, 32.0, "YES, USE IT", true, 11.0, Act::OnlineYes(g.key.clone()));
+        p.button(tx + 162.0, ry + 128.0, 90.0, 32.0, "NO", false, 11.0, Act::OnlineNo(g.key.clone()));
+        p.button(tx + 264.0, ry + 128.0, 170.0, 32.0, "OPEN STORE PAGE", false, 11.0, Act::OpenUrl(format!("https://store.steampowered.com/app/{cid}")));
+        p.text(tx, ry + 176.0, tw, 18.0, "Only the game's name was sent to Steam. Nothing about you or your PC.", Face::Medium, 11.0, FAINT, LEFT);
     } else {
-        p.text(tx, ry + 46.0, tw, 40.0, if g.appid.is_empty() { "Epic, Xbox and GOG don't publish requirements FrameLens can read." } else { "" },
-               Face::Medium, 12.5, MUTED, LEFT);
+        let msg = if !g.appid.is_empty() || matched { "" } else {
+            match &look {
+                crate::online::Look::Waiting => "Looking for this game on Steam's store by its name. Only the name is sent.",
+                crate::online::Look::Nothing => "Not found on Steam's store (or it couldn't be reached), and Epic, Xbox and GOG don't publish requirements FrameLens can read. Looked for again later.",
+                crate::online::Look::Rejected => "You said the Steam match wasn't this game, so none are shown. CLEAR in App settings, Backup, looks again.",
+                _ if !st.online_look => "Epic, Xbox and GOG don't publish requirements FrameLens can read. Online look up is off in App settings, Backup.",
+                _ => "Epic, Xbox and GOG don't publish requirements FrameLens can read.",
+            }
+        };
+        let lines = wrap_lines(p, msg, Face::Medium, 12.5, tw);
+        for (i, l) in lines.iter().take(4).enumerate() {
+            p.text(tx, ry + 46.0 + i as f64 * 20.0, tw, 20.0, l, Face::Medium, 12.5, MUTED, LEFT);
+        }
+    }
+    if matched {
+        let by = ry + ch - 50.0;
+        p.fill(tx, by - 8.0, tw, 1.0, LINE3);
+        let name = match &look { crate::online::Look::Found(_, n, _) => n.clone(), _ => String::new() };
+        p.text(tx, by + 6.0, tw - 340.0, 18.0, &format!("Steam page \u{201c}{name}\u{201d}"), Face::Medium, 11.5, FAINT, LEFT);
+        p.button(tx + tw - 330.0, by, 170.0, 30.0, "OPEN STORE PAGE", false, 10.5, Act::OpenUrl(format!("https://store.steampowered.com/app/{appid}")));
+        p.button(tx + tw - 150.0, by, 150.0, 30.0, "NOT THIS GAME", false, 10.5, Act::OnlineNo(g.key.clone()));
     }
 
     // details
@@ -4754,6 +6209,7 @@ fn game_page(p: &mut P, st: &Settings, g: &crate::games::Game) {
         p.text(dx, ly, half, 32.0, "NO HISTORY YET", Face::Semi, 11.0, FAINT, CENTRE);
     }
     p.button(dx + half + 10.0, ly, half, 32.0, "OPEN BENCHMARKS", false, 11.0, Act::GameBench(g.key.clone()));
+    let ly = tech_card(p, g, dx, ly + 48.0, dw);
 
     // its profile, under the requirements, wide enough for a clear preview
     let (px, py, pw) = (rx, ry + ch + 16.0, rw);
@@ -4810,7 +6266,181 @@ fn game_page(p: &mut P, st: &Settings, g: &crate::games::Game) {
         }
     }
     let _ = st;
-    p.maxy = p.maxy.max((py + ph).max(ly + 32.0) + 16.0);
+    p.maxy = p.maxy.max((py + ph).max(ly) + 16.0);
+}
+
+/// What a game ships (upscalers, frame generation) and whether it's been seen
+/// with Reflex on. Read from its folder in the background; empty until then.
+fn game_tech(g: &crate::games::Game) -> crate::tech::Tech {
+    let mut t = if g.folder.is_empty() { crate::tech::of_key(&g.key) } else { crate::tech::of_dir(&g.folder, &g.version) }
+        .unwrap_or_default();
+    if crate::tech::had_reflex(&g.key, &g.exes) {
+        t.push(("Reflex".into(), String::new()));
+    }
+    t
+}
+
+/// TECH IN THIS GAME: what it ships with versions, and what's on right now.
+/// Returns where the card ends.
+fn tech_card(p: &mut P, g: &crate::games::Game, x: f64, y: f64, w: f64) -> f64 {
+    let t = game_tech(g);
+    let (fs, _, _) = crate::frames::current(0.0);
+    let live = fs.filter(|f| { let k = history::key_of(&f.exe); k == g.key || g.exes.contains(&k) });
+    // the upscaler mode, from the game's settings file
+    let exe = g.exes.first().cloned().unwrap_or_else(|| g.key.clone()) + ".exe";
+    let exe = live.as_ref().map(|f| f.exe.clone()).unwrap_or(exe);
+    let um = crate::upmode::of(&exe, (!g.folder.is_empty()).then_some(g.folder.as_str()), live.is_some());
+    let rows = t.len().max(1) as f64;
+    let set = settings_rows(um.as_ref());
+    // the mode can't be read yet: a line asking for a report
+    let no_mode = um.as_ref().map_or(false, |u| !u.up.is_empty() && u.up != "OFF" && u.mode.is_none());
+    // playing now: whether V-Sync is really on, from the frames
+    let sv = live.as_ref().map(crate::overlay::sync_view).filter(|v| v.on.is_some() || v.cap.is_some());
+    let extra = if no_mode { 34.0 } else { 0.0 } + if sv.is_some() { 26.0 } else { 0.0 } + if sv.as_ref().map_or(false, |v| v.gsync) { 22.0 } else { 0.0 };
+    let set_h = if um.is_some() { ((set.len() + 1) / 2) as f64 * 22.0 + 50.0 } else { 52.0 } + extra;
+    let h = 46.0 + rows * 26.0 + 14.0 + set_h + 34.0;
+    p.card(x, y, w, h, CARD, LINE);
+    p.text(x + 16.0, y + 14.0, 300.0, 18.0, "TECH IN THIS GAME", Face::Bold, 12.0, TEXT, LEFT);
+    if t.is_empty() {
+        let why = if g.folder.is_empty() { "Play it once with FrameLens open and its folder is looked through." }
+                  else { "None found in its folder (or still looking)." };
+        p.text(x + 16.0, y + 44.0, w - 32.0, 20.0, why, Face::Medium, 12.0, MUTED, LEFT);
+    }
+    for (i, (n, v)) in t.iter().enumerate() {
+        let yy = y + 44.0 + i as f64 * 26.0;
+        let c = crate::tech::colour(n);
+        p.fill(x + 16.0, yy + 6.0, 8.0, 8.0, c);
+        let full = match n.as_str() {
+            "DLSS" => "DLSS Super Resolution", "DLSS FG" => "DLSS Frame Generation", "DLSS RR" => "DLSS Ray Reconstruction",
+            "FSR" => "AMD FSR", "XeSS" => "Intel XeSS", "XeSS FG" => "XeSS Frame Generation", "Reflex" => "NVIDIA Reflex", o => o,
+        };
+        p.text(x + 32.0, yy, 220.0, 20.0, full, Face::Semi, 12.0, TEXT, LEFT);
+        // the mode badge on the upscaler in use
+        // (none when the mode can't be read: the row stays clean)
+        if let Some(lab) = um.as_ref().filter(|u| u.up == n.as_str() || (n == "FSR" && u.up == "FSR")).and_then(|u| u.mode_name()).map(|m| m.to_uppercase()) {
+            let bw = p.width(&lab, Face::Bold, 9.5) + 14.0;
+            p.fill(x + 236.0, yy + 1.0, bw, 18.0, c);
+            p.text(x + 236.0, yy + 1.0, bw, 18.0, &lab, Face::Bold, 9.5, 0x07090C, CENTRE);
+        }
+        // on now: frame generation and Reflex can be seen in the frames
+        let on = live.as_ref().map_or(false, |f| match n.as_str() {
+            "Reflex" => f.lat_src == 1,
+            "DLSS FG" => f.fg.is_some() && f.fg_name.as_deref().map_or(false, |m| m.contains("DLSS")),
+            "XeSS FG" => f.fg.is_some() && f.fg_name.as_deref().map_or(false, |m| m.contains("XeSS")),
+            "FSR" => f.fg.is_some() && f.fg_name.as_deref().map_or(false, |m| m.contains("FSR")),
+            _ => false,
+        });
+        let right = if on { "ON NOW".to_string() } else if n == "Reflex" { "seen in use".into() } else if v.is_empty() { "found".into() } else { format!("v{v}") };
+        p.text(x + 252.0, yy, w - 268.0, 20.0, &right, if on { Face::Bold } else { Face::Mono }, if on { 10.5 } else { 11.5 },
+               if on { C_OK } else { MUTED }, RIGHT);
+    }
+    // FROM THE GAME'S SETTINGS FILE
+    let sy = y + 44.0 + rows * 26.0 + 8.0;
+    p.fill(x + 16.0, sy, w - 32.0, 1.0, LINE3);
+    let head = if um.as_ref().map_or(false, |u| u.file == crate::upmode::REG_NAME) { "FROM THE GAME'S SETTINGS (WINDOWS REGISTRY)" } else { "FROM THE GAME'S SETTINGS FILE" };
+    let hw = p.width(head, Face::Bold, 10.5);
+    p.text(x + 16.0, sy + 10.0, 400.0, 18.0, head, Face::Bold, 10.5, MUTED, LEFT);
+    beta(p, x + 24.0 + hw, sy + 11.0);
+    let mut ly;
+    match &um {
+        Some(u) => {
+            let colw = (w - 32.0) / 2.0;
+            for (i, (k, v)) in set.iter().enumerate() {
+                let (cx, cy) = (x + 16.0 + (i % 2) as f64 * colw, sy + 32.0 + (i / 2) as f64 * 22.0);
+                p.text(cx, cy, 110.0, 20.0, k, Face::Medium, 11.5, MUTED, LEFT);
+                p.text(cx + 108.0, cy, colw - 116.0, 20.0, v, Face::Semi, 11.5, TEXT, LEFT);
+            }
+            ly = sy + 32.0 + ((set.len() + 1) / 2) as f64 * 22.0;
+            let ago = if u.saved > 0 { format!(", saved {}", history::ago(u.saved as i64)) } else { String::new() };
+            p.text(x + 16.0, ly + 2.0, w - 32.0, 18.0,
+                   &format!("{}{ago}", if u.file.is_empty() { "?" } else { &u.file }), Face::Medium, 10.5, FAINT, LEFT);
+            ly += 26.0;
+        }
+        None if !crate::upmode::READ_ON.load(std::sync::atomic::Ordering::Relaxed) => {
+            p.text(x + 16.0, sy + 30.0, w - 32.0, 18.0, "Reading games' settings files is off (App settings, Backup).", Face::Medium, 11.5, MUTED, LEFT);
+            ly = sy + 56.0;
+        }
+        None => {
+            p.text(x + 16.0, sy + 30.0, w - 32.0, 18.0, "Not found: this game doesn't save its settings where FrameLens can read them.", Face::Medium, 11.5, MUTED, LEFT);
+            ly = sy + 56.0;
+        }
+    }
+    if no_mode {
+        p.fill(x + 16.0, ly, w - 32.0, 28.0, 0x15121F);
+        p.text(x + 26.0, ly + 4.0, w - 200.0, 20.0, "Mode not readable for this game yet.", Face::Medium, 11.5, TEXT, LEFT);
+        p.button(x + w - 160.0, ly + 3.0, 138.0, 22.0, "REPORT A GAME", false, 9.5, Act::ReportGame(g.title.clone()));
+        ly += 34.0;
+    }
+    if let Some(v) = &sv {
+        let val = match v.on {
+            Some(true) => format!("On \u{b7} {}", v.why),
+            Some(false) => format!("Off \u{b7} {}", v.why.trim_start_matches("Off: ")),
+            None => "Not known".into(),
+        };
+        p.text(x + 16.0, ly, 150.0, 20.0, "V-SYNC NOW", Face::Bold, 10.5, 0x4FC3F7, LEFT);
+        p.text(x + 124.0, ly, w - 140.0, 20.0, &val, Face::Semi, 11.5, TEXT, LEFT);
+        ly += 26.0;
+        if v.gsync {
+            p.text(x + 16.0, ly - 4.0, 150.0, 20.0, "G-SYNC", Face::Bold, 10.5, 0x4FC3F7, LEFT);
+            p.text(x + 124.0, ly - 4.0, w - 140.0, 20.0, "Likely on \u{b7} held at Reflex's point under your refresh rate", Face::Semi, 11.5, TEXT, LEFT);
+        }
+    }
+    p.text(x + 16.0, y + h - 28.0, w - 32.0, 16.0, "Read from the game's files, like Explorer's Properties and Notepad. The game isn't touched.",
+           Face::Medium, 10.5, FAINT, LEFT);
+    y + h
+}
+
+/// A new GitHub issue for a game's settings recipe; the user pastes the log
+/// into it themselves, so nothing is sent without them seeing it.
+fn report_game(game: &str) {
+    let enc = |s: &str| s.bytes().map(|b| if b.is_ascii_alphanumeric() || b == b'-' { (b as char).to_string() } else { format!("%{b:02X}") }).collect::<String>();
+    let title = format!("Settings recipe: {game}");
+    let body = format!("Game: {game}\n\nUpscaler and mode set in the game's menu:\n\nPaste the contents of \"{game}.txt\" from FrameLens's settings log folder below (App settings, Backup, OPEN FOLDER):\n\n");
+    let url = format!("https://github.com/nyessien/FrameLensFPS/issues/new?title={}&body={}", enc(&title), enc(&body));
+    unsafe {
+        ShellExecuteW(null_mut(), wide("open").as_ptr(), wide(&url).as_ptr(), null(), null(), SW_SHOWNORMAL);
+    }
+}
+
+/// A small purple BETA tag.
+fn beta(p: &mut P, x: f64, y: f64) -> f64 {
+    let w = p.width("BETA", Face::Bold, 9.0) + 12.0;
+    p.border(x, y, w, 16.0, 0x6A5A8C);
+    p.text(x, y, w, 16.0, "BETA", Face::Bold, 9.0, 0xB48CFF, CENTRE);
+    w
+}
+
+/// The game page's FROM THE GAME'S SETTINGS FILE rows: only what the file said.
+fn settings_rows(um: Option<&crate::upmode::UpMode>) -> Vec<(&'static str, String)> {
+    let Some(u) = um else { return Vec::new() };
+    let mut v: Vec<(&'static str, String)> = Vec::new();
+    let onoff = |b: bool| if b { "On".to_string() } else { "Off".to_string() };
+    match u.up.as_str() {
+        "" => v.push(("Upscaler", "Not found".into())),
+        "OFF" => v.push(("Upscaler", "None (native)".into())),
+        up => v.push(("Upscaler", match u.mode_name() { Some(m) => format!("{up} {m}"), None => up.to_string() })),
+    }
+    if let (Some(s), true) = (u.share(), !u.up.is_empty() && u.up != "OFF") {
+        let (ow, oh) = u.out.unwrap_or_else(|| unsafe { (GetSystemMetrics(SM_CXSCREEN).max(1) as u32, GetSystemMetrics(SM_CYSCREEN).max(1) as u32) });
+        v.push(("Renders at", format!("{} \u{d7} {} ({:.0}%){}", (ow as f64 * s).round(), (oh as f64 * s).round(), s * 100.0,
+                                       if u.dynamic { ", dynamic" } else { "" })));
+    }
+    if let Some(q) = &u.quality { v.push(("Quality", q.clone())); }
+    match u.limit { Some(Some(l)) => v.push(("Frame limit", format!("{l:.0}"))), Some(None) => v.push(("Frame limit", "None".into())), None => {} }
+    if let Some(b) = u.vsync { v.push(("V-Sync", onoff(b))); }
+    if let Some(w) = u.window { v.push(("Window mode", w.to_string())); }
+    if let Some((w, h)) = u.out {
+        let (sw, sh) = unsafe { (GetSystemMetrics(SM_CXSCREEN) as u32, GetSystemMetrics(SM_CYSCREEN) as u32) };
+        let note = if sw > 0 && (w < sw || h < sh) { ", below your screen" } else { "" };
+        v.push(("Resolution", format!("{w} \u{d7} {h}{note}")));
+    }
+    if let Some(b) = u.hdr { v.push(("HDR", onoff(b))); }
+    if let Some(l) = u.latency() { v.push(("Low latency", l)); }
+    if let Some(b) = u.rt { v.push(("Ray tracing", onoff(b))); }
+    if let Some(b) = u.pt { if b { v.push(("Path tracing", "On".into())); } }
+    if let Some(b) = u.rr { v.push(("Ray Recon.", onoff(b))); }
+    if let Some(m) = &u.model { v.push(("DLSS model", m.clone())); }
+    v
 }
 
 /// What changed between two sessions' hardware: "NEW GPU", "NEW DRIVER"...
@@ -4990,7 +6620,12 @@ static BENCH_FULL: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mut
 
 /// How far each Sensors box is scrolled (in readings), when it has more
 /// readings than fit.
-static CARD_FIRST: std::sync::Mutex<[usize; 6]> = std::sync::Mutex::new([0; 6]);
+static CARD_FIRST: std::sync::Mutex<[usize; 7]> = std::sync::Mutex::new([0; 7]);
+/// A card just scrolled down: it goes on until the next reading shows whole,
+/// rather than leaving a gap where a tall one doesn't fit.
+static REVEAL: std::sync::Mutex<[bool; 7]> = std::sync::Mutex::new([false; 7]);
+/// The reading just ticked: its card scrolls so all of it shows.
+static KEEP_IN_VIEW: std::sync::Mutex<Option<usize>> = std::sync::Mutex::new(None);
 
 /// One measure in the comparison: name, short name for the bar buttons,
 /// its value for a run, decimals, whether higher is better, unit.
@@ -5749,18 +7384,21 @@ fn prof_mark(name: &str) {
 // while you play (quiet mode) and on the desktop (desktop mode), and the
 // app-wide bits that used to sit on the Place and Sources tabs.
 
-const GAME_MODES: [&str; 3] = ["FULL OVERLAY", "SMALL FPS ONLY", "NOTHING UNTIL A PROBLEM"];
-const GAME_TAGS: [&str; 3] = ["FULL", "SMALL FPS", "QUIET"];
+// by the setting's number (3 came later, so it's shown third: see GAME_ORDER)
+const GAME_MODES: [&str; 4] = ["FULL OVERLAY", "SMALL FPS ONLY", "NOTHING UNTIL A PROBLEM", "SMALL FPS AND UTIL"];
+const GAME_TAGS: [&str; 4] = ["FULL", "SMALL FPS", "QUIET", "FPS + UTIL"];
+const GAME_ORDER: [i32; 4] = [0, 1, 3, 2];
 const DESK_MODES: [&str; 3] = ["FULL OVERLAY", "SENSORS STRIP", "HIDDEN"];
 const DESK_TAGS: [&str; 3] = ["FULL", "STRIP", "HIDDEN"];
 
 fn tab_app(p: &mut P, st: &Settings, ed: &Editing) {
-    let page = APP_PAGE.load(std::sync::atomic::Ordering::Relaxed);
+    // page 6 (Numbers) moved to the Look tab
+    let page = match APP_PAGE.load(std::sync::atomic::Ordering::Relaxed) { 6 => 0, n => n };
     // the column
     let (cx, cy, cw) = (32.0, 116.0, 250.0);
     p.fill(cx, cy, cw, 800.0, CARD);
     p.border(cx, cy, cw, 800.0, LINE);
-    let gm = st.game_mode.clamp(0, 2) as usize;
+    let gm = st.game_mode.clamp(0, 3) as usize;
     let dm = st.desk_mode.clamp(0, 2) as usize;
     // the tags: 0 grey, 1 lit, 2 amber (something needs a look)
     let alerts_on = st.limits.iter().filter(|l| l.on).count();
@@ -5773,9 +7411,9 @@ fn tab_app(p: &mut P, st: &Settings, ed: &Editing) {
         (1, "While gaming", true, Some((GAME_TAGS[gm].into(), (st.overlay && gm != 0) as u8))),
         (2, "On the desktop", true, Some((DESK_TAGS[dm].into(), (st.overlay && dm != 0) as u8))),
         (7, "Alerts", true, Some((format!("{alerts_on} ON"), (alerts_on > 0) as u8))),
-        (6, "Numbers", false, Some(((if st.units_sup { "SUPERSCRIPT" } else { "NORMAL" }).into(), st.units_sup as u8))),
         (8, "Sources", false, Some((format!("{running} OF {}", src_list.len()), if pm_down { 2 } else { 1 }))),
         (9, "Game detection", false, None),
+        (10, "Game info", false, Some(((if st.read_settings { "BETA" } else { "OFF" }).into(), st.read_settings as u8))),
         (3, "Hotkeys", false, None),
         (4, "Backup and restore", false, None),
         (5, "About FrameLens", false, None),
@@ -5798,7 +7436,9 @@ fn tab_app(p: &mut P, st: &Settings, ed: &Editing) {
             p.fill(cx + 8.0, y, 3.0, 40.0, lime());
         }
         let ix = cx + 22.0 + if *sub { 16.0 } else { 0.0 };
-        p.text(ix, y, cw - 120.0, 40.0, name, Face::Semi, 14.0, if dim { FAINT } else if on { TEXT } else { 0xC9D1D9 }, LEFT);
+        // the name runs up to its tag, or the column's edge when it has none
+        let right = match tag { Some((t, _)) => cx + cw - 20.0 - (p.width(t, Face::Bold, 10.0) + 12.0) - 8.0, None => cx + cw - 16.0 };
+        p.text(ix, y, right - ix, 40.0, name, Face::Semi, 14.0, if dim { FAINT } else if on { TEXT } else { 0xC9D1D9 }, LEFT);
         if let Some((t, lit)) = tag {
             let tw = p.width(t, Face::Bold, 10.0) + 12.0;
             let tx = cx + cw - 20.0 - tw;
@@ -5822,12 +7462,12 @@ fn tab_app(p: &mut P, st: &Settings, ed: &Editing) {
         0 => ("Overlay", "The master switch. When it's off, nothing shows in games or on the desktop."),
         1 => ("While gaming", "Quiet mode: keep the overlay out of the way while you play, and only speak up when something goes wrong."),
         2 => ("On the desktop", "Desktop mode: what shows when no game is running, before your first game and after one closes."),
-        6 => ("Numbers", "How readings show their units, everywhere in the overlay."),
         7 => ("Alerts", "Warnings when a reading passes a limit, even for readings that aren't on your overlay. Click a limit to change it. \"auto\" limits suit this PC's CPU and graphics card; clear one to go back to auto."),
         8 => ("Sources", "Where FrameLens gets its readings. It sorts this out by itself; change things here only if a reading is missing or wrong."),
         9 => ("Game detection", "Which apps count as the game. A browser or Discord in front of the game keeps the game."),
         3 => ("Hotkeys", "Every key in one place. Click a key, then press the new one (Backspace clears it, Esc keeps it)."),
         4 => ("Backup and restore", "Your settings and game profiles in one file."),
+        10 => ("Game info", "What FrameLens reads to tell you about your games. All read only: nothing is changed, and nothing is sent except where a card says so."),
         _ => ("About FrameLens", ""),
     };
     p.text(x, 116.0, w, 32.0, title, Face::Bold, 24.0, TEXT, LEFT);
@@ -5892,10 +7532,14 @@ fn tab_app(p: &mut P, st: &Settings, ed: &Editing) {
             p.cv.round_rect(p.s(kx), p.s(sy + 3.0), p.s(18.0), p.s(18.0), (9.0 * k) as f32, if st.overlay { ink() } else { TEXT }, 1.0);
             p.text(x + 76.0, y, 400.0, 64.0, "Overlay on", Face::Bold, 16.0, TEXT, LEFT);
             p.hit(x + 10.0, y + 10.0, 300.0, 44.0, Act::Overlay);
+            // the key lives on the Hotkeys page; here it's just named, with a way there
+            let link = "CHANGE IN HOTKEYS \u{203a}";
+            let lkw = p.width(link, Face::Bold, 11.5) + 8.0;
+            p.text(x + w - 16.0 - lkw, y, lkw, 64.0, link, Face::Bold, 11.5, lime(), RIGHT);
+            p.hit(x + w - 20.0 - lkw, y + 16.0, lkw + 8.0, 32.0, Act::AppPage(3));
+            let kt = format!("Show / hide with {}", hotkey_text(st.hotkey));
+            p.text(x + 330.0, y, w - 360.0 - lkw, 64.0, &kt, Face::Semi, 12.5, MUTED, RIGHT);
             y += 76.0;
-            key_box(p, y, "Show / hide key", st.hotkey, *ed == Editing::Hotkey, Act::EditHotkey,
-                    "Switches the overlay on and off from anywhere, even in a game.");
-            y += 90.0;
             card(p, y, 96.0);
             p.heading(x + 16.0, y + 12.0, "RIGHT NOW");
             if st.overlay {
@@ -5936,20 +7580,45 @@ fn tab_app(p: &mut P, st: &Settings, ed: &Editing) {
             tick_row(p, y + 104.0, st.vrr_tip, "Frame cap tip", &sub, Act::VrrTip, false);
             y += 162.0;
             card(p, y, 70.0);
+            let auto_on = st.autostart && crate::autostart::is_on();
+            tick_row(p, y + 18.0, auto_on, "Start with Windows",
+                     "opens FrameLens in the tray when you sign in, with the overlay on; a shortcut in your Startup folder, nothing in the registry", Act::Autostart(!auto_on), false);
+            y += 82.0;
+            card(p, y, 70.0);
             tick_row(p, y + 18.0, st.credit_mark, "Show the FrameLens mark on result cards",
                      "benchmark results, the summary after a game and saved benchmark pictures; never on the overlay while you play", Act::CreditMark, false);
+            y += 82.0;
+            card(p, y, 70.0);
+            tick_row(p, y + 18.0, st.dash, "Dashboard",
+                     "a big view of your sensors for a second screen, opened from the DASHBOARD button; the overlay keeps running", Act::DashOn, false);
+            y += 82.0;
+            card(p, y, 70.0);
+            tick_row(p, y + 18.0, st.hide_na, "Hide readings with no data",
+                     "a reading with nothing to show (no sensor for it, or HWiNFO64 not running) leaves the overlay and dashboard, and comes back as soon as it has data", Act::HideNa, false);
+            y += 82.0;
+            card(p, y, 84.0);
+            p.heading(x + 16.0, y + 12.0, "THIS WINDOW'S SIZE \u{b7} it scrolls when taller than the screen");
+            choices(p, y + 36.0, &["SMALL", "NORMAL", "LARGE"], st.win_size.clamp(0, 2) as usize, Act::WinSize);
         }
         1 => {
             card(p, y, 84.0);
             p.heading(x + 16.0, y + 12.0, "WHILE A GAME IS RUNNING");
-            choices(p, y + 36.0, &GAME_MODES, gm, Act::GameMode);
+            {
+                // in the order they read: full, small, small with util, nothing
+                let names: Vec<&str> = GAME_ORDER.iter().map(|&v| GAME_MODES[v as usize]).collect();
+                let n = names.len() as f64;
+                let bw = (w - 32.0 - 8.0 * (n - 1.0)) / n;
+                for (i, (nm, &v)) in names.iter().zip(GAME_ORDER.iter()).enumerate() {
+                    p.button(x + 16.0 + i as f64 * (bw + 8.0), y + 36.0, bw, 36.0, nm, gm as i32 == v, 12.0, Act::GameMode(v));
+                }
+            }
             y += 96.0;
             let dim = gm == 0;
             card(p, y, 200.0);
-            p.heading(x + 16.0, y + 12.0, if dim { "SPEAK UP FOR \u{b7} used with SMALL FPS ONLY or NOTHING UNTIL A PROBLEM" } else { "SPEAK UP FOR" });
+            p.heading(x + 16.0, y + 12.0, if dim { "SPEAK UP FOR \u{b7} used with the small FPS views or NOTHING UNTIL A PROBLEM" } else { "SPEAK UP FOR" });
             p.text(x + 16.0, y + 34.0, 120.0, 36.0, "Alerts", Face::Semi, 14.0, if dim { FAINT } else { TEXT }, LEFT);
             if dim {
-                p.off = Some("Speak up for only works with SMALL FPS ONLY or NOTHING UNTIL A PROBLEM: the full overlay shows everything".into());
+                p.off = Some("Speak up for only works with the small FPS views or NOTHING UNTIL A PROBLEM: the full overlay shows everything".into());
             }
             let names = ["OFF", "CRITICAL ONLY", "CRITICAL AND LASTING WARNINGS"];
             let mut bx = x + 120.0;
@@ -6007,22 +7676,6 @@ fn tab_app(p: &mut P, st: &Settings, ed: &Editing) {
             y += 180.0;
             p.text(x, y, w, 20.0, "A game counts as closed once it has quit, not when you just switch away from it.", Face::Medium, 12.0, FAINT, LEFT);
         }
-        6 => {
-            card(p, y, 112.0);
-            p.heading(x + 16.0, y + 12.0, "UNITS");
-            p.button(x + 16.0, y + 36.0, 220.0, 36.0, "NORMAL \u{b7} 7.0 ms", !st.units_sup, 12.5, Act::UnitsSup(false));
-            // the superscript button shows what it does
-            let (bx, by) = (x + 244.0, y + 36.0);
-            p.button(bx, by, 220.0, 36.0, "", st.units_sup, 12.5, Act::UnitsSup(true));
-            let ink_c = if st.units_sup { ink() } else { TEXT };
-            let lw = p.width("SUPERSCRIPT \u{b7} 7.0", Face::Semi, 12.5);
-            let uw = p.width("ms", Face::Semi, 8.0);
-            let sx = bx + (220.0 - lw - uw - 2.0) / 2.0;
-            p.text(sx, by, lw + 2.0, 36.0, "SUPERSCRIPT \u{b7} 7.0", Face::Semi, 12.5, ink_c, LEFT);
-            p.text(sx + lw + 2.0, by - 4.0, uw + 2.0, 36.0, "ms", Face::Semi, 8.0, ink_c, LEFT);
-            p.text(x + 16.0, y + 80.0, w - 32.0, 20.0, "Superscript makes units small and raised, so the figures stand out. The settings window keeps normal units.",
-                   Face::Medium, 11.5, FAINT, LEFT);
-        }
         7 => {
             // how you're warned: four ticks in a row
             card(p, y, 74.0);
@@ -6041,8 +7694,8 @@ fn tab_app(p: &mut P, st: &Settings, ed: &Editing) {
             y += 86.0;
             // the alerts that are on
             // the 8 that matter most (temperatures first); the rest with SHOW ALL
-            const PRIORITY: [&str; 21] = ["gpu_t", "gpu_hot", "cpu_t", "gpu_mem", "ssd_t", "ram_t", "fps", "vram", "pin16", "pin16w",
-                                          "pump", "rad_fans", "cpu_pwr", "gpu_pwr", "ram", "spike", "lat", "low1", "ssd_free", "anim", "ssd_act"];
+            const PRIORITY: [&str; 20] = ["gpu_t", "gpu_hot", "cpu_t", "gpu_mem", "ssd_t", "ram_t", "fps", "vram", "pin16", "pin16w",
+                                          "fan_slow", "cpu_pwr", "gpu_pwr", "ram", "spike", "lat", "low1", "ssd_free", "anim", "ssd_act"];
             let mut on: Vec<usize> = (0..ALERTS.len()).filter(|&i| st.limits.get(i).map_or(false, |l| l.on)).collect();
             on.sort_by_key(|&i| PRIORITY.iter().position(|k| *k == ALERTS[i].key).unwrap_or(99));
             let total_on = on.len();
@@ -6173,17 +7826,123 @@ fn tab_app(p: &mut P, st: &Settings, ed: &Editing) {
                 Some(n) => p.text(x + 16.0, y + 14.0, w - 32.0, 20.0, &n, Face::Medium, 12.5, lime(), LEFT),
                 None => p.text(x + 16.0, y + 14.0, w - 32.0, 20.0, "Save everything to one file, or restore it on this or another PC.", Face::Medium, 12.5, MUTED, LEFT),
             }
-            let mut acts = vec![("SAVE BACKUP", Act::BackupSave), ("RESTORE", Act::BackupLoad)];
-            if !crate::polish::UPDATE_REPO.is_empty() {
-                acts.push(("CHECK FOR UPDATES", Act::UpdateCheck));
-            }
+            let acts = vec![("SAVE BACKUP", Act::BackupSave), ("RESTORE", Act::BackupLoad)];
             for (n, (lab, act)) in acts.into_iter().enumerate() {
                 p.button(x + 16.0 + n as f64 * 216.0, y + 54.0, 200.0, 36.0, lab, false, 12.5, act);
             }
+            let y = y + 124.0;
+            card(p, y, 130.0);
+            p.heading(x + 16.0, y + 12.0, "GAME HISTORY \u{b7} KEEP MINUTE BY MINUTE DETAIL");
+            choices(p, y + 36.0, &["FOREVER", "2 YEARS", "1 YEAR", "6 MONTHS"], st.hist_keep.clamp(0, 3) as usize, Act::HistKeep);
+            p.text(x + 16.0, y + 82.0, w - 32.0, 18.0,
+                   "Older sessions keep their totals and averages as one line each, so years, months, days and the heatmap stay the same.",
+                   Face::Medium, 11.5, MUTED, LEFT);
+            p.text(x + 16.0, y + 102.0, w - 32.0, 18.0, "Only a single session's minute graph goes, and it can't be brought back: copy the history folder in %APPDATA%\\FrameLens FPS first if you want it.",
+                   Face::Medium, 11.5, FAINT, LEFT);
+        }
+        10 => {
+            let x = x;
+            // games' settings files: what's read, and the settings log
+            card(p, y, 296.0);
+            let head = "GAMES' SETTINGS FILES \u{b7} WHAT FRAMELENS READS";
+            p.heading(x + 16.0, y + 12.0, head);
+            let hw = p.width(head, Face::Semi, 12.0);
+            beta(p, x + 26.0 + hw, y + 12.0);
+            p.tick(x + 16.0, y + 42.0, 18.0, st.read_settings);
+            p.text(x + 44.0, y + 40.0, 400.0, 22.0, "Read games' settings files", Face::Semi, 13.5, TEXT, LEFT);
+            p.hit(x + 12.0, y + 36.0, 300.0, 30.0, Act::ReadSettings);
+            // how many games it can read the mode for, so far
+            let (rd, fd) = crate::upmode::coverage();
+            if fd > 0 && st.read_settings {
+                let t = format!("Mode read for {rd} of {fd} game{} found so far", if fd == 1 { "" } else { "s" });
+                p.text(x + w - 416.0, y + 38.0, 400.0, 18.0, &t, Face::Medium, 11.5, MUTED, RIGHT);
+                p.fill(x + w - 216.0, y + 60.0, 200.0, 5.0, LINE3);
+                p.fill(x + w - 216.0, y + 60.0, 200.0 * rd as f64 / fd as f64, 5.0, lime());
+            }
+            let info = [
+                "To show your upscaler mode, frame limit, V-Sync, window mode and quality, FrameLens reads each game's own settings file:",
+                "in AppData, Documents\\My Games, Documents or Saved Games, and Unity games' own registry key. Read like Notepad and Registry Editor:",
+                "never changed, never sent anywhere. Files kept only in OneDrive's cloud are skipped. Off: no game files are read; the tech chips still show.",
+                "A beta: each game saves its settings its own way, so more games are read with each report.",
+            ];
+            for (i, l) in info.iter().enumerate() {
+                p.text(x + 16.0, y + 72.0 + i as f64 * 18.0, w - 32.0, 18.0, l, Face::Medium, 11.5, MUTED, LEFT);
+            }
+            p.fill(x + 16.0, y + 150.0, w - 32.0, 1.0, LINE3);
+            p.tick(x + 16.0, y + 164.0, 18.0, st.set_log);
+            p.text(x + 44.0, y + 162.0, 400.0, 22.0, "Keep a settings log", Face::Semi, 13.5, TEXT, LEFT);
+            p.hit(x + 12.0, y + 158.0, 260.0, 30.0, Act::SetLog);
+            p.text(x + 16.0, y + 190.0, w - 32.0, 18.0,
+                   "Notes the upscaler, frame generation and display lines found, beside what the frames showed, in FrameLens's own folder.",
+                   Face::Medium, 11.5, MUTED, LEFT);
+            p.text(x + 16.0, y + 208.0, w - 32.0, 18.0,
+                   "For a game whose mode isn't read: switch its mode once or twice in the game, then REPORT and paste that game's file. Account and install IDs are never written.",
+                   Face::Medium, 11.5, MUTED, LEFT);
+            let (n, kb) = crate::upmode::log_size();
+            let acts = [("OPEN FOLDER", Act::SetLogOpen), ("REPORT A GAME", Act::SetLogReport), ("CLEAR", Act::SetLogClear)];
+            for (i, (lab, act)) in acts.into_iter().enumerate() {
+                p.button(x + 16.0 + i as f64 * 176.0, y + 244.0, 164.0, 34.0, lab, false, 11.5, act);
+            }
+            let sz = if n == 0 { "Empty".to_string() } else { format!("{n} game{} \u{b7} {kb} KB", if n == 1 { "" } else { "s" }) };
+            p.text(x + w - 236.0, y + 250.0, 220.0, 22.0, &sz, Face::Medium, 11.5, FAINT, RIGHT);
+            // NVIDIA Control Panel's V-Sync choice
+            let y = y + 308.0;
+            card(p, y, 104.0);
+            p.heading(x + 16.0, y + 12.0, "V-SYNC \u{b7} NVIDIA CONTROL PANEL");
+            p.tick(x + 16.0, y + 42.0, 18.0, st.nv_vsync);
+            p.text(x + 44.0, y + 40.0, 600.0, 22.0, "Read NVIDIA Control Panel's V-Sync setting", Face::Semi, 13.5, TEXT, LEFT);
+            p.hit(x + 12.0, y + 36.0, 420.0, 30.0, Act::NvVsync);
+            p.text(x + 16.0, y + 70.0, w - 32.0, 18.0,
+                   "Read only, through NVIDIA's own driver interface, so FrameLens can say when the Control Panel forces V-Sync on or off for a game. Nothing is changed.",
+                   Face::Medium, 11.5, MUTED, LEFT);
+            // game pictures, and what's looked up online for Epic, Xbox and GOG games
+            let y = y + 116.0;
+            card(p, y, 236.0);
+            p.heading(x + 16.0, y + 12.0, "GAME PICTURES AND REQUIREMENTS");
+            p.text(x + 16.0, y + 36.0, 140.0, 30.0, "Game pictures", Face::Semi, 13.5, TEXT, LEFT);
+            let mut bx = x + 160.0;
+            for (i, l) in ["OFF", "THIS PC", "PC + STEAM ONLINE"].iter().enumerate() {
+                let bw = p.width(l, Face::Semi, 10.5) + 22.0;
+                p.button(bx, y + 38.0, bw, 26.0, l, st.game_art == i as i32, 10.5, Act::GameArt(i as i32));
+                bx += bw + 4.0;
+            }
+            p.button(x + w - 186.0, y + 38.0, 170.0, 26.0, "FIND PICTURES AGAIN", false, 10.5, Act::ArtAgain);
+            p.text(x + 16.0, y + 66.0, w - 32.0, 18.0, "Covers and banners on History, Sensors, Benchmark and Games: from Steam, Xbox games or the game's own icon.",
+                   Face::Medium, 11.5, MUTED, LEFT);
+            let y = y + 60.0;
+            p.tick(x + 16.0, y + 42.0, 18.0, st.online_look);
+            p.text(x + 44.0, y + 40.0, 600.0, 22.0, "Look up missing pictures and requirements online", Face::Semi, 13.5, TEXT, LEFT);
+            p.hit(x + 12.0, y + 36.0, 420.0, 30.0, Act::OnlineLook);
+            p.text(x + 16.0, y + 70.0, w - 32.0, 18.0,
+                   "First from the store the game came from (Epic's own catalog copy, GOG, the Microsoft Store), then Steam's store by the game's name.",
+                   Face::Medium, 11.5, MUTED, LEFT);
+            p.text(x + 16.0, y + 88.0, w - 32.0, 18.0,
+                   "Only the game's name or store number is sent. Nothing about you or your PC. Pictures need Game pictures set to PC + STEAM ONLINE above.",
+                   Face::Medium, 11.5, MUTED, LEFT);
+            p.button(x + 16.0, y + 122.0, 300.0, 34.0, "CLEAR LOOKED UP MATCHES", false, 11.5, Act::OnlineClear);
+            let nm = crate::online::count();
+            let t = if nm == 0 { "None matched yet".to_string() } else { format!("{nm} game{} matched", if nm == 1 { "" } else { "s" }) };
+            p.text(x + w - 236.0, y + 128.0, 220.0, 22.0, &t, Face::Medium, 11.5, FAINT, RIGHT);
         }
         _ => {
-            card(p, y, 212.0);
+            card(p, y, 262.0);
             p.text(x + 16.0, y + 14.0, w - 32.0, 26.0, &format!("{APP} {VERSION}"), Face::Bold, 18.0, TEXT, LEFT);
+            // updates: looked for once a day on GitHub, never downloaded by themselves
+            p.tick(x + 16.0, y + 216.0, 18.0, st.update_check);
+            p.text(x + 44.0, y + 214.0, 420.0, 22.0, "Look for a newer version once a day", Face::Semi, 13.0, TEXT, LEFT);
+            p.hit(x + 12.0, y + 210.0, 330.0, 30.0, Act::UpdateCheck);
+            match crate::update::newer() {
+                Some((v, _)) => {
+                    p.text(x + 420.0, y + 214.0, 200.0, 22.0, &format!("{v} is out"), Face::Bold, 13.0, lime(), LEFT);
+                    p.button(x + w - 316.0, y + 210.0, 170.0, 30.0, "DOWNLOAD PAGE", true, 11.0, Act::UpdateGet);
+                    p.button(x + w - 136.0, y + 210.0, 120.0, 30.0, "LATER", false, 11.0, Act::UpdateLater);
+                }
+                None => {
+                    let t = crate::update::status();
+                    p.text(x + 400.0, y + 214.0, w - 580.0, 22.0, &t, Face::Medium, 11.5, FAINT, LEFT);
+                    p.button(x + w - 156.0, y + 210.0, 140.0, 30.0, "CHECK NOW", false, 11.0, Act::UpdateNow);
+                }
+            }
             // a game drawing frames now says so; otherwise PresentMon's own state
             let (fs, _, status) = crate::frames::current(0.0);
             let status = match fs {
@@ -6194,13 +7953,64 @@ fn tab_app(p: &mut P, st: &Settings, ed: &Editing) {
             p.text(x + 16.0, y + 48.0, w - 32.0, 20.0, &format!("PresentMon: {status}"), Face::Medium, 12.5, MUTED, LEFT);
             p.text(x + 16.0, y + 76.0, w - 32.0, 20.0, "Frame timing comes from PresentMon (Windows event tracing); sensors from the drivers and Windows.",
                    Face::Medium, 12.5, MUTED, LEFT);
-            p.text(x + 16.0, y + 98.0, w - 32.0, 20.0, "FrameLens never opens, injects into or reads the memory of a game.", Face::Medium, 12.5, MUTED, LEFT);
+            p.text(x + 16.0, y + 98.0, w - 32.0, 20.0, "FrameLens never opens, injects into or reads the memory of a game. Its settings are read like Notepad, never changed.", Face::Medium, 12.5, MUTED, LEFT);
             p.text(x + 16.0, y + 132.0, w - 32.0, 20.0, "Fonts are under the SIL Open Font License; their licences are in the fonts folder of the source.",
                    Face::Medium, 11.5, FAINT, LEFT);
             p.text(x + 16.0, y + 152.0, w - 32.0, 20.0, "PresentMon is made by Intel and shared under the MIT License; its licence comes with FrameLens.",
                    Face::Medium, 11.5, FAINT, LEFT);
             p.text(x + 16.0, y + 172.0, w - 32.0, 20.0, "FrameLens is open source under the MIT License: github.com/nyessien/FrameLensFPS",
                    Face::Medium, 11.5, FAINT, LEFT);
+            // what FrameLens itself uses, live
+            let y = y + 276.0;
+            card(p, y, 318.0);
+            p.text(x + 16.0, y + 12.0, 400.0, 24.0, "What FrameLens uses", Face::Bold, 15.5, TEXT, LEFT);
+            p.text(x + w - 316.0, y + 12.0, 300.0, 24.0, "live \u{b7} the last 60 seconds", Face::Medium, 12.0, MUTED, RIGHT);
+            let u = crate::selfuse::now().unwrap_or_default();
+            let ram = crate::sensors::hardware().lock().unwrap().ram_gb.unwrap_or(0.0);
+            let gmax = u.gpu.iter().cloned().fold(0.0f32, f32::max);
+            let rows: [(&str, String, &str, String, String, &Vec<f32>, f32, u32); 3] = [
+                ("MEMORY", format!("{:.0}", u.mb()), "MB",
+                 match u.pm_mb { Some(pm) => format!("FrameLens {:.0} \u{b7} PresentMon {pm:.0}", u.fl_mb), None => format!("FrameLens {:.0} \u{b7} PresentMon off", u.fl_mb) },
+                 if ram > 0.0 { format!("Most this session {:.0} MB \u{b7} your PC has {ram:.0} GB, so this is {:.1}%", u.peak_mb, u.mb() / (ram * 1024.0) * 100.0) }
+                 else { format!("Most this session {:.0} MB", u.peak_mb) },
+                 &u.mem, (u.peak_mb as f32 * 1.25).max(50.0), 0x7DD3FC),
+                ("CPU", format!("{:.1}", u.cpu_pct()), "%",
+                 match u.pm_cpu { Some(pm) => format!("FrameLens {:.1} \u{b7} PresentMon {pm:.1}", u.fl_cpu), None => format!("FrameLens {:.1}", u.fl_cpu) },
+                 format!("Of the whole processor, all {} threads \u{b7} the line's top is {}%",
+                         std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1),
+                         if u.cpu.iter().cloned().fold(0.0f32, f32::max) > 2.0 { 10 } else { 2 }),
+                 &u.cpu, if u.cpu.iter().cloned().fold(0.0f32, f32::max) > 2.0 { 10.0 } else { 2.0 }, lime()),
+                ("GPU", u.gpu_pct().map_or("--".into(), |g| format!("{g:.1}")), "%",
+                 match (u.fl_gpu, u.pm_gpu) {
+                     (Some(f), Some(pm)) => format!("FrameLens {f:.1} \u{b7} PresentMon {pm:.1}"),
+                     (Some(f), None) => format!("FrameLens {f:.1}"),
+                     _ => "Windows doesn't say on this PC".into(),
+                 },
+                 format!("Its busiest GPU engine, as Task Manager shows per app \u{b7} the line's top is {}%", if gmax > 2.0 { 10 } else { 2 }),
+                 &u.gpu, if gmax > 2.0 { 10.0 } else { 2.0 }, 0xCE93D8),
+            ];
+            for (k, (lab, val, unit, split, note, hist, top, rgb)) in rows.iter().enumerate() {
+                let ry = y + 44.0 + k as f64 * 82.0;
+                p.fill(x + 16.0, ry, w - 32.0, 1.0, LINE3);
+                p.text(x + 16.0, ry + 10.0, 160.0, 14.0, lab, Face::Semi, 10.5, FAINT, LEFT);
+                let vw = p.width(val, Face::Mono, 26.0);
+                p.text(x + 16.0, ry + 24.0, vw + 4.0, 34.0, val, Face::Mono, 26.0, TEXT, LEFT);
+                p.text(x + 22.0 + vw, ry + 34.0, 40.0, 20.0, unit, Face::Medium, 12.5, MUTED, LEFT);
+                p.text(x + 16.0, ry + 58.0, 260.0, 18.0, split, Face::Medium, 11.5, MUTED, LEFT);
+                // the last 60 seconds
+                let (gx, gy, gw, gh) = (x + 290.0, ry + 12.0, w - 306.0, 44.0);
+                p.fill_a(gx, gy + gh / 2.0, gw, 1.0, 0xFFFFFF, 0.05);
+                p.fill_a(gx, gy + gh, gw, 1.0, 0xFFFFFF, 0.1);
+                let pts: Vec<(f64, f64)> = hist.iter().enumerate()
+                    .map(|(i, v)| (gx + gw - (hist.len() - 1 - i) as f64 * gw / 59.0, gy + gh - (v / top).min(1.0) as f64 * gh)).collect();
+                p.line(&pts, 1.8, *rgb, 1.0);
+                p.text(gx, ry + 58.0, gw, 18.0, note, Face::Medium, 11.5, FAINT, LEFT);
+            }
+            let fy = y + 44.0 + 3.0 * 82.0;
+            p.fill(x + 16.0, fy, w - 32.0, 1.0, LINE3);
+            p.text(x + 16.0, fy + 2.0, w - 200.0, 26.0, "Measured by Windows for FrameLens and PresentMon only. FrameLens never opens the game.",
+                   Face::Medium, 11.5, FAINT, LEFT);
+            p.button(x + w - 146.0, fy + 4.0, 130.0, 22.0, "COPY FIGURES", false, 10.5, Act::CopyUse);
         }
     }
 }
@@ -6263,3 +8073,428 @@ fn bench_group_bars(p: &mut P, sel: &[&crate::bench::Run], cx: f64, cy: f64, cw:
     p.text(cx + 14.0, cy + ch - 22.0, (kx - cx - 28.0).max(0.0), 16.0, &note, Face::Medium, 10.5, FAINT, LEFT);
 }
 
+
+// ---- the dashboard: a big view of the sensors for a second screen ----------------
+//
+// A window of its own, any size and any shape: wide, ultra-wide, 1920 x 720
+// or portrait. FPS and the frame time graph lead; every other reading the
+// dashboard shows is a big tile. EDIT ticks readings on and off and picks
+// their colours. The overlay keeps running alongside.
+
+struct Dash {
+    hwnd: HWND,
+    cv: Option<Canvas>,
+    hits: Vec<(RECT, Act)>,
+    k: f64,
+    full: Option<(i32, RECT)>, // full screen: the style and place to go back to
+    edit: bool,
+    dim: bool,
+    pick: Option<usize>, // the reading whose colour is being picked
+}
+
+thread_local! {
+    static DASH: RefCell<Dash> = RefCell::new(Dash { hwnd: null_mut(), cv: None, hits: Vec::new(), k: 1.0, full: None, edit: false, dim: false, pick: None });
+}
+
+const DASH_TIMER: usize = 21;
+/// Colours a reading can have on the dashboard (0: its own).
+const DASH_COLOURS: [u32; 12] = [0xC6F432, 0x7EE787, 0x4FC3F7, 0x81D4FA, 0xB39DDB, 0xCE93D8, 0xF48FB1, 0xFF8A80, 0xFFB74D, 0xFFD54F, 0xFFF59D, 0xE6EDF3];
+
+fn dash_colour(i: usize, st: &settings::Settings) -> u32 {
+    match st.dash_col.get(i) {
+        Some(&c) if c != 0 => c,
+        _ => METRICS[i].colour,
+    }
+}
+
+/// What's on the dashboard, besides FPS and the frame time graph at its head.
+fn dash_items(st: &settings::Settings, edit: bool) -> Vec<usize> {
+    (0..METRICS.len()).filter(|&i| {
+        let k = METRICS[i].key;
+        // while editing every box shows, so one with no data can still be ticked
+        !matches!(k, "fps" | "ft" | "limit") && (edit || (st.dash_on.get(i).copied().unwrap_or(false)
+            && !(st.hide_na && crate::overlay::no_data(k))))
+    }).collect()
+}
+
+pub fn dash_open() {
+    if !settings::get_normal().dash {
+        return;
+    }
+    let existing = DASH.with(|d| d.borrow().hwnd);
+    unsafe {
+        if !existing.is_null() {
+            ShowWindow(existing, SW_RESTORE);
+            SetForegroundWindow(existing);
+            return;
+        }
+        let inst = GetModuleHandleW(null());
+        let cls = wide("FrameLensFPSDashboard");
+        static REG: std::sync::Once = std::sync::Once::new();
+        REG.call_once(|| {
+            let wc = WNDCLASSW {
+                style: CS_HREDRAW | CS_VREDRAW,
+                lpfnWndProc: Some(dash_proc),
+                cbClsExtra: 0,
+                cbWndExtra: 0,
+                hInstance: inst,
+                hIcon: LoadIconW(inst, 1 as *const u16),
+                hCursor: LoadCursorW(null_mut(), IDC_ARROW),
+                hbrBackground: null_mut(),
+                lpszMenuName: null(),
+                lpszClassName: cls.as_ptr(),
+            };
+            RegisterClassW(&wc);
+        });
+        let h = CreateWindowExW(0, cls.as_ptr(), wide(&format!("{APP} dashboard")).as_ptr(), WS_OVERLAPPEDWINDOW,
+                                CW_USEDEFAULT, CW_USEDEFAULT, 1280, 760, null_mut(), null_mut(), inst, null());
+        let dark: i32 = 1;
+        windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute(h, 20, &dark as *const i32 as *const _, 4);
+        DASH.with(|d| d.borrow_mut().hwnd = h);
+        ShowWindow(h, SW_SHOW);
+        SetTimer(h, DASH_TIMER, 100, None);
+    }
+}
+
+pub fn dash_close() {
+    let h = DASH.with(|d| d.borrow().hwnd);
+    if !h.is_null() {
+        unsafe { DestroyWindow(h) };
+    }
+}
+
+fn dash_is_open() -> bool {
+    DASH.with(|d| !d.borrow().hwnd.is_null())
+}
+
+unsafe fn dash_full(h: HWND) {
+    DASH.with(|d| {
+        let mut d = d.borrow_mut();
+        match d.full.take() {
+            Some((style, r)) => {
+                SetWindowLongW(h, GWL_STYLE, style);
+                SetWindowPos(h, null_mut(), r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_FRAMECHANGED);
+            }
+            None => {
+                let style = GetWindowLongW(h, GWL_STYLE);
+                let mut r: RECT = std::mem::zeroed();
+                GetWindowRect(h, &mut r);
+                d.full = Some((style, r));
+                let mon = windows_sys::Win32::Graphics::Gdi::MonitorFromWindow(h, 2);
+                let mut mi: windows_sys::Win32::Graphics::Gdi::MONITORINFO = std::mem::zeroed();
+                mi.cbSize = std::mem::size_of::<windows_sys::Win32::Graphics::Gdi::MONITORINFO>() as u32;
+                windows_sys::Win32::Graphics::Gdi::GetMonitorInfoW(mon, &mut mi);
+                let m = mi.rcMonitor;
+                SetWindowLongW(h, GWL_STYLE, (WS_POPUP | WS_VISIBLE) as i32);
+                SetWindowPos(h, null_mut(), m.left, m.top, m.right - m.left, m.bottom - m.top, SWP_NOZORDER | SWP_FRAMECHANGED);
+            }
+        }
+    });
+}
+
+unsafe extern "system" fn dash_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    match msg {
+        WM_TIMER if wp == DASH_TIMER => {
+            if IsIconic(h) == 0 {
+                InvalidateRect(h, null(), 0);
+            }
+            0
+        }
+        WM_PAINT => {
+            let mut ps: PAINTSTRUCT = std::mem::zeroed();
+            let dc = BeginPaint(h, &mut ps);
+            let mut rc: RECT = std::mem::zeroed();
+            GetClientRect(h, &mut rc);
+            let (w, hh) = (rc.right.max(1), rc.bottom.max(1));
+            DASH.with(|d| {
+                let Ok(mut d) = d.try_borrow_mut() else { return };
+                d.k = (windows_sys::Win32::UI::HiDpi::GetDpiForWindow(h).max(96) as f64 / 96.0).max(0.5);
+                let mut cv = match d.cv.take() {
+                    Some(c) if c.w == w && c.h == hh => c,
+                    _ => Canvas::new(w, hh),
+                };
+                dash_render(&mut d, &mut cv);
+                let bi = cv.bitmap_info();
+                SetDIBitsToDevice(dc, 0, 0, cv.w as u32, cv.h as u32, 0, 0, 0, cv.h as u32, cv.px.as_ptr() as *const _, &bi, DIB_RGB_COLORS);
+                d.cv = Some(cv);
+            });
+            EndPaint(h, &ps);
+            0
+        }
+        WM_ERASEBKGND => 1,
+        WM_LBUTTONDOWN => {
+            let (mx, my) = ((lp & 0xFFFF) as i16 as i32, ((lp >> 16) & 0xFFFF) as i16 as i32);
+            let act = DASH.with(|d| d.borrow().hits.iter().rev()
+                .find(|(r, _)| mx >= r.left && mx < r.right && my >= r.top && my < r.bottom).map(|(_, a)| a.clone()));
+            match act {
+                Some(Act::DashFull) => dash_full(h),
+                Some(a) => {
+                    run_act_on(a);
+                    redraw();
+                }
+                None => DASH.with(|d| d.borrow_mut().pick = None),
+            }
+            InvalidateRect(h, null(), 0);
+            0
+        }
+        WM_KEYDOWN => {
+            let vk = wp as u32;
+            if vk == VK_F11 as u32 || (vk == VK_ESCAPE as u32 && DASH.with(|d| d.borrow().full.is_some())) {
+                dash_full(h);
+                InvalidateRect(h, null(), 0);
+            }
+            0
+        }
+        WM_GETMINMAXINFO => {
+            let mm = lp as *mut MINMAXINFO;
+            (*mm).ptMinTrackSize.x = 480;
+            (*mm).ptMinTrackSize.y = 360;
+            0
+        }
+        WM_DESTROY => {
+            KillTimer(h, DASH_TIMER);
+            DASH.with(|d| {
+                let mut d = d.borrow_mut();
+                d.hwnd = null_mut();
+                d.cv = None;
+                d.full = None;
+                d.edit = false;
+                d.pick = None;
+            });
+            redraw();
+            0
+        }
+        _ => DefWindowProcW(h, msg, wp, lp),
+    }
+}
+
+/// The figure that fits: the largest size up to `max` at which `t` fits in `w`.
+fn fit_px(p: &mut P, t: &str, face: Face, max: f64, w: f64) -> f64 {
+    let tw = p.width(t, face, max);
+    if tw <= w { max } else { (max * w / tw).max(8.0) }
+}
+
+fn dash_render(d: &mut Dash, cv: &mut Canvas) {
+    cv.light = ui_light();
+    cv.cleartype = true;
+    let st = settings::get_normal();
+    let k = d.k;
+    let (cw, ch) = (cv.w as f64 / k, cv.h as f64 / k);
+    cv.clear(0x000000);
+    d.hits.clear();
+    let edit = d.edit;
+    let mut p = P { cv, k, hits: &mut d.hits, maxy: 0.0, off: None };
+
+    // the top line: the game, then the buttons
+    let (fs, graph, _) = crate::frames::current(8.0);
+    let game = fs.as_ref().map(|f| crate::game_title(f.pid, &f.exe)).unwrap_or_else(|| "Waiting for a game".into());
+    p.text(18.0, 10.0, 260.0, 16.0, "FRAMELENS // DASHBOARD", Face::Semi, 11.0, lime(), LEFT);
+    let mut bx = cw - 16.0;
+    let mut buttons: Vec<(String, bool, Act)> = vec![
+        (if d.full.is_some() { "EXIT FULL SCREEN \u{b7} F11".into() } else { "FULL SCREEN \u{b7} F11".into() }, false, Act::DashFull),
+        ("DIM".into(), d.dim, Act::DashDim),
+        (if edit { "DONE".into() } else { "EDIT".into() }, edit, Act::DashEdit),
+    ];
+    if cw < 620.0 {
+        buttons[0].0 = "F11".into();
+    }
+    for (l, on, a) in &buttons {
+        let bw = p.width(l, Face::Semi, 11.0) + 20.0;
+        bx -= bw;
+        p.button(bx, 10.0, bw, 26.0, l, *on, 11.0, a.clone());
+        bx -= 6.0;
+    }
+    let gw = (bx - 18.0 - 10.0).max(60.0);
+    let gpx = fit_px(&mut p, &game, Face::Bold, 18.0, gw);
+    p.text(18.0, 24.0, gw, 22.0, &game, Face::Bold, gpx, TEXT, LEFT);
+
+    // FPS and the frame time graph at the head; the tiles fill the rest
+    // a line at the foot while editing, or the OLED note: the boxes stop above it
+    let foot = if edit { 30.0 } else if !st.dash_oled_ok { 34.0 } else { 0.0 };
+    let (x0, y0, aw, ah) = (16.0, 54.0, cw - 32.0, ch - 70.0 - foot);
+    let show_fps = edit || st.dash_on[settings::metric("fps")];
+    let show_ft = edit || st.dash_on[settings::metric("ft")];
+    let items = dash_items(&st, edit);
+    let head = show_fps || show_ft;
+    let side = aw / ah >= 1.25; // wide: the head on the left; tall: on top
+    let (hx, hy, hw, hh, tx, ty, tw, th) = if !head {
+        (0.0, 0.0, 0.0, 0.0, x0, y0, aw, ah)
+    } else if items.is_empty() {
+        (x0, y0, aw, ah, 0.0, 0.0, 0.0, 0.0)
+    } else if side {
+        let w = (aw * 0.38).clamp(300.0, 720.0).min(aw * 0.6);
+        (x0, y0, w, ah, x0 + w + 12.0, y0, aw - w - 12.0, ah)
+    } else {
+        let h = (ah * 0.36).clamp(200.0, 460.0).min(ah * 0.6);
+        (x0, y0, aw, h, x0, y0 + h + 12.0, aw, ah - h - 12.0)
+    };
+    if head {
+        p.fill(hx, hy, hw, hh, 0x07090C);
+        p.border(hx, hy, hw, hh, LINE);
+        let fps_i = settings::metric("fps");
+        let ft_i = settings::metric("ft");
+        // FPS: shown, real and 1% low, as tall as the number needs
+        let (shown_fps, real, low) = match &fs {
+            Some(f) => (format!("{:.0}", f.fps), f.rendered.map(|r| format!("{r:.0}")), f.low1.map(|l| format!("{l:.0}"))),
+            None => ("--".into(), None, None),
+        };
+        let cap = if show_ft { hh * 0.36 } else { hh * 0.7 };
+        let big = fit_px(&mut p, "0000", Face::Mono, cap.min(170.0), hw * 0.55)
+            .min(fit_px(&mut p, &shown_fps, Face::Mono, cap.min(170.0), hw * 0.55));
+        let fh = if show_fps && show_ft { (big * 1.2 + 44.0).min(hh * 0.55) } else if show_fps { hh } else { 0.0 };
+        if show_fps {
+            let col = dash_colour(fps_i, &st);
+            p.fill(hx, hy, hw, 2.0, col);
+            p.text(hx + 16.0, hy + 10.0, hw - 32.0, 16.0, "FPS", Face::Semi, 11.0, FAINT, LEFT);
+            p.text(hx + 14.0, hy + 26.0, hw * 0.6, big * 1.15, &shown_fps, Face::Mono, big, col, LEFT);
+            let side_px = (big * 0.3).clamp(14.0, 34.0);
+            let mut sy = hy + 30.0;
+            let low_l = if real.is_some() { "1% low shown" } else { "1% low" };
+            for (v, l, c) in [(real, "real", C_REAL), (low, low_l, C_LOW)] {
+                if let Some(v) = v {
+                    p.text(hx + hw * 0.6, sy, hw * 0.4 - 16.0, side_px * 1.3, &format!("{v} {l}"), Face::Mono, side_px, c, RIGHT);
+                    sy += side_px * 1.4;
+                }
+            }
+            if edit {
+                dash_tick(&mut p, hx + hw - 34.0, hy + 8.0, st.dash_on[fps_i], fps_i, col);
+            }
+        }
+        // the frame time graph: RTSS when it shows the game, else PresentMon
+        if show_ft {
+            let (gx, gy, gw2, gh) = (hx + 16.0, hy + fh + 26.0, hw - 32.0, hh - fh - 44.0);
+            let col = dash_colour(ft_i, &st);
+            let pid = fs.as_ref().map(|f| f.pid).unwrap_or(0);
+            let (status, v) = crate::rtss::frame_times(pid, 600);
+            let mut pts: Vec<f32> = if matches!(status, crate::rtss::Status::Ok) { v } else {
+                graph.as_ref().map(|g| g.shown.iter().map(|x| x.1).collect()).unwrap_or_default()
+            };
+            if pts.len() > 600 {
+                pts.drain(..pts.len() - 600);
+            }
+            let avg = if pts.is_empty() { f32::NAN } else { pts.iter().sum::<f32>() / pts.len() as f32 };
+            p.text(hx + 16.0, gy - 22.0, 200.0, 16.0, "FRAME TIME", Face::Semi, 11.0, FAINT, LEFT);
+            if avg.is_finite() {
+                let right = if edit { 64.0 } else { 16.0 };
+                p.text(hx + hw - 200.0 - right, gy - 26.0, 200.0, 22.0, &format!("{avg:.1} ms"), Face::Mono, 17.0, col, RIGHT);
+            }
+            let top = (pts.iter().cloned().fold(avg * 2.0, f32::max) * 1.1).max(10.0).min(100.0);
+            p.fill_a(gx, gy + gh / 2.0, gw2, 1.0, 0xFFFFFF, 0.06);
+            p.fill_a(gx, gy + gh, gw2, 1.0, 0xFFFFFF, 0.12);
+            p.text(gx, gy, 60.0, 14.0, &format!("{top:.0} ms"), Face::Medium, 10.0, FAINT, LEFT);
+            if pts.len() >= 2 {
+                let n = pts.len();
+                let line: Vec<(f64, f64)> = pts.iter().enumerate()
+                    .map(|(i, v)| (gx + gw2 * i as f64 / (n - 1) as f64, gy + gh - (v.min(top) / top) as f64 * gh)).collect();
+                p.line(&line, 1.6, col, 1.0);
+            } else {
+                p.text(gx, gy, gw2, gh, "No frames yet", Face::Medium, 12.0, FAINT, CENTRE);
+            }
+            if edit {
+                dash_tick(&mut p, hx + hw - 34.0, gy - 26.0 - if show_fps { 0.0 } else { 0.0 }, st.dash_on[ft_i], ft_i, col);
+            }
+        }
+    }
+
+    // the tiles: as many columns as keep them wider than tall
+    if !items.is_empty() && tw > 0.0 {
+        let n = items.len();
+        let gap = 8.0;
+        let mut best = (1usize, 0.0f64);
+        for cols in 1..=n {
+            let rows = (n + cols - 1) / cols;
+            let w = (tw - gap * (cols as f64 - 1.0)) / cols as f64;
+            let h = (th - gap * (rows as f64 - 1.0)) / rows as f64;
+            let score = (w / 1.7).min(h);
+            if score > best.1 {
+                best = (cols, score);
+            }
+        }
+        let cols = best.0;
+        let rows = (n + cols - 1) / cols;
+        let w = (tw - gap * (cols as f64 - 1.0)) / cols as f64;
+        let h = ((th - gap * (rows as f64 - 1.0)) / rows as f64).min(w * 0.8);
+        for (j, &i) in items.iter().enumerate() {
+            let (c, r) = (j % cols, j / cols);
+            let (x, y) = (tx + c as f64 * (w + gap), ty + r as f64 * (h + gap));
+            let m = &METRICS[i];
+            let on = st.dash_on[i];
+            let col = dash_colour(i, &st);
+            let lv = crate::overlay::level_now(m.key);
+            let edge = match lv { 2 => RED, 1 => AMBER, _ => LINE };
+            p.fill(x, y, w, h, 0x07090C);
+            p.border(x, y, w, h, edge);
+            if lv > 0 {
+                p.border(x + 1.0, y + 1.0, w - 2.0, h - 2.0, edge);
+            }
+            let lab_px = (h * 0.13).clamp(11.0, 20.0);
+            let shown = matches!(m.key, "low1" | "low01") && crate::overlay::FG_NOW.load(std::sync::atomic::Ordering::Relaxed);
+            let label = format!("{} \u{b7} {}{}", settings::GROUPS[m.group as usize % 6].to_uppercase(), settings::metric_full(i), if shown { " (shown)" } else { "" });
+            let lab_px = fit_px(&mut p, &label, Face::Semi, lab_px, w - if edit { 78.0 } else { 24.0 });
+            p.text(x + 12.0, y + 8.0, w - 24.0, lab_px * 1.4, &label, Face::Semi, lab_px, if on || !edit { MUTED } else { 0x3A444F }, LEFT);
+            let val = crate::overlay::text_now(m.key);
+            let vmax = (h * 0.5).min(120.0);
+            let vpx = fit_px(&mut p, &val, Face::Mono, vmax, w - 34.0);
+            let vy = y + 8.0 + lab_px * 1.4 + ((h - 8.0 - lab_px * 1.4) - vpx * 1.2) / 2.0;
+            p.text(x + 12.0, vy, w - 24.0, vpx * 1.25, &val, Face::Mono, vpx, if on || !edit { col } else { 0x3A444F }, LEFT);
+            if lv > 0 {
+                let t = if lv == 2 { "CRITICAL" } else { "WARNING" };
+                let tw2 = p.width(t, Face::Bold, 10.0) + 12.0;
+                p.fill(x + w - tw2 - 8.0, y + h - 22.0, tw2, 16.0, edge);
+                p.text(x + w - tw2 - 8.0, y + h - 22.0, tw2, 16.0, t, Face::Bold, 10.0, ink(), CENTRE);
+            }
+            if edit {
+                dash_tick(&mut p, x + w - 34.0, y + 6.0, on, i, col);
+            }
+        }
+    } else if !head {
+        p.text(x0, y0, aw, ah, "Nothing ticked: press EDIT to choose what the dashboard shows", Face::Medium, 14.0, MUTED, CENTRE);
+    }
+
+    // editing: a line saying how, and the colour picker
+    if edit {
+        let t = "Tick what the dashboard shows \u{b7} click a colour dot to change a reading's colour";
+        p.fill(0.0, ch - 30.0, cw, 30.0, 0x121A0A);
+        p.text(16.0, ch - 30.0, cw - 32.0, 30.0, t, Face::Semi, 12.0, lime(), LEFT);
+        if let Some(i) = d.pick {
+            let (pw, ph) = (12.0 * 30.0 + 110.0, 52.0);
+            let (px0, py0) = ((cw - pw) / 2.0, ch - 30.0 - ph - 10.0);
+            p.fill(px0 - 3.0, py0 - 3.0, pw + 6.0, ph + 6.0, 0x000000);
+            p.fill(px0, py0, pw, ph, 0x0E1319);
+            p.border(px0, py0, pw, ph, LINE2);
+            p.hit(px0, py0, pw, ph, Act::Nothing);
+            p.text(px0 + 12.0, py0, 100.0, 16.0, &settings::metric_full(i), Face::Semi, 10.5, FAINT, LEFT);
+            for (k2, &c) in DASH_COLOURS.iter().enumerate() {
+                let (sx, sy) = (px0 + 12.0 + k2 as f64 * 30.0, py0 + 20.0);
+                p.fill(sx, sy, 24.0, 24.0, c);
+                if dash_colour(i, &st) == c {
+                    p.border(sx - 3.0, sy - 3.0, 30.0, 30.0, TEXT);
+                }
+                p.hit(sx, sy, 24.0, 24.0, Act::DashCol(i, c));
+            }
+            let rx = px0 + 12.0 + 12.0 * 30.0 + 6.0;
+            p.button(rx, py0 + 20.0, 80.0, 24.0, "ITS OWN", st.dash_col.get(i).map_or(true, |c| *c == 0), 10.5, Act::DashCol(i, 0));
+        }
+    } else if !st.dash_oled_ok {
+        // once: a word about OLED screens
+        let t = "OLED screen? Figures that stay in one place for many hours can burn in. Use DIM, and close the dashboard when you're done.";
+        p.fill(0.0, ch - 34.0, cw, 34.0, 0x2A1E05);
+        p.text(16.0, ch - 34.0, cw - 140.0, 34.0, t, Face::Semi, 12.0, AMBER, LEFT);
+        p.button(cw - 112.0, ch - 30.0, 96.0, 26.0, "GOT IT", false, 11.0, Act::DashOledOk);
+    }
+    if d.dim {
+        // everything but the buttons dimmed
+        let (cw2, ch2) = (p.cv.w, p.cv.h);
+        p.cv.fill(0, (46.0 * k) as i32, cw2, ch2, 0x000000, 0.5);
+    }
+}
+
+/// The tick and the colour dot on a dashboard box, while editing.
+fn dash_tick(p: &mut P, x: f64, y: f64, on: bool, i: usize, col: u32) {
+    p.tick(x + 6.0, y + 4.0, 18.0, on);
+    p.hit(x, y, 30.0, 26.0, Act::DashTick(i));
+    let (cx, cy) = (x - 22.0, y + 6.0);
+    p.fill(cx, cy, 14.0, 14.0, col);
+    p.border(cx - 2.0, cy - 2.0, 18.0, 18.0, LINE2);
+    p.hit(cx - 6.0, y, 26.0, 26.0, Act::DashPick(i));
+}

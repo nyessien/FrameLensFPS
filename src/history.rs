@@ -11,8 +11,13 @@
 //     (stutters: every hitch the live stutter detector saw, from 1.39.
 //      Older lines counted every slow frame, so their stutters read as unknown.)
 //   P|start|preset                                              your preset
+//   U|start|upscaler                                            from the game's settings file ("DLSS Quality")
 //   N|time|patch 1/0|title|link                                 Steam news
 //   Z|time ms|frame ms|cause|what FrameLens saw                 one stutter
+//   A session older than the minute-detail setting keeps one M line for the
+//   whole session (seconds over 60), with four maxima after the loading field:
+//   latency, gpu temp, gpu power, cpu temp. Older FrameLens reads it as one
+//   long minute.
 // Times are Unix seconds. This is the same record the community feature will
 // share later (only if sharing is turned on).
 //
@@ -46,6 +51,20 @@ pub struct Minute {
     pub vram: f32,
     pub gpu_bound: f32,
     pub fg: String,
+    /// A whole session in one line (older than the minute-detail setting):
+    /// its maxima for latency, GPU temp, GPU power and CPU temp.
+    pub mx: Option<[f32; 4]>,
+}
+
+impl Minute {
+    /// One line standing for a whole session (minute detail removed).
+    pub fn whole(&self) -> bool {
+        self.mx.is_some() || self.secs > 61.0
+    }
+    /// About how many minutes it covers.
+    pub fn minutes(&self) -> usize {
+        if self.whole() { ((self.secs / 60.0).round() as usize).max(1) } else { 1 }
+    }
 }
 
 #[derive(Clone, Default)]
@@ -60,6 +79,8 @@ pub struct Sess {
     pub res: String,
     pub fg: String,
     pub preset: String,
+    /// The upscaler and mode the game's settings file said ("DLSS Quality").
+    pub up: String,
     pub game_ver: String,
     pub build: String,
     pub launcher: String,
@@ -157,13 +178,13 @@ pub fn sum(ms: &[Minute]) -> Sum {
         stut,
         stut_h: if ksecs > 0.0 { stut / ksecs * 3600.0 } else { f32::NAN },
         lat: wavg(ms, |m| m.lat),
-        lat_max: fmax(ms, |m| m.lat),
+        lat_max: fmax(ms, |m| m.mx.map_or(m.lat, |x| x[0])),
         gpu_t: wavg(ms, |m| m.gpu_t),
-        gpu_t_max: fmax(ms, |m| m.gpu_t),
+        gpu_t_max: fmax(ms, |m| m.mx.map_or(m.gpu_t, |x| x[1])),
         gpu_w: wavg(ms, |m| m.gpu_w),
-        gpu_w_max: fmax(ms, |m| m.gpu_w),
+        gpu_w_max: fmax(ms, |m| m.mx.map_or(m.gpu_w, |x| x[2])),
         cpu_t: wavg(ms, |m| m.cpu_t),
-        cpu_t_max: fmax(ms, |m| m.cpu_t),
+        cpu_t_max: fmax(ms, |m| m.mx.map_or(m.cpu_t, |x| x[3])),
         vram: fmax(ms, |m| m.vram),
         gpu_bound: wavg(ms, |m| m.gpu_bound),
     }
@@ -175,6 +196,14 @@ impl Sess {
     }
     pub fn end(&self) -> i64 {
         self.mins.last().map_or(self.start, |m| m.t)
+    }
+    /// About how many minutes long (a whole-session line counts its length).
+    pub fn minutes(&self) -> usize {
+        self.mins.iter().map(|m| m.minutes()).sum()
+    }
+    /// Its minute detail was removed (older than the minute-detail setting).
+    pub fn whole(&self) -> bool {
+        self.mins.len() == 1 && self.mins[0].whole()
     }
 }
 
@@ -191,6 +220,9 @@ pub fn key_of(exe: &str) -> String {
     stem.chars().map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '-' { c } else { ' ' }).collect::<String>()
         .trim().to_string()
 }
+
+/// The minute-detail setting changed: trim again soon.
+pub static TRIM_NOW: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 fn file_of(key: &str) -> Option<PathBuf> {
     Some(dir()?.join(format!("{key}.txt")))
@@ -268,11 +300,16 @@ fn flush(l: &mut Live) {
         let ram = hw.ram_gb.map(|g| format!("{g:.0}")).unwrap_or_default();
         let res = crate::game_window_size(l.pid).map(|(w, h)| format!("{w}x{h}")).unwrap_or_default();
         let gv = crate::patches::find(&l.exe);
+        crate::tech::note_exe(&l.exe);
         let os = crate::patches::os_build();
         append(&l.key, &format!("S|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}", l.start, clean(&l.title), clean(&l.exe), clean(&hw.gpu_full),
                                 clean(&hw.cpu_full), ram, clean(&hw.driver), res, clean(&a.fg), clean(&gv.version), clean(&gv.build),
                                 clean(&gv.launcher), clean(&gv.exe_ver), clean(&os), clean(&gv.appid)));
         l.header = true;
+        // the upscaler mode the game's settings file says, noted with it
+        if let Some(t) = crate::upmode::of(&l.exe, None, true).and_then(|u| u.session_text()) {
+            append(&l.key, &format!("U|{}|{}", l.start, clean(&t)));
+        }
         // the game profile's default preset tags the session
         if let Some(p) = crate::settings::profile_of(&l.exe) {
             if !p.preset.is_empty() {
@@ -350,8 +387,18 @@ fn nan_max(a: f32, b: Option<f64>) -> f32 {
 /// Runs for the life of the app, once a second.
 pub fn run() {
     let mut live: HashMap<String, Live> = HashMap::new();
+    let mut trimmed: Option<Instant> = None;
+    let started = Instant::now();
     loop {
         std::thread::sleep(Duration::from_secs(1));
+        // older sessions down to one line each: a minute after starting, then
+        // every 6 hours, or soon after the setting changes
+        let due = trimmed.map_or(true, |t| t.elapsed() > Duration::from_secs(6 * 3600)) || TRIM_NOW.load(std::sync::atomic::Ordering::Relaxed);
+        if due && started.elapsed() > Duration::from_secs(60) {
+            TRIM_NOW.store(false, std::sync::atomic::Ordering::Relaxed);
+            trimmed = Some(Instant::now());
+            trim_old();
+        }
         // every app drawing frames joins the Sources tab's list
         crate::apps::note(&crate::frames::active_apps());
         let (fs, _, _) = crate::frames::current(0.0);
@@ -454,6 +501,29 @@ pub fn parse(text: &str) -> (Vec<Sess>, Vec<crate::patches::Note>) {
     let mut out: Vec<Sess> = Vec::new();
     let mut notes: Vec<crate::patches::Note> = Vec::new();
     let mut presets: HashMap<i64, String> = HashMap::new();
+    parse_into(text, &mut out, &mut notes, &mut presets);
+    finish(&mut out, &mut notes, &presets);
+    (out, notes)
+}
+
+fn finish(out: &mut Vec<Sess>, notes: &mut Vec<crate::patches::Note>, presets: &HashMap<i64, String>) {
+    out.retain(|s| !s.mins.is_empty());
+    for s in out.iter_mut() {
+        if let Some(pr) = presets.get(&s.start) {
+            s.preset = pr.clone();
+        }
+        // the upscaler lines are kept under the start turned negative
+        if let Some(u) = presets.get(&-s.start) {
+            s.up = u.clone();
+        }
+    }
+    notes.sort_by_key(|n| n.t);
+    notes.dedup_by(|a, b| a.url == b.url && a.t == b.t);
+}
+
+/// Read lines onto what's already there (the file's new part carries on its
+/// last session).
+fn parse_into(text: &str, out: &mut Vec<Sess>, notes: &mut Vec<crate::patches::Note>, presets: &mut HashMap<i64, String>) {
     for line in text.lines() {
         let p: Vec<&str> = line.split('|').collect();
         match p.first().copied() {
@@ -515,24 +585,20 @@ pub fn parse(text: &str) -> (Vec<Sess>, Vec<crate::patches::Note>) {
                         vram: num(p.get(14).copied()),
                         gpu_bound: num(p.get(15).copied()),
                         fg: p.get(16).copied().unwrap_or("").into(),
+                        mx: (p.len() >= 22).then(|| [num(p.get(18).copied()), num(p.get(19).copied()),
+                                                     num(p.get(20).copied()), num(p.get(21).copied())]),
                     });
                 }
             }
             Some("P") if p.len() >= 3 => {
                 presets.insert(p[1].parse().unwrap_or(0), p[2].trim().to_string());
             }
+            Some("U") if p.len() >= 3 => {
+                presets.insert(-p[1].parse::<i64>().unwrap_or(0), p[2].trim().to_string());
+            }
             _ => {}
         }
     }
-    out.retain(|s| !s.mins.is_empty());
-    for s in out.iter_mut() {
-        if let Some(pr) = presets.get(&s.start) {
-            s.preset = pr.clone();
-        }
-    }
-    notes.sort_by_key(|n| n.t);
-    notes.dedup_by(|a, b| a.url == b.url && a.t == b.t);
-    (out, notes)
 }
 
 /// A game in the list.
@@ -549,21 +615,36 @@ pub struct Game {
 
 struct Cache {
     games: Option<(Instant, Arc<Vec<Game>>)>,
-    files: HashMap<String, (Instant, Arc<Vec<Sess>>, Arc<Vec<crate::patches::Note>>)>,
+    // each file as last read, with its size and time on disk then
+    files: HashMap<String, ((u64, std::time::SystemTime), Arc<Vec<Sess>>, Arc<Vec<crate::patches::Note>>)>,
+    days: HashMap<String, (usize, Arc<Days>)>,
+    // everything read from each file so far (unfinished), how many bytes, and
+    // the last bytes read: a file that has only grown is read from there on
+    raw: HashMap<String, Raw>,
+    // a game's line in the list, by its file's size and time
+    rows: HashMap<String, ((u64, std::time::SystemTime), Game)>,
+}
+
+struct Raw {
+    len: u64,
+    tail: Vec<u8>,
+    out: Vec<Sess>,
+    notes: Vec<crate::patches::Note>,
+    presets: HashMap<i64, String>,
 }
 
 fn cache() -> &'static Mutex<Cache> {
     static C: OnceLock<Mutex<Cache>> = OnceLock::new();
-    C.get_or_init(|| Mutex::new(Cache { games: None, files: HashMap::new() }))
+    C.get_or_init(|| Mutex::new(Cache { games: None, files: HashMap::new(), days: HashMap::new(), raw: HashMap::new(), rows: HashMap::new() }))
 }
 
+/// Something was added to a file: the list is worked out again (each file's
+/// own cache notices the change by its size and time).
 fn forget_cache() {
-    let mut c = cache().lock().unwrap();
-    c.games = None;
-    c.files.clear();
+    cache().lock().unwrap().games = None;
 }
 
-/// The sessions of one game, oldest first (read again at most every 5 s).
+/// The sessions of one game, oldest first (read again only when the file changes).
 pub fn load(key: &str) -> Arc<Vec<Sess>> {
     load_all(key).0
 }
@@ -574,16 +655,55 @@ pub fn notes(key: &str) -> Arc<Vec<crate::patches::Note>> {
 }
 
 fn load_all(key: &str) -> (Arc<Vec<Sess>>, Arc<Vec<crate::patches::Note>>) {
-    if let Some((at, v, n)) = cache().lock().unwrap().files.get(key) {
-        if at.elapsed() < Duration::from_secs(5) {
+    // years of play make big files: read one again only when it has changed
+    let stamp = file_of(key).and_then(|p| fs::metadata(p).ok())
+        .map(|m| (m.len(), m.modified().unwrap_or(std::time::UNIX_EPOCH)))
+        .unwrap_or((0, std::time::UNIX_EPOCH));
+    if let Some((was, v, n)) = cache().lock().unwrap().files.get(key) {
+        if *was == stamp {
             return (v.clone(), n.clone());
         }
     }
-    let text = file_of(key).and_then(|p| fs::read_to_string(p).ok()).unwrap_or_default();
-    let (mut v, n) = parse(&text);
+    // lines are only added during play: a file that has grown is read from
+    // where it left off (checked by the bytes just before), else from the start
+    let prev = cache().lock().unwrap().raw.remove(key);
+    let data = file_of(key).and_then(|p| {
+        use std::io::{Read, Seek, SeekFrom};
+        let mut f = fs::File::open(p).ok()?;
+        if let Some(r) = &prev {
+            if r.len > 0 && r.len <= stamp.0 {
+                let back = r.tail.len() as u64;
+                f.seek(SeekFrom::Start(r.len - back)).ok()?;
+                let mut b = Vec::new();
+                f.read_to_end(&mut b).ok()?;
+                if b.len() >= r.tail.len() && b[..r.tail.len()] == r.tail[..] {
+                    return Some((true, b.split_off(r.tail.len())));
+                }
+                f.seek(SeekFrom::Start(0)).ok()?;
+            }
+        }
+        let mut b = Vec::new();
+        f.read_to_end(&mut b).ok()?;
+        Some((false, b))
+    });
+    let (more, added) = data.unwrap_or((false, Vec::new()));
+    let mut raw = match prev {
+        Some(r) if more => r,
+        _ => Raw { len: 0, tail: Vec::new(), out: Vec::new(), notes: Vec::new(), presets: HashMap::new() },
+    };
+    // whole lines only: one still being written is read next time
+    let upto = added.iter().rposition(|&c| c == b'\n').map_or(0, |i| i + 1);
+    parse_into(&String::from_utf8_lossy(&added[..upto]), &mut raw.out, &mut raw.notes, &mut raw.presets);
+    if upto > 0 {
+        raw.len += upto as u64;
+        raw.tail = added[upto.saturating_sub(64)..upto].to_vec();
+    }
+    let (mut v, mut n) = (raw.out.clone(), raw.notes.clone());
+    finish(&mut v, &mut n, &raw.presets);
     v.sort_by_key(|s| s.start);
+    cache().lock().unwrap().raw.insert(key.to_string(), raw);
     let (v, n) = (Arc::new(v), Arc::new(n));
-    cache().lock().unwrap().files.insert(key.to_string(), (Instant::now(), v.clone(), n.clone()));
+    cache().lock().unwrap().files.insert(key.to_string(), (stamp, v.clone(), n.clone()));
     (v, n)
 }
 
@@ -600,20 +720,30 @@ pub fn games() -> Arc<Vec<Game>> {
             for e in rd.flatten() {
                 let name = e.file_name().to_string_lossy().to_string();
                 let Some(key) = name.strip_suffix(".txt") else { continue };
+                let stamp = e.metadata().ok().map(|m| (m.len(), m.modified().unwrap_or(UNIX_EPOCH))).unwrap_or((0, UNIX_EPOCH));
+                if let Some((was, g)) = cache().lock().unwrap().rows.get(key) {
+                    if *was == stamp {
+                        out.push(g.clone());
+                        continue;
+                    }
+                }
                 let ss = load(key);
                 if ss.is_empty() {
                     continue;
                 }
                 let last_title = ss.last().map(|s| s.title.clone()).unwrap_or_default();
-                out.push(Game {
+                let sums: Vec<Sum> = ss.iter().map(|s| s.sum()).collect();
+                let g = Game {
                     key: key.to_string(),
                     title: last_title,
-                    secs: ss.iter().map(|s| s.sum().secs).sum(),
+                    secs: sums.iter().map(|s| s.secs).sum(),
                     sessions: ss.len(),
                     last: ss.last().map_or(0, |s| s.end()),
                     first: ss.first().map_or(0, |s| s.start),
-                    trend: ss.iter().map(|s| s.sum().real).filter(|v| v.is_finite()).collect(),
-                });
+                    trend: sums.iter().map(|s| s.real).filter(|v| v.is_finite()).collect(),
+                };
+                cache().lock().unwrap().rows.insert(key.to_string(), (stamp, g.clone()));
+                out.push(g);
             }
         }
     }
@@ -631,7 +761,83 @@ pub fn delete(key: &str) {
     if let Some(p) = file_of(key) {
         let _ = fs::remove_file(p);
     }
-    forget_cache();
+    let mut c = cache().lock().unwrap();
+    c.games = None;
+    c.raw.remove(key);
+    c.files.remove(key);
+    c.rows.remove(key);
+}
+
+// ---- minute detail: kept for as long as chosen -------------------------------------------
+
+/// How long minute-by-minute detail is kept (App settings): days, or None for always.
+fn keep_days() -> Option<i64> {
+    match crate::settings::get_normal().hist_keep {
+        1 => Some(730),
+        2 => Some(365),
+        3 => Some(182),
+        _ => None,
+    }
+}
+
+/// One line for a whole session: its totals and averages, and its maxima.
+fn whole_line(s: &Sess) -> String {
+    let m = s.sum();
+    let fg = s.mins.last().map(|m| m.fg.clone()).unwrap_or_default();
+    let stut = if m.stut.is_finite() { format!("{:.0}", m.stut) } else { String::new() };
+    format!("M|{}|{:.0}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|0|{}|{}|{}|{}",
+            s.end(), m.secs, fmt(m.shown, 1), fmt(m.real, 1), fmt(m.low1, 1), fmt(m.low01, 1), fmt(m.real_ms, 2), fmt(m.shown_ms, 2),
+            stut, fmt(m.lat, 1), fmt(m.gpu_t, 0), fmt(m.gpu_w, 0), fmt(m.cpu_t, 0), fmt(m.vram, 1), fmt(m.gpu_bound, 0), clean(&fg),
+            fmt(m.lat_max, 1), fmt(m.gpu_t_max, 0), fmt(m.gpu_w_max, 0), fmt(m.cpu_t_max, 0))
+}
+
+/// Sessions older than the minute-detail setting become one line each: the
+/// days, months, years and heatmap keep their figures, the files stay small.
+/// Runs on the logger's own thread, so nothing is being added meanwhile.
+fn trim_old() {
+    let Some(days) = keep_days() else { return };
+    let cut = unix_now() - days * 86400;
+    let Some(d) = dir() else { return };
+    let Ok(rd) = fs::read_dir(&d) else { return };
+    for e in rd.flatten() {
+        let name = e.file_name().to_string_lossy().to_string();
+        let Some(key) = name.strip_suffix(".txt") else { continue };
+        let Ok(text) = fs::read_to_string(e.path()) else { continue };
+        let (ss, _) = parse(&text);
+        let old: HashMap<i64, String> = ss.iter().filter(|s| s.end() < cut && s.mins.len() > 1)
+            .map(|s| (s.start, whole_line(s))).collect();
+        if old.is_empty() {
+            continue;
+        }
+        // the same file, the old sessions' minute lines swapped for one line each
+        let mut out = String::with_capacity(text.len() / 2);
+        let mut cur: Option<i64> = None;
+        let mut done = false;
+        for line in text.lines() {
+            let first = line.split('|').next().unwrap_or("");
+            if first == "S" {
+                cur = line.split('|').nth(1).and_then(|v| v.parse().ok());
+                done = false;
+            } else if first == "M" {
+                if let Some(w) = cur.and_then(|c| old.get(&c)) {
+                    if !done {
+                        out.push_str(w);
+                        out.push('\n');
+                        done = true;
+                    }
+                    continue;
+                }
+            }
+            out.push_str(line);
+            out.push('\n');
+        }
+        if crate::write_safe(&e.path(), out).is_ok() {
+            crate::log(&format!("history: {} old session{} of {key} kept as one line each", old.len(), if old.len() == 1 { "" } else { "s" }));
+            let mut c = cache().lock().unwrap();
+            c.raw.remove(key);
+            c.games = None;
+        }
+    }
 }
 
 /// Every minute of a game as a spreadsheet file, next to the history.
@@ -642,17 +848,161 @@ pub fn export(key: &str) -> Option<PathBuf> {
     let safe: String = title.chars().map(|c| if c.is_alphanumeric() || c == ' ' || c == '-' { c } else { ' ' }).collect();
     let p = dir()?.join(format!("{} history.csv", safe.split_whitespace().collect::<Vec<_>>().join(" ")));
     let mut out = String::from("session start,minute end,seconds,shown fps,real fps,real 1% low,real 0.1% low,real ms,shown ms,stutters,latency ms,gpu temp max,gpu power w,cpu temp max,vram gb,gpu bound %,frame generation,gpu,cpu,ram gb,driver,resolution,preset,game version,windows build\n");
+    // a quote inside a quoted field is written twice, as spreadsheets expect
+    let cell = |t: &str| t.replace('"', "\"\"");
     for s in ss.iter() {
         for m in &s.mins {
             let q = |v: f32| fmt(v, 1);
-            out += &format!("{},{},{:.0},{},{},{},{},{},{},{},{},{},{},{},{},{},\"{}\",\"{}\",\"{}\",{},{},{},{},\"{}\",\"{}\"\n",
+            out += &format!("{},{},{:.0},{},{},{},{},{},{},{},{},{},{},{},{},{},\"{}\",\"{}\",\"{}\",\"{}\",\"{}\",\"{}\",\"{}\",\"{}\",\"{}\"\n",
                             stamp(s.start), stamp(m.t), m.secs, q(m.shown), q(m.real), q(m.low1), q(m.low01), fmt(m.real_ms, 2),
                             fmt(m.shown_ms, 2), q(m.stut), q(m.lat), q(m.gpu_t), q(m.gpu_w), q(m.cpu_t), q(m.vram), q(m.gpu_bound),
-                            m.fg, s.gpu, s.cpu, s.ram, s.driver, s.res, s.preset, s.version_text(), s.os);
+                            cell(&m.fg), cell(&s.gpu), cell(&s.cpu), cell(&s.ram), cell(&s.driver), cell(&s.res), cell(if s.preset.is_empty() { &s.up } else { &s.preset }), cell(&s.version_text()), cell(&s.os));
         }
     }
     fs::write(&p, out).ok()?;
     Some(p)
+}
+
+// ---- days, months and years: what the History tab's strip, heatmap and graphs use ----
+
+/// One day of play: its sessions and what they add up to.
+#[derive(Clone)]
+pub struct Day {
+    pub y: i32,
+    pub m: u32, // 1..=12
+    pub d: u32,
+    pub wd: u32, // 0 = Sunday
+    pub sess: Vec<usize>, // into the sessions, oldest first
+    pub sum: Sum,
+    pub era: usize,
+}
+
+/// A stretch of play on one graphics card.
+#[derive(Clone)]
+pub struct Era {
+    pub gpu: String,
+    pub real: f32, // its average real FPS
+}
+
+pub struct Days {
+    pub days: Vec<Day>,
+    pub eras: Vec<Era>,
+}
+
+/// Several summaries as one: averages weighted by play time.
+pub fn merge<'a>(it: impl Iterator<Item = &'a Sum>) -> Sum {
+    let v: Vec<&Sum> = it.filter(|s| s.secs > 0.0).collect();
+    let secs: f32 = v.iter().map(|s| s.secs).sum();
+    let avg = |f: fn(&Sum) -> f32| -> f32 {
+        let (mut a, mut n) = (0.0f64, 0.0f64);
+        for s in &v {
+            let x = f(s);
+            if x.is_finite() {
+                a += (x * s.secs) as f64;
+                n += s.secs as f64;
+            }
+        }
+        if n > 0.0 { (a / n) as f32 } else { f32::NAN }
+    };
+    let max = |f: fn(&Sum) -> f32| -> f32 { v.iter().map(|s| f(s)).filter(|x| x.is_finite()).fold(f32::NAN, |a, b| if a.is_nan() || b > a { b } else { a }) };
+    let known: Vec<&&Sum> = v.iter().filter(|s| s.stut.is_finite()).collect();
+    let ksecs: f32 = known.iter().map(|s| s.secs).sum();
+    let stut = if known.is_empty() { f32::NAN } else { known.iter().map(|s| s.stut).sum() };
+    Sum {
+        secs,
+        shown: avg(|s| s.shown),
+        real: avg(|s| s.real),
+        low1: avg(|s| s.low1),
+        low01: avg(|s| s.low01),
+        real_ms: avg(|s| s.real_ms),
+        shown_ms: avg(|s| s.shown_ms),
+        stut,
+        stut_h: if ksecs > 0.0 { stut / ksecs * 3600.0 } else { f32::NAN },
+        lat: avg(|s| s.lat),
+        lat_max: max(|s| s.lat_max),
+        gpu_t: avg(|s| s.gpu_t),
+        gpu_t_max: max(|s| s.gpu_t_max),
+        gpu_w: avg(|s| s.gpu_w),
+        gpu_w_max: max(|s| s.gpu_w_max),
+        cpu_t: avg(|s| s.cpu_t),
+        cpu_t_max: max(|s| s.cpu_t_max),
+        vram: max(|s| s.vram),
+        gpu_bound: avg(|s| s.gpu_bound),
+    }
+}
+
+/// "NVIDIA GeForce RTX 5080" -> "RTX 5080"
+pub fn gpu_short(g: &str) -> String {
+    let t = g.replace("NVIDIA ", "").replace("GeForce ", "").replace("AMD ", "").replace("Radeon ", "Radeon ").replace("Intel(R) ", "").replace("Intel ", "");
+    let t = t.trim();
+    if t.is_empty() { "GPU".into() } else { t.to_string() }
+}
+
+/// A game's days of play, with its graphics-card eras (worked out again only
+/// when its file changes).
+pub fn days(key: &str) -> Arc<Days> {
+    let ss = load(key);
+    let id = Arc::as_ptr(&ss) as usize;
+    if let Some((was, d)) = cache().lock().unwrap().days.get(key) {
+        if *was == id {
+            return d.clone();
+        }
+    }
+    // eras: a new one each time the graphics card changes
+    let mut eras: Vec<Era> = Vec::new();
+    let mut sess_era = Vec::with_capacity(ss.len());
+    for s in ss.iter() {
+        let g = gpu_short(&s.gpu);
+        match eras.last() {
+            Some(e) if e.gpu == g || s.gpu.is_empty() => {}
+            _ => eras.push(Era { gpu: g, real: f32::NAN }),
+        }
+        sess_era.push(eras.len().saturating_sub(1));
+    }
+    let mut days: Vec<Day> = Vec::new();
+    for (i, s) in ss.iter().enumerate() {
+        if s.mins.is_empty() {
+            continue;
+        }
+        let (y, m, d, wd, _, _) = local(s.start);
+        let sum = s.sum();
+        match days.last_mut() {
+            Some(l) if (l.y, l.m, l.d) == (y, m, d) => {
+                l.sess.push(i);
+                l.sum = merge([l.sum, sum].iter());
+                l.era = sess_era[i];
+            }
+            _ => days.push(Day { y, m, d, wd, sess: vec![i], sum, era: sess_era[i] }),
+        }
+    }
+    for (k, e) in eras.iter_mut().enumerate() {
+        e.real = merge(days.iter().filter(|d| d.era == k).map(|d| &d.sum)).real;
+    }
+    let out = Arc::new(Days { days, eras });
+    cache().lock().unwrap().days.insert(key.to_string(), (id, out.clone()));
+    out
+}
+
+/// Weekday of a date, 0 = Sunday.
+pub fn weekday(y: i32, m: u32, d: u32) -> u32 {
+    const T: [i32; 12] = [0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4];
+    let y = if m < 3 { y - 1 } else { y };
+    ((y + y / 4 - y / 100 + y / 400 + T[(m as usize + 11) % 12] + d as i32).rem_euclid(7)) as u32
+}
+pub fn month_len(y: i32, m: u32) -> u32 {
+    match m {
+        2 => if (y % 4 == 0 && y % 100 != 0) || y % 400 == 0 { 29 } else { 28 },
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    }
+}
+/// Day of the year, 0 = 1 January.
+pub fn day_of_year(y: i32, m: u32, d: u32) -> u32 {
+    (1..m).map(|mm| month_len(y, mm)).sum::<u32>() + d - 1
+}
+/// Week of the year, weeks starting on Monday, 0 = the week holding 1 January.
+pub fn week_of(y: i32, m: u32, d: u32) -> u32 {
+    (day_of_year(y, m, d) + (weekday(y, 1, 1) + 6) % 7) / 7
 }
 
 // ---- dates ------------------------------------------------------------------------------
@@ -702,8 +1052,11 @@ pub fn ago(t: i64) -> String {
         2..=13 => format!("{days} days ago"),
         14..=55 => format!("{} weeks ago", days / 7),
         _ => {
-            let (_, m, _, _, _, _) = local(t);
-            MONTHS[(m as usize + 11) % 12].into()
+            // the month, with its year when that isn't this year ("Dec 2025")
+            let (y, m, _, _, _, _) = local(t);
+            let (ny, _, _, _, _, _) = local(unix_now());
+            let mon = MONTHS[(m as usize + 11) % 12];
+            if y == ny { mon.into() } else { format!("{mon} {y}") }
         }
     }
 }
@@ -724,15 +1077,24 @@ pub fn played(secs: f32) -> String {
 #[derive(Clone, Default)]
 pub struct View {
     pub game: Option<String>,
-    pub range: u8,            // 0 last session, 1 30 days, 2 all
     pub sess: Option<i64>,    // a session opened (its start)
     pub page: usize,          // table page, newest first
     pub list: usize,          // first game shown in the list
     pub del: bool,            // delete asked once: click again to confirm
     pub note: String,         // a line to show, such as where an export went
+    // the strip: 0 years (the heatmap), 1 a year's months, 2 a year's weeks, 3 a month's days
+    pub level: u8,
+    pub year: i32,
+    pub month: u32,
+    pub sel: Option<usize>,       // a week or day picked on the strip's page
+    pub spage: Option<usize>,     // the strip's page (None: the latest)
+    pub heat_hours: bool,         // heatmap coloured by hours played, not real FPS
+    pub cal: Option<(i32, u32)>,  // the calendar open on this month
+    pub anim: Option<(Instant, i32, i32)>, // the graph sliding from one panel to another
+    pub fitted: String,           // the game the view was last fitted to
 }
 
 pub fn view() -> &'static Mutex<View> {
     static V: OnceLock<Mutex<View>> = OnceLock::new();
-    V.get_or_init(|| Mutex::new(View { range: 2, ..Default::default() }))
+    V.get_or_init(|| Mutex::new(View::default()))
 }

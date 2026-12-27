@@ -28,6 +28,7 @@ pub struct Game {
     pub played: f32, // seconds
     pub last: i64,   // last played (0: never with FrameLens)
     pub exes: Vec<String>, // every exe the launcher lists for it, as keys
+    pub store_id: String,  // Epic catalog item, GOG product number, Microsoft Store id
 }
 
 // ---- the list ------------------------------------------------------------------------------
@@ -125,6 +126,7 @@ fn build_list() -> Vec<Game> {
         }
         g.key = k.clone();
         seen.push(k);
+        crate::online::note(g);
     }
     out
 }
@@ -204,6 +206,7 @@ pub(crate) fn scan_installed() -> Vec<Game> {
                 version: crate::patches::json_str(&t, "AppVersionString").unwrap_or_default(),
                 size_gb: json_num(&t, "InstallSize").filter(|s| *s > 0.0).map(|s| s / 1e9),
                 folder: crate::patches::json_str(&t, "InstallLocation").unwrap_or_default(),
+                store_id: crate::patches::json_str(&t, "CatalogItemId").unwrap_or_default(),
                 ..Default::default()
             });
         }
@@ -241,6 +244,7 @@ pub(crate) fn scan_installed() -> Vec<Game> {
                 version: xml_attr(&man, "<Identity", "Version").or_else(|| xml_attr(&cfg, "<Identity", "Version")).unwrap_or_default(),
                 folder: content.to_string_lossy().to_string(),
                 exes,
+                store_id: tag_text(&cfg, "StoreId").unwrap_or_default(),
                 ..Default::default()
             });
         }
@@ -264,10 +268,21 @@ pub(crate) fn scan_installed() -> Vec<Game> {
             launcher: "GOG".into(),
             version: crate::patches::reg_str(HKLM, &k, "ver").unwrap_or_default(),
             folder: crate::patches::reg_str(HKLM, &k, "path").unwrap_or_default(),
+            store_id: crate::patches::reg_str(HKLM, &k, "gameID").unwrap_or_else(|| id.clone()),
             ..Default::default()
         });
     }
     out
+}
+
+/// `<Tag>text</Tag>` in an XML file.
+fn tag_text(t: &str, tag: &str) -> Option<String> {
+    let open = format!("<{tag}>");
+    let i = t.find(&open)? + open.len();
+    let rest = t.get(i..)?;
+    let end = rest.find('<')?;
+    let v = rest.get(..end)?.trim();
+    if v.is_empty() { None } else { Some(v.to_string()) }
 }
 
 fn json_num(text: &str, key: &str) -> Option<f64> {
@@ -515,9 +530,9 @@ fn req_rows(html: &str) -> Vec<(String, String)> {
     rows
 }
 
-fn label(a: &str) -> String {
+pub(crate) fn label(a: &str) -> String {
     match a.to_lowercase().as_str() {
-        "os" | "os *" | "operating system" => "OS".into(),
+        "os" | "os *" | "operating system" | "system" => "OS".into(),
         "processor" | "cpu" => "Processor".into(),
         "memory" | "ram" | "system memory" => "Memory".into(),
         "graphics" | "video card" | "video" | "gpu" => "Graphics".into(),
@@ -623,7 +638,8 @@ fn amd_gpu_model(t: &str) -> Option<(u32, u32)> {
 
 /// The part of a requirement naming the same make as yours ("NVIDIA ... or AMD ...").
 fn same_make_part<'a>(need: &'a str, nvidia: bool) -> &'a str {
-    let up = need.to_uppercase();
+    // plain letters only: the capitals sit at the same places as in `need`
+    let up = need.to_ascii_uppercase();
     let a = if nvidia { up.find("RTX").or_else(|| up.find("GTX")) } else { up.find("RX ") };
     match a {
         Some(i) => &need[i..],
@@ -679,7 +695,8 @@ fn cpu_model(t: &str, amd: bool) -> Option<(u32, u32)> {
 
 fn cpu_meets(mine: &str, need: &str) -> Option<bool> {
     let amd = mine.to_uppercase().contains("AMD") || mine.to_uppercase().contains("RYZEN");
-    let up = need.to_uppercase();
+    // plain letters only: the capitals sit at the same places as in `need`
+    let up = need.to_ascii_uppercase();
     let part = if amd { up.find("RYZEN").map(|i| &need[i..]) } else {
         up.find("I3").or_else(|| up.find("I5")).or_else(|| up.find("I7")).or_else(|| up.find("I9")).map(|i| &need[i.saturating_sub(1)..])
     }?;

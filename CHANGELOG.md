@@ -1395,3 +1395,744 @@ App settings, Overlay: "Show the FrameLens mark on result cards".
 The website and the readme have a short "Using FrameLens in a video?"
 note for creators.
 ```
+
+## 1.95
+
+```text
+History, rebuilt to stay clean for years of play:
+A strip above the graph picks what you see: years, months, weeks or
+days (the YEARS, MONTHS, WEEKS and DAYS buttons). One click on a year
+opens its months, one click on a month opens its days, and picking a
+week or a day slides the graph across to it. A trail ("All time > 2026
+> Dec > Tue 22 Dec") takes you back out.
+ALL TIME is a heatmap: a square for every day you played, a row of
+weeks per year. Colour it by real FPS (each day against its own
+graphics card's average) or by hours played. Click a square to open
+that day.
+GO TO DATE opens a calendar with the days you played lit.
+Each game opens on the view that suits its record: days for a few
+weeks, months for a year, the heatmap beyond.
+A new graphics card starts a new era: shaded on the graph and marked
+NEW GPU, and real FPS compares with that card's own average.
+One day shows its sessions side by side, minute by minute, with game
+patches, driver and Windows updates marked; the table lists them, and
+a click opens a session as before.
+History files are read again only when they change, so long records
+open quickly.
+```
+
+## 1.96
+
+```text
+Sensors: ticking a reading that opens options under it (Ping, System
+power and others) scrolls its card so the reading and its options
+show in full. Before, Ping could drop out of sight when ticked, leaving
+a gap in the card.
+Scrolling a card down goes on until the next reading shows whole, so a
+tall reading never leaves an empty gap with "MORE BELOW" under it.
+```
+
+## 1.97
+
+```text
+Fixed a crash: turning Ping (or Jitter or Lost packets) off and back on
+within a few seconds could close FrameLens. Ping now looks up where to
+ping as soon as it's turned on again.
+```
+
+## 1.98
+
+```text
+What FrameLens itself uses: App settings, About has a live card with
+its memory and CPU, FrameLens and PresentMon each and together, a line
+for the last 60 seconds of each, the most memory used this session,
+and COPY FIGURES to paste them anywhere. Windows measures these two
+programs only, never the game.
+Sensors, System: a new reading, "FrameLens itself" (off until ticked),
+shown as MB, CPU % or both, so a benchmark video can show the monitor
+isn't costing anything.
+```
+
+## 1.99
+
+```text
+The dashboard: a big view of your sensors for a second screen. Open it
+with the DASHBOARD button beside the tabs; it's a window of its own, so
+drag it to another monitor and press F11 (or FULL SCREEN) to fill it.
+Esc or F11 again leaves full screen. The overlay keeps running.
+FPS (with real FPS and 1% low) and the frame time graph lead; every
+other reading is a big box. Frame time is the only graph. It fits any
+shape: wide, ultra-wide, 1920 x 720 or portrait.
+The dashboard has its own list: press EDIT and tick each box on or off,
+and click a box's colour dot to give it a colour of your own (ITS OWN
+goes back).
+DIM darkens it. A note about OLED burn-in shows until you click GOT IT.
+Turn the dashboard off in App settings, Overlay.
+The frame time graph uses RTSS when it shows the game, else PresentMon.
+```
+
+## 2.00
+
+```text
+Switching Utilisation between PERCENT and EACH THREAD no longer leaves
+the overlay wide for 10 seconds: when a reading changes format, its
+room changes at once. Numbers changing within one format still hold
+their room, so the overlay doesn't twitch.
+```
+
+## 2.01
+
+```text
+The STUTTER chip no longer widens the overlay: it shows under the
+frame generation chip when there's room beside the list, or takes the
+FG chip's place for those few seconds. In the horizontal layout it
+uses the room the line leaves.
+Thread bars stand on their own: no "Util" label beside them, in the
+vertical and horizontal layouts. "Util" shows only with the percent.
+Format switches (percent or thread bars, GB or %) resize the overlay
+at once; numbers changing within one format still hold their room
+(this replaces 2.00's way, which could let the Stutters reading move).
+```
+
+## 2.02
+
+```text
+The frame time graph costs less: it now moves in a small window of its
+own, so only the graph is redrawn and handed to Windows as the line
+moves, not the whole overlay. Glass styles gain the most.
+Look, Panel: GRAPH SPEED: FULL (every redraw), 60 or 30 a second.
+Fewer moves, less CPU.
+Unticking Frame time in Sensors now turns the frame time graph off too.
+Look, Panel: TEXT EDGE for No panel: SHADOW (as before) or OUTLINE, a
+thin dark outline round the text that reads over bright scenes.
+SOLID is now fully solid (it let a little of the game through).
+For a solid panel with one edge: BACKGROUND SOLID with EDGE LINES LEFT.
+```
+
+## 2.03
+
+```text
+The CPU's thread bars cost less: they glide in a small window of their
+own, so only the bars are redrawn as they move, not the whole overlay.
+Before, every step of the bars (up to 24 a second) redrew everything.
+```
+
+## 2.04
+
+```text
+GRAPH SPEED keeps its pace: 60 a second now really is 60 on fast
+monitors (it gave about 45 at 180 Hz, where FrameLens redraws every
+11 ms), and 30 stays 30.
+```
+
+## 2.05
+
+```text
+The frame time graph moves a steady 60 times a second, so the GRAPH
+SPEED row has gone from the Look tab.
+Thread panel: SHOW and SPOT are greyed out in the vertical layout,
+where the panel sits in the CPU box. They work in the horizontal layout.
+```
+
+## 2.06
+
+```text
+The CPU's thread bars glide just as smoothly with the frame time graph
+off. Before, they only moved when new readings came in, so they looked
+slower without the graph.
+```
+
+## 2.07
+
+```text
+The DASHBOARD button sits beside the page title on the left, away from
+the tabs, so it's no longer hit by mistake when reaching for SENSORS.
+```
+
+## 2.08
+
+```text
+Fixes from a check of the whole app:
+- Games tab: Steam requirements in some languages (Turkish, for one)
+  could close FrameLens while comparing them with your PC. They can't now.
+- Ping: with a game server that ignores pings, FrameLens kept going back
+  to it every 5 seconds, so the reading blinked "--". It now stays on
+  1.1.1.1 until the game moves to another server.
+- COPY FIGURES can't crash if Windows refuses the clipboard.
+- History export: names with quotes or commas no longer shift columns.
+```
+
+## 2.09
+
+```text
+Made for more PCs (from the Steam hardware survey):
+- Readings with no data leave the overlay and dashboard (App settings,
+  Overlay: Hide readings with no data, on to start). One that has never
+  had data goes after 5 seconds; one that had data stays through a gap
+  and goes after a minute. Both come back the moment there's data.
+- Sensors tab: the foot says how many ticked readings need HWiNFO64,
+  with a link to the Sources page.
+- Power cable voltage is off to start (only 16-pin cards have it).
+- This window: SMALL / NORMAL / LARGE (App settings, Overlay). On short
+  screens it stays readable and scrolls instead of shrinking; drag its
+  bottom edge to make it shorter or taller. It resizes when moved to a
+  screen with other scaling.
+- The overlay takes its size from the scaling of the screen it's on.
+- Missing readings say why: "not on built-in graphics", "not on most
+  laptops", "16-pin power plug only", or what they need.
+- Laptop GPUs are named shorter: "RTX 4060 Laptop".
+```
+
+## 2.10
+
+```text
+- Frame pacing panel (Sensors, under Frame time): shown and real FPS,
+  the real frames' time and PC latency on one timeline of 1, 2 or 5
+  minutes, shaded where the GPU or the CPU holds the game back, each
+  stutter marked through all three with its likely cause. Its own small
+  window at a spot you pick, in your background style; it updates four
+  times a second.
+- What FrameLens uses: a GPU line too (FrameLens and PresentMon, from
+  Windows' per app counters, as Task Manager shows them).
+- History: search your games, and sort them by last played, most played
+  or A to Z.
+- History opens faster with long records: a file that has grown is read
+  from where it left off, and each game's line in the list is kept until
+  its file changes.
+- App settings, Backup and restore: keep minute by minute detail forever,
+  2 years, 1 year or 6 months. Older sessions keep their totals and
+  averages as one line each, so years, months, days and the heatmap stay
+  the same; only that session's minute graph goes.
+- Thread bars glide in 30 steps a second.
+```
+
+## 2.11
+
+```text
+- Frame pacing panel: SIZE (Small, Normal, Large, XL) and SPOT on the
+  Place tab. Its size is a share of the screen's height (12, 16, 21 or
+  26%), so it looks the same on any resolution; never wider than 40% of
+  the screen, and never so small its labels can't be read.
+- Fixed: the frame time graph flickering in the vertical layout. Every
+  half second FrameLens kept itself above the game by raising the panel,
+  which put the panel's glass over the graph's own window until the next
+  redraw. The small windows (graph, thread bars, stutter note, thread
+  panel, frame pacing) now go back on top each time, and are shown before
+  the panel so their spot is never empty for a moment.
+- The glass blur on those small windows is set once, not on every redraw.
+```
+
+## 2.12
+
+```text
+- While gaming: SMALL FPS AND UTIL, after Small FPS only (quiet mode).
+  Beside the FPS, ten thin GPU bars (10% each) and a CPU line under them
+  with a mark for the busiest thread, together no taller than the FPS
+  digits, with nothing behind. GPU bars: green fully GPU bound, amber
+  when the CPU holds it back, blue when capped, cyan in between. CPU line:
+  cyan, amber from 70%, red from 90%. Alerts still speak up beside it.
+```
+
+## 2.13
+
+```text
+- Small FPS and Util: the bars are fluid. The bar the level is in fills
+  part way, and the GPU, CPU and busiest-thread levels glide to each new
+  reading, 30 steps a second (only the small picture is drawn again).
+- Fixed: the GPU bars stayed green with the frame rate capped. A capped
+  GPU often runs slower to save power and fills most of the frame's time,
+  so FrameLens read it as GPU bound. An even frame pace with time to spare
+  now reads as capped (blue), and the bottleneck decides the colour first.
+  The overlay's Bottleneck reading and History's GPU bound % benefit too.
+- Small FPS only and Small FPS and Util always sit at the top right,
+  15 px from the edges; an alert opens to their left.
+- Place tab: Arrangement and the Frame pacing panel moved below the
+  screen, so the right-hand column only says where the overlay goes.
+```
+
+## 2.14
+
+```text
+- The small FPS views sit 25 px from the right edge and 8 px from the top.
+```
+
+## 2.15
+
+```text
+Calculation fixes:
+- Free space is in the units Windows Explorer uses (1024 x 1024 x 1024
+  bytes a GB), so the two now agree; it read about 7% high before.
+- With frame generation on, the 1% and 0.1% lows are of the frames shown
+  (generated ones included), and now say so: "1% low shown" on the
+  overlay and dashboard. History keeps the game's own frames.
+- History's session page says its 1% low is the real frames' low,
+  averaged over the session's minutes.
+- The stutter detector keeps its running total in double precision, so
+  it can't drift over hours of play.
+```
+
+## 2.16
+
+```text
+- Fixed: temperatures from HWiNFO64, GPU-Z or MSI Afterburner set to
+  Fahrenheit were read as Celsius (a CPU at 49°C showed as 120°C, and
+  readings over 150°F went missing). FrameLens now reads each app's unit
+  and converts, so its readings stay in °C whatever those apps show.
+```
+
+## 2.17
+
+```text
+- The VRR range's top is never above the refresh rate the screen runs at
+  now (a 240 Hz monitor set to 165 Hz showed "48 to 240 Hz").
+- A short or broken monitor EDID in the registry can't close FrameLens
+  at start any more.
+```
+
+## 2.18
+
+```text
+- Frame pacing panel: stutter tags name their cause clearly (LOADING,
+  OTHER APP, VRAM, GPU SLOWING, CPU, UNKNOWN); "Another app busy" read
+  as "ANOTHER" before.
+- History: a game last played in an earlier year says the year too
+  ("Dec 2025"), not just the month.
+```
+
+## 2.19
+
+```text
+- Game versions from Windows' list of installed apps (the one Settings >
+  Apps shows), for games from other launchers (EA app, Ubisoft Connect,
+  Battle.net, Riot, Rockstar) or their own installers: the entry whose
+  folder holds the game's exe. Only used when the Steam, Epic, GOG or
+  Xbox files don't give a version. Read only: nothing is changed.
+```
+
+## 2.20
+
+```text
+- Game tech: FrameLens now shows which upscalers and frame generation each
+game ships (DLSS, DLSS Frame Generation, DLSS Ray Reconstruction, AMD FSR,
+Intel XeSS) with their versions, as coloured chips on the Games tab and in a
+new TECH IN THIS GAME card on each game's page.
+- Found by looking for the libraries in the game's folder (nvngx_dlss.dll and
+the like) and reading their version the way Explorer's Properties does.
+Read only: nothing is written to the game's folder or to Windows, and the
+game itself is never opened. Folders are looked through one at a time in
+the background and remembered (tech.txt in FrameLens's own folder) until the
+game's version changes.
+- NVIDIA Reflex is added to a game's list once FrameLens has seen it in use.
+While you play, the card marks frame generation and Reflex as ON NOW.
+- The overlay's frame generation tag names whose it is when FrameLens can
+tell: "DLSS FG 4x", "FSR FG 2x", "XeSS FG 2x", "AFMF 2x", or plain "FG 2x"
+when it can't. The game's shipped libraries help decide.
+```
+
+## 2.21
+
+```text
+- Fixed: the frame generation tag showed plain "FG" on NVIDIA cards when the
+game's libraries weren't found. On an NVIDIA card it now reads "DLSS FG"
+unless the game only ships FSR's or XeSS's frame generation.
+- Fixed: Unreal Engine games keep DLSS under Engine\Plugins, a level above the
+game's exe folder, so they showed no tech. FrameLens now uses the game's
+folder from the Games list, or climbs to the folder holding "Engine".
+- A game's folder is checked again each session, so a wrong one is corrected.
+```
+
+## 2.22
+
+```text
+- Upscaler mode: FrameLens now reads which mode a game is set to (DLSS
+Quality, Balanced, Performance, Ultra Performance, DLAA; FSR and XeSS too)
+from the game's own settings file, the same as opening it in Notepad.
+Files are opened for reading only and shared, so the game can still save;
+nothing is written and the game is never opened.
+- The overlay tag shows it before frame generation: "DLSS Q · FG 4x", or just
+"DLSS B" with frame generation off. It follows a change in the game's menu
+within a few seconds of the game saving. The Sensors tick is now TECH TAG.
+- The game page's TECH IN THIS GAME card shows the mode badge, the size the
+game renders at, dynamic resolution, Reflex and Ray Reconstruction as set
+in the file, and which file it came from and when it was saved.
+- How it names the mode, most sure first:
+recipes for Silent Hill f, Gears of War: E-Day, Oblivion Remastered and
+Alan Wake 2; words the game writes (Stalker 2, Star Wars Zero Company,
+Exodus and others); the upscaler's own scale or render size (0.667 is
+Quality). A bare number with no recipe is never named, and games that
+don't save it (Ace Combat 8, Phantom Blade Zero) say "mode not shown".
+```
+
+## 2.23
+
+```text
+- Fixed: on some Windows builds the History page showed numbers with the
+digits spread apart (6 2 1 . 4 7). Plain Bahnschrift can come out with
+digits much wider than its letters at some sizes. FrameLens now checks each
+size once and swaps such a font for Bahnschrift SemiBold, everywhere in the
+settings window, not only History.
+- History: each new session notes the upscaler mode the game's settings file
+says ("DLSS Quality"). Where you haven't set a preset, it fills the preset
+box (in green) on the session list and the session page, with a note that
+it came from the game's settings file. A preset you set yourself always
+comes first. The CSV export uses it too.
+```
+
+## 2.24
+
+```text
+- Game settings: each game's page has a FROM THE GAME'S SETTINGS FILE card:
+upscaler and mode, the size it renders at, overall quality (Epic, High...),
+frame limit, V-Sync, window mode, resolution (noted when it's below your
+screen), HDR, low latency (Reflex, Anti-Lag 2, XeLL), ray tracing, path
+tracing, Ray Reconstruction and the DLSS model where the game says.
+- Why it's capped: when the bottleneck reads CAPPED and the frame rate sits at
+the game's own limit or at your refresh rate with V-Sync on, it says so:
+"CAPPED · GAME LIMIT 60" or "CAPPED · V-SYNC". Otherwise plain CAPPED.
+- History: the preset box fills with quality and upscaler where you haven't
+set one, for example "EPIC · DLSS QUALITY".
+- More games understood: Hogwarts Legacy, Cyberpunk 2077 (UserSettings.json),
+Crimson Desert (XML), Remedy's games in any folder (Alan Wake 2, Control
+Resonant), and games keeping settings in Documents\My Games, Documents or
+Saved Games. Limits with an on/off switch, "no limit" written as -1 or
+1000, and targets that aren't limits are all handled.
+- recipes.txt beside FrameLens's exe: a recipe there teaches FrameLens a game
+it doesn't know yet, without a new version. FrameLens only reads it.
+- Settings log (App settings, Backup and restore; off unless you switch it
+on): notes the upscaler, frame generation and display lines found in a
+game's settings file, beside what the frames showed, in a "settings log"
+folder in FrameLens's own folder. REPORT A GAME opens a GitHub issue for you
+to paste a game's log into, so a recipe can be written. Nothing is sent
+unless you paste it yourself.
+- A one-time note on the Games tab says FrameLens now reads games' settings
+files, with MORE leading to the explanation in App settings.
+
+WHAT FRAMELENS READS FROM GAMES' SETTINGS FILES (2.22 and later)
+- To show your upscaler mode and display settings, FrameLens reads each game's
+own settings files in AppData\Local, Documents\My Games, Documents and Saved
+Games, plus a few known places (Remedy, CD Projekt Red, Pearl Abyss).
+- They are read like Notepad: opened for reading and shared, never changed,
+never locked, never sent anywhere. Files kept only in OneDrive's cloud are
+skipped, so nothing is downloaded. Save files and logs are never read.
+- The game itself is never opened: no injection, no memory reading, nothing
+anti-cheat looks for.
+- The settings log, when you switch it on, keeps only upscaler, frame
+generation and display lines. Lines naming a user, account or install (an
+Xbox number, an install ID, an e-mail) are left out before anything is
+written, and paths start at AppData or Documents, without your user name.
+```
+
+## 2.25
+
+```text
+- Checked 2.24 again and fixed:
+- The settings log now does all its work on its own thread, so switching it
+  on can never hold up the overlay or the frame readings.
+- Switching the settings log on gives each game a first entry within a few
+  seconds, rather than waiting for the game to save a change.
+- Paths in the log are shortened safely for user names with any letters.
+- A settings file with an unusual last character can no longer close
+  FrameLens.
+- Searching Documents is limited to 300 folders, so a big folder that
+  happens to share a game's name can't slow anything down.
+- A folder only counts as a game's when its name is close to the game's
+  (not just a short word inside a long one), so another app's settings
+  can't be shown as a game's.
+```
+
+## 2.26
+
+```text
+- Games that keep all their settings in one long line of nested brackets,
+saving each choice as StoredValue (Tales of Kenzera: ZAU, and others built
+the same way), are now read: upscaler and mode ("DLSS_Quality"), frame
+limiter (unless the frame rate is unlocked), V-Sync and the rest. The lists
+of options beside each choice are never mistaken for the choice.
+- The settings log skips long option lists, so its entries stay short.
+- Checked again: every settings file sent so far reads as before.
+```
+
+## 2.27
+
+```text
+- Epic, Xbox and GOG games (and games only seen played) can now show a cover
+picture and system requirements, looked up online:
+1. first from the store the game came from, by its store number: Epic's own
+   catalog copy on your PC (read only), GOG's public games service, or the
+   Microsoft Store catalog;
+2. then Steam's store, by the game's name.
+An exact name is used straight away and labelled "matched by name". A close
+name (an edition or subtitle) asks "Is this the game?" with YES, USE IT and
+NO. NOT THIS GAME clears a wrong match for good and the letters tile returns.
+- Only the game's name or store number is sent, never anything about you or
+your PC. Each game is looked up once and kept in FrameLens's own folder. A
+game not found is looked for again after a week; when offline, a little later.
+- App settings, Backup: "Look up missing pictures and requirements online"
+(on by default) and CLEAR LOOKED UP MATCHES. Pictures also need GAME
+PICTURES set to PC + STEAM ONLINE.
+- Nothing here touches any game: these are web lookups only.
+```
+
+## 2.28
+
+```text
+- Fixed: a game held at your refresh rate by V-Sync (or by Reflex just under
+it) could show "CPU BOUND". Many games wait for the screen inside their own
+CPU work, so the CPU looked busy while it was only waiting, and FrameLens
+judged "steady" from when frames arrived (PresentMon sends them in batches).
+It now judges from each frame's own time and shows CAPPED · V-SYNC,
+CAPPED · V-SYNC (DRIVER), CAPPED · REFLEX 171 or CAPPED · GAME LIMIT 120.
+- V-Sync is now worked out from what really happens, best first: frames above
+the refresh rate (then it's off), NVIDIA Control Panel forcing it (read
+only, through NVIDIA's own interface; can be switched off in App settings,
+Backup), what the game asks Windows for on every frame (from PresentMon),
+the frames held at the refresh rate, and last the game's settings file.
+The game page shows "V-SYNC NOW" while the game runs, and G-Sync as likely
+on when Reflex holds the game just under the refresh rate.
+- Games' settings reading is a beta: BETA tags on the game page and in App
+settings, a "Read games' settings files" switch (off: no game files are
+read), and how many games' modes are read so far. When a mode can't be
+read, its row is hidden and a REPORT A GAME button shows instead.
+- Unity games: settings read from the game's own registry key (found from its
+app.info file), read only. Names, saves and account values are never read.
+- FrameLens looks once a day for a newer version on GitHub and shows a small
+DOWNLOAD note when there is one. About page: switch it off, CHECK NOW, or
+LATER to skip that version. Nothing is downloaded by itself.
+- Online fallback: games installed from Steam but only seen played (like
+Tales of Kenzera: ZAU) are matched from Steam's own files in their folder,
+and a short name like "Zau" now finds "Tales of Kenzera: ZAU" as a close
+match to confirm. Games 2.27 couldn't find are looked for again.
+```
+
+## 2.29
+
+```text
+- Fixed: CAPPED · V-SYNC showed in a game's menus but not in gameplay. In
+gameplay the game's own pace wobbles even though V-Sync still shows a frame
+every refresh, so 2.28's check for an even pace failed. Now a game whose
+frame rate averages your refresh rate (or Reflex's point just under it) over
+two seconds, and is almost never shown faster than one refresh, counts as
+held there, even with lows a few frames lower (say 180 with 1% lows of 176).
+When PresentMon gives how long each frame stayed on screen, that is used, as
+it stays locked to the refresh with V-Sync.
+- Held at the refresh rate now shows CAPPED even with the GPU close to full:
+it can't go faster than the screen, so the cap is what limits it.
+```
+
+## 2.30
+
+```text
+- Sensors tab: the box beside each card's name is outlined in the maker's
+colour for the GPU and CPU (NVIDIA green, Radeon red, Arc light blue, Ryzen
+orange, Intel blue; these never change with the accent), and in the accent
+for cards with no maker. The small bar in front of the name is gone.
+- Frame generation: the frame time shows the time each frame is on screen,
+then the time between the game's own frames: "5.6 · 22.2 ms" at 4x. In the
+compact row, the overlay's FT line, at the end of the compact graph and in
+the tall graph's figures. The graphs themselves are drawn as before.
+- Shorter CAPPED reasons on the overlay (CAPPED · V-SYNC, · REFLEX 171,
+· LIMIT 120), so the panel no longer widens for a moment and takes seconds
+to shrink back. Where V-Sync comes from (the game, the driver, NVIDIA
+Control Panel) is still on the game page. The bottleneck keeps one width.
+- New accent colour: Blue jeans.
+```
+
+## 2.31
+
+```text
+- Fixed: the outline round the box beside each Sensors card's name showed a
+thin gap on some sides when the settings window is drawn larger than its
+design size (as on big screens, or with the Large window size). It is now
+drawn solid and the same thickness on every side at any window size.
+- Fixed: with frame generation on, the compact frame time graph showed the
+frame time twice, and the extra figure took room from the graph. Now its
+one figure beside the graph shows both: "5.6 · 16.7 ms".
+- Fixed: CAPPED · V-SYNC left empty space beside it. The bottleneck now takes
+just the room of what it says, so the panel hugs it when it changes.
+```
+
+## 2.32
+
+```text
+- Compact frame time graph: the figure beside the graph is stacked. With
+frame generation, the time each frame is on screen sits over the time
+between the game's own frames, with a thin line between, using the row's
+height so the graph keeps more of its width. Without it, one figure,
+a little bigger. The room it takes hugs the figures as they change.
+- Compact mode with REAL ticked and frame generation on: the FPS reads
+"150 | 50", the frames shown, a thin divider, then the game's own frames.
+- Frame time figures follow the superscript units setting everywhere,
+including the "6.9 · 27.8 ms" form.
+```
+
+## 2.33
+
+```text
+- Overlay boxes now follow their figures at once in every style and mode:
+they grow the moment a figure needs more room and shrink back half a
+second after it needs less (was up to 10 seconds). Ordinary changes
+(5.4 to 5.9 ms, 132 to 138 FPS) never resize anything, as every digit is
+measured as the widest; the half second only stops a value flicking
+across a boundary (999 and 1000 FPS) from making the box twitch.
+```
+
+## 2.34
+
+```text
+- App settings has a new Game info page with everything FrameLens reads
+about your games: games' settings files (beta) and the settings log,
+NVIDIA Control Panel's V-Sync, game pictures and the online lookups for
+Epic, Xbox and GOG games. Backup and restore is just backup again.
+- Sensors: 1% and 0.1% lows sit indented under FPS, GPU busy and CPU busy
+under Frame time. A reading's options and sub-readings only show while
+it's ticked on, on every card; switching it off also takes them off the
+overlay, and switching it back on brings back what you had ticked.
+- Network (ping, jitter, lost packets) has its own card; System keeps RAM,
+power and the time.
+- Place tab: the frame time graph's panel (in Arrangement) and the thread
+panel's direction and spot (its own card) moved here; their switches stay
+in Sensors, which points to Place.
+- History: the game list shows seven games; game pictures moved to Game
+info, with a line at the foot of the list that opens it. The "community:
+soon" badge is gone until that exists.
+- Look tab: the overlay font note is shorter.
+```
+
+## 2.35
+
+```text
+- Sensors tab: the SSD card sits under CPU and the Cooling card under System
+(Cooling has only three readings, so it fits below System's longer list).
+```
+
+## 2.36
+
+```text
+- Apply asks first: pressing Apply (to a game, to the profile shown, or
+Replace with normal on the Games tab) opens a small pop-up that says which
+games and which profiles it changes and what gets saved, with APPLY and
+DON'T APPLY. Clicking outside it is a no.
+- Fixed: the CPU's thread bars ("each thread") could come away from the
+overlay and stay where it used to be after you moved it to another spot,
+in vertical and horizontal.
+- Glass bubble in compact: with REAL ticked it now shows "144 | 36" and the
+frame generation tag, as the other compact styles do.
+```
+
+## 2.37
+
+```text
+- Fixed: turning on the CPU's thread bars ("each thread") also widened the
+GPU's Util card, and it never shrank back. Readings with the same name in
+different sections (Util, Temp, Power, Clock) shared the room kept for
+their figures; each section now keeps its own, in every style.
+```
+
+## 2.38
+
+```text
+- Light and dark theme for the settings window and dashboard: Look tab,
+Colour card, WINDOW THEME: DARK, LIGHT or FOLLOW WINDOWS (follows your
+Windows light or dark mode, read only). Light is soft grey with white
+cards and near-black text; buttons and ticks keep the accent's bright
+colour, accent and value text get deeper shades so they read on white.
+The title bar follows too. The overlay keeps its own styles, and game
+pictures, the overlay preview and brand colours never change.
+- Start with Windows (App settings, Overlay): FrameLens opens in the tray
+when you sign in, with the overlay on and no settings window. It's a
+shortcut in your own Startup folder, nothing in the registry; untick it
+and the shortcut is deleted. If you move FrameLens, the shortcut follows
+the next time you open it.
+- Tidied: about 410 lines of code nothing used any more were removed (the
+old frame time bar from before 1.48, two layout ideas that were switched
+off, and seven settings that did nothing). Nothing looks or works
+differently; old settings files still load.
+```
+
+## 2.39
+
+```text
+- Sharper small text in the settings window and dashboard:
+- The window's text now uses ClearType smoothing (the overlay keeps its
+  grey smoothing, which its see-through background needs).
+- New font: Barlow, which ships with FrameLens, so the window looks the
+  same on every PC. Body text is at a normal weight instead of
+  Bahnschrift SemiLight, which turned thin at small sizes. FrameLens
+  includes it as "Barlow FL", with arrows and triangles added for its
+  buttons (details in fonts\OFL-Barlow.txt).
+- App settings: "Backup and restore" no longer gets cut short in the list.
+```
+
+## 2.40
+
+```text
+- New overlay font: Barlow Semi Condensed for names and headings, Roboto
+Mono for figures. Clearer at small sizes, the same width as before, so no
+panel changes size, and it matches the settings window's Barlow. It's the
+overlay's own font, used by Glass pill, List, Rings, Graph, No panel,
+Light, Underline, Mini cards and Retro LCD's figures; styles with their
+own fonts (Galaxy, Starship and the rest) look as they did. Anyone on the
+old default moves to it once; a font you picked yourself stays, and
+Chakra Petch is still in the Look tab's font list. Fonts are now saved by
+name.
+- Cooling: each motherboard fan shows on its own under the name HWiNFO
+gives it (CPU, System 2, System 4...; a fan you renamed in HWiNFO keeps
+your name), up to six, instead of "Radiator fans" and an averaged "Case
+fans". Only fans that spin show: empty fan headers are left out, and a fan
+FrameLens has seen spin stays listed at 0 RPM when it rests (zero-RPM
+modes). The pump keeps its own reading. If you had the radiator or case
+fans ticked, all your fans are ticked.
+- The slow fan alert is now "CPU fan slow": it watches the fan HWiNFO calls
+CPU (or, without one, the slowest fan that's spinning), so a case fan
+resting in a zero-RPM mode doesn't raise a false alarm.
+```
+
+## 2.41
+
+```text
+- Fans: only fans that have been detected, named exactly as the tool that
+reports them shows them. No more guessing:
+- The separate Pump reading is gone. A pump HWiNFO lists (say "AIO Pump")
+  shows as a fan under that name, like any other.
+- Without HWiNFO, fans come from AIDA64 (with its shared memory on) or
+  LibreHardwareMonitor (with its web server on), read only, each under
+  that tool's names. The Sources page shows which one is in use.
+- Two devices with the same fan name ("Fan #1" on the board and on a fan
+  hub) each show, with the device's name beside it.
+- Up to eight fans. Graphics card fans stay with the GPU, and fan headers
+  that have never spun are left out.
+- When nothing reports fans, the Cooling card stays empty and says which
+  tools can.
+- The slow fan alert ("A fan slow") watches the slowest fan that's spinning.
+It no longer picks a fan by its name; a fan at 0 RPM may be resting on
+purpose, so a stopped fan doesn't alert.
+```
+
+## 2.42
+
+```text
+- Checked over:
+- Fixed: the Sensors tab's footer counted fan readings that hadn't been
+  detected, so it said more readings needed HWiNFO64 than really did.
+- The footer now says "HWiNFO64 doesn't report ... readings on this PC"
+  when HWiNFO64 is running but doesn't have them, instead of asking you
+  to run it.
+- The slow fan alert only warns near a stall (below 150 RPM, critical
+  below 80): it watches the slowest spinning fan, and quiet fans idle
+  around 300 RPM. The old radiator fan limits no longer carry over.
+- Safer reading of outside data: a settings log starting with an unusual
+  character, a drive or Windows answering with more than asked for, and a
+  process name outside its buffer can no longer close FrameLens.
+- Removed unused code (an old helper kept only for a test) and three
+  one-off debugging switches.
+```
+
+## 2.43
+
+```text
+- Simpler layout. The show/hide key is now set only on the Hotkeys page; the Overlay page names the key and links there.
+- The Numbers page has gone: the units choice (normal or superscript) is now in the Look tab's Text and size card.
+- The game profile ON/OFF switch sits beside the Apply button at the top, instead of in the Now playing bar.
+- The Frame card on Sensors is titled "Frame timing" (the game's name shows once, in the Now playing bar).
+- The Text edge row on the Look tab shows only for the No panel style, where it does something.
+```

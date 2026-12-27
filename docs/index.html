@@ -174,7 +174,7 @@ dialog img{display:block;max-width:96vw;max-height:94vh;border-radius:10px;curso
 <a class="btn main" href="https://github.com/nyessien/FrameLensFPS/releases/latest/download/FrameLensFPS.zip">Download for Windows</a>
 <a class="btn line" href="https://github.com/nyessien/FrameLensFPS">View on GitHub</a>
 </div>
-<p class="small">Version 2.43 · Windows 10 and 11 · about 3 MB · no account, no installer</p>
+<p class="small">Version 2.45 · Windows 10 and 11 · about 3 MB · no account, no installer</p>
 </div>
 <figure class="frame">
 <button type="button" class="pic" data-src="feat/hero.jpg" style="border:0;border-radius:10px"><img src="feat/hero.jpg" alt="Two FrameLens overlays over a game: the Glass style with FPS, lows and frame times, and the Rings style with GPU and CPU readings" width="960" height="640"></button>
@@ -289,7 +289,7 @@ dialog img{display:block;max-width:96vw;max-height:94vh;border-radius:10px;curso
 <div style="display:flex;flex-direction:column;gap:12px;max-width:700px">
 <p class="kick">A look inside</p>
 <h2>The settings window.</h2>
-<p class="small" style="font-size:15px">As it looks on a PC with an RTX 5080 and a Ryzen 7 9800X3D. Game names and pictures are blurred.</p>
+<p class="small" style="font-size:15px">As it looks on a PC with an RTX 5080 and a Ryzen 7 9800X3D. Game pictures are blurred.</p>
 </div>
 <div class="arrows"><button type="button" id="gprev" aria-label="Previous screen">‹</button><button type="button" id="gnext" aria-label="Next screen">›</button></div>
 </div>
@@ -371,7 +371,7 @@ dialog img{display:block;max-width:96vw;max-height:94vh;border-radius:10px;curso
 <a href="https://github.com/nyessien/FrameLensFPS"><b>The repository</b><span>Source code and the readme</span></a>
 <a href="https://github.com/nyessien/FrameLensFPS/releases"><b>Releases</b><span>Every version and what's new</span></a>
 <a href="https://github.com/nyessien/FrameLensFPS/issues"><b>Report a problem</b><span>Or suggest a feature</span></a>
-<a href="https://github.com/nyessien/FrameLensFPS/releases/latest/download/FrameLensFPS.zip"><b>Download 2.43</b><span>The latest zip, straight from GitHub</span></a>
+<a href="https://github.com/nyessien/FrameLensFPS/releases/latest/download/FrameLensFPS.zip"><b>Download 2.45</b><span>The latest zip, straight from GitHub</span></a>
 </div>
 </div>
 </section>
@@ -393,7 +393,7 @@ dialog img{display:block;max-width:96vw;max-height:94vh;border-radius:10px;curso
 </section>
 
 <div class="band">
-<div><h2>Know what you're seeing.</h2><p>Free for Windows 10 and 11 · version 2.43</p></div>
+<div><h2>Know what you're seeing.</h2><p>Free for Windows 10 and 11 · version 2.45</p></div>
 <div class="row">
 <a class="btn light" href="https://github.com/nyessien/FrameLensFPS/releases/latest/download/FrameLensFPS.zip">Download FrameLens FPS</a>
 <a class="btn" style="color:var(--paper);border:1.5px solid #5A5E64;padding:13.5px 24px" href="https://github.com/nyessien/FrameLensFPS/releases">Release notes</a>
@@ -424,13 +424,13 @@ const hw=[
 ];
 document.getElementById('hwrows').innerHTML=hw.map(r=>`<tr>${r.map(c=>`<td>${c}</td>`).join('')}</tr>`).join('');
 const shots=[
- ["sensors","Sensors","tick the readings you want; each one's options sit under it"],
+ ["sensors","Sensors","tick the readings you want; fans named as your sensor tool shows them"],
  ["look","Look","29 styles, colours, font, size and a live preview"],
  ["place","Place","where each section goes, vertical or side by side, which screen"],
  ["history","History","every session of a game, with driver and Windows updates marked"],
  ["games","Games","your games, play time and a settings profile for each"],
  ["alerts","Alerts","limits that suit your PC, marked auto"],
- ["quiet","While gaming","full overlay, a small FPS figure, or nothing until a problem"],
+ ["quiet","When it shows","what shows while you play, and on the desktop, side by side"],
  ["screen","Your screen","refresh rate, VRR range and the frame cap tip"]
 ];
 const strip=document.getElementById('strip');

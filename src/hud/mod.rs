@@ -1258,50 +1258,19 @@ fn source_order_rows(p: &mut P, st: &Settings, sx: f64, oy: f64, rw: f64) -> f64
 }
 
 /// Apps that never count as the game, and every app that has drawn frames.
-fn game_detection_card(p: &mut P, st: &Settings, ed: &Editing, sx: f64, iy: f64, rw: f64, ih: f64) {
+fn game_detection_card(p: &mut P, st: &Settings, ed: &Editing, x0: f64, iy: f64, w0: f64, ih: f64) {
     let np = now_playing();
-    // apps that never count as the game
+    // two tall lists side by side: apps that never count as the game on the
+    // left, every app that has drawn frames on the right
+    let gap = 16.0;
+    let lw = ((w0 - gap) * 0.4).round();
+    let (sx, rw) = (x0, lw);
     p.card(sx, iy, rw, ih, CARD, LINE);
     p.heading(sx + 16.0, iy + 10.0, "APPS THAT NEVER COUNT AS THE GAME");
     p.text(sx + 16.0, iy + 28.0, rw - 32.0, 18.0, "Click one to take it off. Chrome over the game keeps the game.",
            Face::Medium, 11.0, MUTED, LEFT);
-    // lay the chips out in rows, then show three rows at a time
-    let mut rows_of: Vec<Vec<(String, f64)>> = vec![Vec::new()];
-    let mut cx = sx + 16.0;
-    for e in &st.ignore {
-        let w = p.width(e, Face::Medium, 12.0) + 34.0;
-        if cx + w > sx + rw - 24.0 && !rows_of.last().unwrap().is_empty() {
-            rows_of.push(Vec::new());
-            cx = sx + 16.0;
-        }
-        rows_of.last_mut().unwrap().push((e.clone(), w));
-        cx += w + 6.0;
-    }
-    const IGN_ROWS: usize = 3;
-    let first_row = IGN_FIRST.load(std::sync::atomic::Ordering::Relaxed).min(rows_of.len().saturating_sub(IGN_ROWS));
-    IGN_FIRST.store(first_row, std::sync::atomic::Ordering::Relaxed);
-    if rows_of.len() > IGN_ROWS {
-        p.text(sx + rw - 210.0, iy + 8.0, 120.0, 20.0, &format!("{} apps", st.ignore.len()), Face::Medium, 11.0, FAINT, RIGHT);
-        p.button(sx + rw - 78.0, iy + 8.0, 28.0, 20.0, "\u{25b2}", false, 10.0, Act::IgnScroll(-1));
-        p.button(sx + rw - 46.0, iy + 8.0, 28.0, 20.0, "\u{25bc}", false, 10.0, Act::IgnScroll(1));
-    }
-    let cy0 = iy + 54.0;
-    for (ri, row) in rows_of.iter().skip(first_row).take(IGN_ROWS).enumerate() {
-        let cy = cy0 + ri as f64 * 30.0;
-        let mut cx = sx + 16.0;
-        for (e, w) in row {
-            p.fill(cx, cy, *w, 24.0, 0x161D26);
-            p.border(cx, cy, *w, 24.0, LINE);
-            p.text(cx + 8.0, cy, w - 26.0, 24.0, e, Face::Medium, 12.0, TEXT, LEFT);
-            p.text(cx + w - 20.0, cy, 14.0, 24.0, "\u{d7}", Face::Bold, 13.0, MUTED, CENTRE);
-            p.hit(cx, cy, *w, 24.0, Act::Unignore(e.clone()));
-            cx += w + 6.0;
-        }
-    }
-    let shown_rows = rows_of.len().min(IGN_ROWS).max(1) as f64;
-    p.wheel(sx, cy0, rw, shown_rows * 30.0, Act::IgnScroll(1), 30.0);
-    p.scrollbar(sx + rw - 8.0, cy0, shown_rows * 30.0 - 6.0, first_row, IGN_ROWS, rows_of.len());
-    let ey = cy0 + (shown_rows - 1.0) * 30.0 + 34.0;
+    // add one: at the top
+    let ey = iy + 54.0;
     let editing = if let Editing::Ignore(t) = ed { Some(t.clone()) } else { None };
     p.fill(sx + 16.0, ey, rw - 110.0, 30.0, 0x0A0D11);
     p.border(sx + 16.0, ey, rw - 110.0, 30.0, if editing.is_some() { lime() } else { LINE2 });
@@ -1311,16 +1280,34 @@ fn game_detection_card(p: &mut P, st: &Settings, ed: &Editing, sx: f64, iy: f64,
     }
     p.hit(sx + 16.0, ey, rw - 110.0, 30.0, Act::EditIgnore);
     p.button(sx + rw - 86.0, ey, 70.0, 30.0, "ADD", true, 12.0, Act::AddIgnore);
+    // the list, one app to a row, as many rows as the card holds
+    let irow = 34.0;
+    let itop = ey + 44.0;
+    let irows = (((iy + ih - 8.0) - itop) / irow).floor().max(1.0) as usize;
+    let first_row = IGN_FIRST.load(std::sync::atomic::Ordering::Relaxed).min(st.ignore.len().saturating_sub(irows));
+    IGN_FIRST.store(first_row, std::sync::atomic::Ordering::Relaxed);
+    p.text(sx + rw - 140.0, iy + 8.0, 124.0, 20.0, &format!("{} apps", st.ignore.len()), Face::Medium, 11.0, FAINT, RIGHT);
+    for (ri, e) in st.ignore.iter().skip(first_row).take(irows).enumerate() {
+        let ry = itop + ri as f64 * irow;
+        p.fill(sx + 1.0, ry, rw - 2.0, 1.0, LINE3);
+        p.text(sx + 16.0, ry, rw - 70.0, irow, e, Face::Mono, 13.0, TEXT, LEFT);
+        p.text(sx + rw - 40.0, ry, 20.0, irow, "\u{d7}", Face::Bold, 14.0, MUTED, CENTRE);
+        p.hit(sx + 8.0, ry, rw - 16.0, irow, Act::Unignore(e.clone()));
+    }
+    p.wheel(sx, itop, rw, irows as f64 * irow, Act::IgnScroll(1), irow);
+    p.scrollbar(sx + rw - 8.0, itop + 2.0, irows as f64 * irow - 4.0, first_row, irows, st.ignore.len());
+    // the right-hand list
+    let (sx, rw) = (x0 + lw + gap, w0 - lw - gap);
+    p.card(sx, iy, rw, ih, CARD, LINE);
+    let ly = iy;
     // every app that has drawn frames, kept after it stops, each with Ignore
-    let ly = ey + 44.0;
-    p.fill(sx + 1.0, ly, rw - 2.0, 1.0, LINE);
-    p.heading(sx + 16.0, ly + 8.0, "APPS THAT HAVE DRAWN FRAMES");
+    p.heading(sx + 16.0, ly + 10.0, "APPS THAT HAVE DRAWN FRAMES");
     let game_exe = np.exe.to_ascii_lowercase();
     let live = crate::frames::active_apps();
     let all = crate::apps::list();
     let hist: Vec<String> = history::games().iter().map(|g| g.key.clone()).collect();
     let row_h = 40.0;
-    let top = ly + 32.0;
+    let top = ly + 40.0;
     let rows = (((iy + ih - 6.0) - top) / row_h).floor().max(1.0) as usize;
     let first = APPS_FIRST.load(std::sync::atomic::Ordering::Relaxed).min(all.len().saturating_sub(rows));
     let mut hx = sx + rw - 16.0;
@@ -1481,6 +1468,11 @@ fn win_fit(_resize: bool) {
         SetWindowPos(h, null_mut(), x, y, w, wh, SWP_NOZORDER | SWP_NOACTIVATE);
     }
     redraw();
+}
+
+thread_local! {
+    /// How far the App settings page is scrolled, so its sidebar can stay put.
+    static APP_SCROLL: std::cell::Cell<f64> = const { std::cell::Cell::new(0.0) };
 }
 
 /// How far down the window is scrolled (pixels).
@@ -1696,7 +1688,12 @@ fn render_tab(ui: &mut Ui) {
             3 | 4 => {}
             5 => tab_history(&mut p, &ui.edit),
             6 => tab_bench(&mut p, &st, &ui.edit),
-            APP_TAB => tab_app(&mut p, &st, &ui.edit),
+            APP_TAB => {
+                // the sidebar stays put while the page beside it scrolls
+                let max_scroll = (ui.tab_h[tab] + 16.0 - BOTTOM).max(0.0);
+                APP_SCROLL.with(|c| c.set(if tall { ui.scroll[tab].clamp(0.0, max_scroll) } else { 0.0 }));
+                tab_app(&mut p, &st, &ui.edit)
+            }
             _ => tab_games(&mut p, &st),
         };
         PROFILE_INK.with(|c| c.set(None));

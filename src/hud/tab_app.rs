@@ -6,8 +6,10 @@ pub(super) fn tab_app(p: &mut P, st: &Settings, ed: &Editing) {
     // pages that joined others: Numbers (6) went to the Look tab, On the
     // desktop (2) joined While gaming (1), Game info (10) joined Game detection (9)
     let page = match APP_PAGE.load(std::sync::atomic::Ordering::Relaxed) { 6 => 0, 2 => 1, 10 => 9, n => n };
-    // the column
-    let (cx, cy, cw) = (32.0, 116.0, 250.0);
+    // the column: it doesn't scroll (it's never longer than the window);
+    // only the page beside it does
+    let maxy_before = p.maxy;
+    let (cx, cy, cw) = (32.0, 116.0 + APP_SCROLL.with(|c| c.get()), 250.0);
     p.fill(cx, cy, cw, 800.0, CARD);
     p.border(cx, cy, cw, 800.0, LINE);
     let gm = st.game_mode.clamp(0, 3) as usize;
@@ -64,6 +66,8 @@ pub(super) fn tab_app(p: &mut P, st: &Settings, ed: &Editing) {
         p.hit(cx + 8.0, y, cw - 16.0, 40.0, Act::AppPage(*id));
         y += 42.0;
     }
+    // the column doesn't count towards how long the page is
+    p.maxy = maxy_before;
     // the page beside it
     let (x, w) = (cx + cw + 24.0, 1568.0 - (cx + cw + 24.0));
     let (title, desc) = match page {
@@ -472,8 +476,8 @@ pub(super) fn tab_app(p: &mut P, st: &Settings, ed: &Editing) {
             y += 32.0;
             p.text(x, y, w, 20.0, "RECOGNISING THE GAME", Face::Bold, 11.5, lime(), LEFT);
             y += 26.0;
-            game_detection_card(p, st, ed, x, y, w, 330.0);
-            y += 348.0;
+            game_detection_card(p, st, ed, x, y, w, 560.0);
+            y += 578.0;
             p.text(x, y, 300.0, 20.0, "READING ABOUT THE GAME", Face::Bold, 11.5, lime(), LEFT);
             y += 26.0;
             let x = x;

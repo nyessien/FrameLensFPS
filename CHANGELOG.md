@@ -2245,3 +2245,10 @@ purpose, so a stopped fan doesn't alert.
 - Games: the list is bigger and easier to read (titles, details, tech tags, dates, play time, profile and OPEN).
 - Look: the style tiles open on ALL; pick a group to narrow it down.
 ```
+
+## 2.56
+
+```text
+- App settings: the sidebar stays put; only the page beside it scrolls.
+- App settings, Games: apps that never count as the game and apps that have drawn frames sit side by side, each a tall list, so more of both show at once.
+```

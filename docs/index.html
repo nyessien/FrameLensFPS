@@ -4,6 +4,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>FrameLens FPS · see how your game really feels</title>
+<link rel="icon" type="image/png" href="favicon.png">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
 <meta name="description" content="FrameLens FPS is a free FPS overlay for Windows: frame times, 1% lows, real FPS under frame generation, temperatures, ping and stutter causes, without touching your game.">
 <meta name="author" content="Nyeneime Ibokessien">
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -33,8 +35,7 @@ p{margin:0}
 /* nav */
 nav{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:14px;padding:24px 0;border-bottom:1px solid var(--line)}
 .brand{display:flex;align-items:center;gap:12px;text-decoration:none;color:var(--ink)}
-.brand i{width:32px;height:32px;border-radius:50%;border:2px solid var(--ink);display:grid;place-items:center}
-.brand i::after{content:"";width:11px;height:11px;border-radius:50%;background:var(--green)}
+.brand img{width:36px;height:36px;display:block}
 .brand b{font-family:Fraunces,Georgia,serif;font-size:22px;font-weight:600}
 .links{display:flex;flex-wrap:wrap;align-items:center;gap:6px 24px;font-size:15px}
 .links a{color:var(--soft);text-decoration:none}.links a:hover{color:var(--ink)}
@@ -153,7 +154,7 @@ dialog img{display:block;max-width:96vw;max-height:94vh;border-radius:10px;curso
 <div class="wrap">
 
 <nav aria-label="Main">
-<a class="brand" href="#top" aria-label="FrameLens FPS, home"><i></i><b>FrameLens</b></a>
+<a class="brand" href="#top" aria-label="FrameLens FPS, home"><img src="logo.png" alt="" width="36" height="36"><b>FrameLens</b></a>
 <div class="links">
 <a href="#features">Features</a>
 <a href="#screens">Screens</a>

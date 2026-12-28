@@ -61,6 +61,34 @@ pub(super) fn run_act_on(act: Act) {
             BENCH_PICK.lock().unwrap().clear();
             UI.with(|u| u.borrow_mut().tab = 6);
         }
+        Act::Drop(id) => {
+            let mut o = DROP_OPEN.lock().unwrap();
+            *o = if *o == Some(id) { None } else { Some(id) };
+        }
+        Act::DropClose => *DROP_OPEN.lock().unwrap() = None,
+        Act::UpdateInstall => crate::update::install(),
+        Act::UpdateRestart => crate::update::restart(),
+        Act::ShowUnavail(k) => UNAVAIL_SHOW.lock().unwrap().push(k),
+        Act::GroupTick(g) => {
+            // on: off, remembering what was ticked; off: back to that (or its first)
+            let ms = members(g);
+            let cur = settings::get();
+            let ticked: Vec<usize> = ms.iter().copied().filter(|&i| cur.on[i]).collect();
+            let mut keep = GROUP_KEEP.lock().unwrap();
+            if !ticked.is_empty() {
+                keep.retain(|k| k.0 != g);
+                keep.push((g, ticked));
+                settings::update(|s| for &i in &ms { s.on[i] = false });
+                *DROP_OPEN.lock().unwrap() = None;
+            } else {
+                let back = keep.iter().find(|k| k.0 == g).map(|k| k.1.clone()).filter(|v| !v.is_empty())
+                    .unwrap_or_else(|| ms.first().copied().into_iter().collect());
+                settings::update(|s| for &i in &back { s.on[i] = true });
+                if let Some(&i) = back.first() {
+                    *KEEP_IN_VIEW.lock().unwrap() = Some(i);
+                }
+            }
+        }
         Act::Metric(i) => {
             settings::update(|s| s.on[i] = !s.on[i]);
             // a reading that grows its options when ticked stays in view

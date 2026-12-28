@@ -2149,3 +2149,30 @@ purpose, so a stopped fan doesn't alert.
 - The test switches used while building FrameLens are no longer inside the release app.
 - Under the hood: the settings window and overlay code are split into smaller files. Nothing changes in how the app works.
 ```
+
+## 2.46
+
+```text
+- Four new overlay styles, making 33.
+- Forgeplate (Fun): worn bronze plate with clipped corners, a brushed grain, brass rivets, stencil headings and amber figures; a hazard stripe across the top when a reading in it is critical.
+- A new Textiles group, each style drawn from one cloth tradition, with the pattern along the top and down the side and the readings on a plain dark plate:
+  Kente (Ghana): woven gold, green, red and black.
+  Adire (Nigeria): indigo with pale resist-dye rings and zigzags.
+  Bogolan (Mali): mud brown with cream painted marks.
+- All four work with Compact (a thin pattern band along the bottom), Mix by section, and the Glass, Clear and Solid backgrounds.
+```
+
+## 2.47
+
+```text
+- One-click updates. When a newer FrameLens is out, UPDATE NOW (in the header, or App settings, About) downloads it from FrameLens's own GitHub releases, checks it against the release's SHA-256 checksum file, and puts it in place; RESTART NOW starts it. Only FrameLens's own exe in its own folder changes; settings, history and profiles stay. A download that doesn't match its checksum is never used.
+- Sensors: readings with options have one small button beside the name saying what's chosen ("GB + %", "AUTO", "HOTSPOT + 2 MORE"); click it for the choices. Versions of one reading share a row: GPU temperatures, GPU power, GPU clocks, CPU utilisation (with busiest thread and clock), RAM (with temperature, read and write) and SSD speed. Thread panel, frame pacing panel, free space and CPU power draw keep their own rows.
+- Sensors: every ticked reading shows its figures in labelled cells that hug them, beside the name when they fit, otherwise in a strip underneath.
+- Sensors: a card where nothing works on this PC (and nothing is ticked) folds to its title, with "show" to open it anyway.
+- Window theme moved to App settings, About ("This window").
+- Look: only the styles that can't go compact are marked (1 LINE), instead of a C on nearly every tile.
+- Place: Distance from the edge and Fine nudge are one Fine position card, with a reset for the nudge; the thread and frame pacing panels fold to one line while they're off.
+- Dashboard is now the last tab.
+- Games: Your normal settings is one slim row.
+- Benchmark bars: measures sit in four groups (FPS, Smoothness, Power, Heat).
+```

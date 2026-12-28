@@ -25,12 +25,12 @@ Nothing is sent anywhere: no account, no tracking.
 - Benchmark runs (Ctrl + Shift + B), compared as numbers, bars or frame times
 - Game history, per-game profiles, and alerts with limits that suit each PC
 - Graphics card power cables found by themselves (16-pin, 8-pin or 6-pin), and whole PC power from your own idle figure
-- 29 overlay styles, vertical or horizontal, on the game screen or a second screen
+- 33 overlay styles, vertical or horizontal, on the game screen or a second screen
 - NVIDIA, AMD and Intel graphics and CPUs; laptops with two graphics chips; handhelds
 
 ## Install
 
-1. Download `FrameLensFPS.zip` from [Releases](https://github.com/nyessien/FrameLensFPS/releases) and unzip it.
+1. Download `FrameLensFPSSetup.exe` from [Releases](https://github.com/nyessien/FrameLensFPS/releases) and run it (it installs for you only, no admin rights needed for the install). Or download the portable `FrameLensFPS.zip` and unzip it anywhere.
 2. Run `FrameLens FPS.exe`. It asks for administrator rights, because Windows only lets PresentMon read frame timing with them.
 3. Start a game.
 
@@ -49,7 +49,9 @@ cargo build --release --target x86_64-pc-windows-gnu
 
 The app is `target/x86_64-pc-windows-gnu/release/framelensfps.exe`.
 
-Test builds add `--features testhooks`, which turns on the `FLFPS_` test switches (fake readings, opening on a given tab and so on). Release builds leave it off, so the app never reads them. Put `PresentMon-2.6.1-x64.exe` from [PresentMon's releases](https://github.com/GameTechDev/PresentMon/releases) next to it.
+Test builds add `--features testhooks`, which turns on the `FLFPS_` test switches (fake readings, opening on a given tab and so on). Release builds leave it off, so the app never reads them.
+
+Each release carries three files: `FrameLensFPS.zip`, `FrameLensFPSSetup.exe` (built with NSIS from `installer/FrameLensFPS.nsi`) and `FrameLensFPS.sha256`, the zip's SHA-256. The app's one-click update only installs a zip that matches that checksum. Put `PresentMon-2.6.1-x64.exe` from [PresentMon's releases](https://github.com/GameTechDev/PresentMon/releases) next to it.
 
 ## Using FrameLens in a video?
 

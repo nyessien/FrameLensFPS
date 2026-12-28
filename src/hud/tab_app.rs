@@ -598,13 +598,28 @@ pub(super) fn tab_app(p: &mut P, st: &Settings, ed: &Editing) {
             p.tick(x + 16.0, y + 216.0, 18.0, st.update_check);
             p.text(x + 44.0, y + 214.0, 420.0, 22.0, "Look for a newer version once a day", Face::Semi, 13.0, TEXT, LEFT);
             p.hit(x + 12.0, y + 210.0, 330.0, 30.0, Act::UpdateCheck);
-            match crate::update::newer() {
-                Some((v, _)) => {
-                    p.text(x + 420.0, y + 214.0, 200.0, 22.0, &format!("{v} is out"), Face::Bold, 13.0, lime(), LEFT);
-                    p.button(x + w - 316.0, y + 210.0, 170.0, 30.0, "DOWNLOAD PAGE", true, 11.0, Act::UpdateGet);
-                    p.button(x + w - 136.0, y + 210.0, 120.0, 30.0, "LATER", false, 11.0, Act::UpdateLater);
+            // a newer version: one click fetches it from GitHub, checks it and
+            // puts it in place; then RESTART NOW
+            let ph = crate::update::phase();
+            match (crate::update::newer(), ph) {
+                (_, crate::update::Phase::Ready(v)) => {
+                    p.text(x + 400.0, y + 214.0, 360.0, 22.0, &format!("{v} is in place: restart to use it"), Face::Bold, 13.0, lime(), LEFT);
+                    p.button(x + w - 166.0, y + 210.0, 150.0, 30.0, "RESTART NOW", true, 11.0, Act::UpdateRestart);
                 }
-                None => {
+                (_, crate::update::Phase::Busy(t)) => {
+                    p.text(x + 400.0, y + 214.0, w - 420.0, 22.0, &t, Face::Semi, 12.5, lime(), LEFT);
+                }
+                (Some((v, _)), ph) => {
+                    let failed = if let crate::update::Phase::Failed(e) = ph { Some(e) } else { None };
+                    match &failed {
+                        Some(e) => p.text(x + 400.0, y + 214.0, w - 900.0, 22.0, e, Face::Medium, 11.5, 0xF2A65A, LEFT),
+                        None => p.text(x + 400.0, y + 214.0, 200.0, 22.0, &format!("{v} is out"), Face::Bold, 13.0, lime(), LEFT),
+                    }
+                    p.button(x + w - 470.0, y + 210.0, 150.0, 30.0, if failed.is_some() { "TRY AGAIN" } else { "UPDATE NOW" }, true, 11.0, Act::UpdateInstall);
+                    p.button(x + w - 314.0, y + 210.0, 170.0, 30.0, "DOWNLOAD PAGE", false, 11.0, Act::UpdateGet);
+                    p.button(x + w - 138.0, y + 210.0, 122.0, 30.0, "LATER", false, 11.0, Act::UpdateLater);
+                }
+                (None, _) => {
                     let t = crate::update::status();
                     p.text(x + 400.0, y + 214.0, w - 580.0, 22.0, &t, Face::Medium, 11.5, FAINT, LEFT);
                     p.button(x + w - 156.0, y + 210.0, 140.0, 30.0, "CHECK NOW", false, 11.0, Act::UpdateNow);
@@ -627,8 +642,20 @@ pub(super) fn tab_app(p: &mut P, st: &Settings, ed: &Editing) {
                    Face::Medium, 11.5, FAINT, LEFT);
             p.text(x + 16.0, y + 172.0, w - 32.0, 20.0, "FrameLens is open source under the MIT License: github.com/nyessien/FrameLensFPS",
                    Face::Medium, 11.5, FAINT, LEFT);
-            // what FrameLens itself uses, live
+            // this window's own look (the overlay keeps its styles)
             let y = y + 276.0;
+            card(p, y, 58.0);
+            p.text(x + 16.0, y, 260.0, 58.0, "This window", Face::Bold, 15.5, TEXT, LEFT);
+            p.text(x + 150.0, y, 120.0, 58.0, "Theme", Face::Semi, 13.0, MUTED, LEFT);
+            let ui_t = settings::get_normal().ui_theme;
+            let mut bx = x + 220.0;
+            for (j, l) in ["DARK", "LIGHT", "FOLLOW WINDOWS"].iter().enumerate() {
+                let bw = p.width(l, Face::Semi, 10.5) + 34.0;
+                p.button(bx, y + 14.0, bw, 30.0, l, ui_t == j as i32, 10.5, Act::UiTheme(j as i32));
+                bx += bw + 6.0;
+            }
+            // what FrameLens itself uses, live
+            let y = y + 72.0;
             card(p, y, 318.0);
             p.text(x + 16.0, y + 12.0, 400.0, 24.0, "What FrameLens uses", Face::Bold, 15.5, TEXT, LEFT);
             p.text(x + w - 316.0, y + 12.0, 300.0, 24.0, "live \u{b7} the last 60 seconds", Face::Medium, 12.0, MUTED, RIGHT);

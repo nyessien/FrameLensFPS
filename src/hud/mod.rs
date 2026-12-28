@@ -278,6 +278,18 @@ enum Act {
     BenchRunScroll(i32),
     EditBenchSearch,
     Nothing,
+    /// open or close a reading's list of options on Sensors
+    Drop(&'static str),
+    /// close the open list (a click anywhere else)
+    DropClose,
+    /// download, check and put the newer version in place
+    UpdateInstall,
+    /// start the newer version and close this one
+    UpdateRestart,
+    /// open a Sensors card that has nothing working on this PC
+    ShowUnavail(&'static str),
+    /// a group's tick on Sensors: all of its readings on or off
+    GroupTick(&'static str),
     GameOpen(String),
     GameBack,
     GameMake(String),
@@ -725,6 +737,14 @@ fn header(p: &mut P, tab: u8) {
     let title = if open { "APP SETTINGS" } else { TITLES[tab as usize] };
     p.text(154.0, 46.0, 700.0, 42.0, title, Face::Bold, 34.0, TEXT, LEFT);
     let mut x = 1568.0;
+    // the dashboard is the last tab (it opens in its own window)
+    if settings::get_normal().dash {
+        let l = "DASHBOARD";
+        let w = p.width(l, Face::Semi, 13.0) + 30.0;
+        x -= w;
+        p.button(x, 56.0, w, 34.0, l, dash_is_open(), 13.0, Act::DashOpen);
+        x -= 4.0;
+    }
     for i in (0..TABS.len()).rev() {
         // Alerts and Sources live in App settings now
         if i == 3 || i == 4 {
@@ -736,20 +756,19 @@ fn header(p: &mut P, tab: u8) {
         x -= 4.0;
     }
     let _ = x;
-    if settings::get_normal().dash {
-        // beside the page title, well away from the tabs
-        let l = "DASHBOARD";
-        let w = p.width(l, Face::Semi, 12.0) + 26.0;
-        let tx = 154.0 + p.width(title, Face::Bold, 34.0) + 22.0;
-        p.button(tx, 53.0, w, 30.0, l, dash_is_open(), 12.0, Act::DashOpen);
-    }
-    // a newer FrameLens is out: a small lime note under the title
-    if let Some((v, _)) = crate::update::newer() {
-        let l = format!("FRAMELENS {v} IS OUT \u{b7} DOWNLOAD");
+
+    // a newer FrameLens is out: a small lime note above the title, one click
+    // to update (or to restart once it's in place)
+    let note = match crate::update::phase() {
+        crate::update::Phase::Ready(v) => Some((format!("FRAMELENS {v} IS READY \u{b7} RESTART"), Act::UpdateRestart)),
+        crate::update::Phase::Busy(t) => Some((t.to_uppercase(), Act::Nothing)),
+        _ => crate::update::newer().map(|(v, _)| (format!("FRAMELENS {v} IS OUT \u{b7} UPDATE NOW"), Act::UpdateInstall)),
+    };
+    if let Some((l, a)) = note {
         let w = p.width(&l, Face::Bold, 10.5) + 20.0;
         p.fill(154.0 + 260.0, 24.0, w, 22.0, lime());
         p.text(154.0 + 260.0, 24.0, w, 22.0, &l, Face::Bold, 10.5, 0x07090C, CENTRE);
-        p.hit(154.0 + 260.0, 24.0, w, 22.0, Act::UpdateGet);
+        p.hit(154.0 + 260.0, 24.0, w, 22.0, a);
     }
     p.fill(32.0, 100.0, 1536.0, 1.0, LINE);
     // Sensors, Look and Place show your normal settings: save them to a game
@@ -2456,6 +2475,11 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
         WM_KEYDOWN | WM_SYSKEYDOWN => {
             let vk = wp as u32;
             let editing = UI.with(|u| u.borrow().edit.clone());
+            // Esc closes an open list of options on Sensors
+            if vk == VK_ESCAPE as u32 && editing == Editing::None && DROP_OPEN.lock().unwrap().take().is_some() {
+                redraw();
+                return 0;
+            }
             // Esc closes the benchmark's bigger view
             if vk == VK_ESCAPE as u32 && editing == Editing::None
                 && (BENCH_BIG.swap(false, std::sync::atomic::Ordering::Relaxed) | LOOK_BIG.swap(false, std::sync::atomic::Ordering::Relaxed)) {
@@ -2590,6 +2614,17 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
     }
 }
 
+/// The settings window (it owns the tray icon: closing it ends FrameLens).
+static MAIN_H: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+
+/// End FrameLens as Exit in the tray does (on the window's own thread).
+pub fn quit() {
+    let h = MAIN_H.load(std::sync::atomic::Ordering::Relaxed);
+    if h != 0 {
+        unsafe { DestroyWindow(h as HWND) };
+    }
+}
+
 pub fn run() {
     unsafe {
         let (k, view_h) = win_k(null_mut());
@@ -2630,6 +2665,7 @@ pub fn run() {
         let h = CreateWindowExW(0, cls.as_ptr(), wide(&format!("{APP} {VERSION}")).as_ptr(), style,
                                 CW_USEDEFAULT, CW_USEDEFAULT, r.right - r.left, r.bottom - r.top,
                                 null_mut(), null_mut(), inst, null());
+        MAIN_H.store(h as isize, std::sync::atomic::Ordering::Relaxed);
         // the title bar matches the window's theme
         tc_title(h, ui_light());
         // started with Windows: straight to the tray, the overlay running
@@ -3532,18 +3568,24 @@ fn games_list(p: &mut P, st: &Settings, games: &[crate::games::Game]) {
     };
     p.text(800.0, 106.0, 1568.0 - bw - 812.0, 28.0, &note, Face::Medium, 11.5, FAINT, RIGHT);
     // your normal settings
+    // one slim row: what the Sensors, Look and Place tabs show (saving a
+    // game profile never changes them)
     let (x, y, w) = (32.0, 142.0, 1536.0);
-    p.card(x, y, w, 150.0, CARD, lime());
-    mini_screen(p, x + 16.0, y + 16.0, 280.0, st, ("", 0));
-    let tx = x + 320.0;
-    p.text(tx, y + 16.0, 600.0, 16.0, "YOUR NORMAL SETTINGS", Face::Bold, 11.0, lime(), LEFT);
-    p.text(tx, y + 34.0, 900.0, 24.0, "Every game without a profile, and any game switched to normal settings", Face::Bold, 16.0, TEXT, LEFT);
-    p.text(tx, y + 60.0, 1180.0, 18.0, "What the Sensors, Look and Place tabs show. Saving a game profile never changes them.",
-           Face::Medium, 12.5, MUTED, LEFT);
-    chips(p, tx, y + 92.0, x + w - 16.0, &summary_chips(st));
+    let ch = 64.0;
+    p.card(x, y, w, ch, CARD, lime());
+    let mh = mini_screen(p, x + 12.0, y + 10.0, 80.0, st, ("", 0));
+    let _ = mh;
+    let tx = x + 108.0;
+    p.text(tx, y + 12.0, 600.0, 16.0, "YOUR NORMAL SETTINGS", Face::Bold, 11.0, lime(), LEFT);
+    let line = "Every game without a profile, and any switched to normal settings";
+    p.text(tx, y + 30.0, 700.0, 22.0, line, Face::Bold, 14.0, TEXT, LEFT);
+    let chip_list = summary_chips(st);
+    let cw_: f64 = chip_list.iter().map(|c| p.width(c, Face::Semi, 11.5) + 18.0 + 6.0).sum();
+    let cx = (x + w - 16.0 - cw_).max(tx + p.width(line, Face::Bold, 14.0) + 24.0);
+    chips(p, cx, y + 20.0, x + w - 16.0, &chip_list);
 
     // the games
-    let mut yy = y + 150.0 + 24.0;
+    let mut yy = y + ch + 24.0;
     let head = if games.is_empty() && crate::games::scanning() { "LOOKING FOR GAMES\u{2026}".to_string() }
         else { format!("GAMES \u{b7} {} \u{b7} {} WITH A PROFILE", games.len(), list.len()) };
     p.text(32.0, yy, 800.0, 20.0, &head, Face::Bold, 12.0, TEXT, LEFT);

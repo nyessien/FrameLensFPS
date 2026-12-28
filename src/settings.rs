@@ -92,14 +92,15 @@ pub fn metric(key: &str) -> usize {
 }
 
 /// The overlay styles: A glass pill, B list, C rings, D bars, E graph, F no panel.
-pub const STYLES: [&str; 36] = ["Glass pill", "List", "Rings", "Bars", "Graph", "No panel",
+pub const STYLES: [&str; 40] = ["Glass pill", "List", "Rings", "Bars", "Graph", "No panel",
                                 "Retro LCD", "Light", "Underline",
                                 "Sci-fi", "Horror", "Cartoon", "Arcade", "Military",
                                 "Glass compact", "Glass bubble", "Starship", "Galaxy",
                                 "Rev counter", "Steering wheel", "Sector colours",
                                 "Mini cards", "Hull plate", "Hologram", "Cockpit HUD", "Retro shuttle", "E-ink",
                                 "Slate card", "Accent line", "Moonbase", "Comic", "Rally", "Night endurance",
-                                "Lens", "Stained glass", "Rain"];
+                                "Lens", "Stained glass", "Rain",
+                                "Forgeplate", "Kente", "Adire", "B\u{f2}g\u{f2}lan"];
 
 /// Removed styles keep their numbers, so saved numbers keep meaning the same
 /// styles; a removed one is swapped for its nearest kept style.
@@ -117,12 +118,13 @@ pub fn replace_gone(style: i32) -> i32 {
 }
 
 /// The Look tab's groups of styles, in the order their tiles show.
-pub const STYLE_GROUPS: [(&str, &[i32]); 5] = [
+pub const STYLE_GROUPS: [(&str, &[i32]); 6] = [
     ("CLEAN", &[1, 2, 4, 8, 7, 5, 21, 26, 27, 28]),
     ("GLASS", &[0, 15, 33, 34, 35]),
     ("SPACE", &[9, 16, 17, 29]),
-    ("FUN", &[6, 12, 11, 10, 13, 30]),
+    ("FUN", &[6, 12, 11, 10, 13, 36, 30]),
     ("RACING", &[19, 20, 31, 32]),
+    ("TEXTILES", &[37, 38, 39]),
 ];
 
 /// Every style the Look tab offers, group by group.
@@ -148,7 +150,7 @@ pub fn style_letter(style: i32) -> String {
 
 /// The styles the Compact button squeezes into one slim line.
 pub fn compactable(style: i32) -> bool {
-    matches!(style, 1 | 5..=13 | 15 | 16 | 17 | 19 | 20 | 21 | 26..=35)
+    matches!(style, 1 | 5..=13 | 15 | 16 | 17 | 19 | 20 | 21 | 26..=39)
 }
 
 /// Style numbers saved before 1.31, when Drama (12) and Medieval (13) were

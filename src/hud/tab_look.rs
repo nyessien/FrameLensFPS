@@ -65,10 +65,12 @@ pub(super) fn tab_look(p: &mut P, st: &Settings) {
         p.fill(x + 6.0, y + 6.0, 16.0, 16.0, if chosen { lime() } else { 0x2A3440 });
         p.text(x + 6.0, y + 6.0, 16.0, 16.0, &letter, Face::Bold, 10.0, if chosen { ink() } else { TEXT }, CENTRE);
         p.text(x + 4.0, y + 39.0, tw_ - 8.0, 16.0, &STYLES[sv].to_uppercase(), Face::Bold, 10.0, if chosen { lime() } else { TEXT }, CENTRE);
-        if settings::compactable(sv as i32) && !comb {
-            let on = st.compact;
-            p.fill(x + tw_ - 22.0, y + 6.0, 16.0, 16.0, if on { lime() } else { 0x2A3440 });
-            p.text(x + tw_ - 22.0, y + 6.0, 16.0, 16.0, "C", Face::Bold, 10.0, if on { ink() } else { MUTED }, CENTRE);
+        if !settings::compactable(sv as i32) && !comb {
+            // only the few that can't go compact are marked
+            let t = "1 LINE";
+            let tw = p.width(t, Face::Bold, 8.5) + 8.0;
+            p.fill(x + tw_ - 6.0 - tw, y + 6.0, tw, 14.0, 0x2A3440);
+            p.text(x + tw_ - 6.0 - tw, y + 6.0, tw, 14.0, t, Face::Bold, 8.5, MUTED, CENTRE);
         }
         p.hit(x, y, tw_, tile_h, Act::StyleAll(sv as i32));
     }
@@ -79,11 +81,11 @@ pub(super) fn tab_look(p: &mut P, st: &Settings) {
     } else {
         // Compact only changes styles marked C: with none of those in use it's greyed
         if !used.iter().any(|&u| settings::compactable(u)) {
-            p.off = Some("The style in use has no compact form: pick one marked C".into());
+            p.off = Some("The style in use has no compact form (it's marked 1 LINE): pick another".into());
         }
         p.button(46.0, foot_y + 1.0, 110.0, 28.0, "COMPACT", st.compact, 11.0, Act::Compact);
         p.off = None;
-        p.text(166.0, foot_y, 420.0, 30.0, "Styles marked C squeeze into one slim line.", Face::Medium, 11.5, FAINT, LEFT);
+        p.text(166.0, foot_y, 420.0, 30.0, "Squeezes the style into one slim line; styles marked 1 LINE stay as they are.", Face::Medium, 11.5, FAINT, LEFT);
         p.button(32.0 + lw - 14.0 - 286.0, foot_y + 1.0, 116.0, 28.0, "ONE STYLE", !st.mix, 11.0, Act::Mix(false));
         p.button(32.0 + lw - 14.0 - 164.0, foot_y + 1.0, 164.0, 28.0, "MIX BY SECTION", st.mix, 11.0, Act::Mix(true));
     }
@@ -135,7 +137,7 @@ pub(super) fn tab_look(p: &mut P, st: &Settings) {
     group_head(p, tx, y, "TEXT AND SIZE");
     let cy = y + 20.0;
     let edge_lines = any_plain;
-    let ch: f64 = if edge_lines { 204.0 } else { 164.0 };
+    let ch: f64 = if edge_lines { 164.0 } else { 124.0 };
     let has_note = !themed.is_empty();
     let th_ = if has_note { 232.0 } else { 180.0 };
     let bh = ch.max(th_);
@@ -167,15 +169,6 @@ pub(super) fn tab_look(p: &mut P, st: &Settings) {
             let bx = cx + 124.0 + [0.0, 74.0, 182.0][j];
             p.button(bx, cy + 112.0, bw, 28.0, l, st.edge_lines == j as i32, 10.5, Act::EdgeLines(j as i32));
         }
-    }
-    // the settings window's own look (the overlay keeps its styles)
-    let wy = cy + if edge_lines { 152.0 } else { 112.0 };
-    row(p, cx + 14.0, wy, "WINDOW THEME");
-    let ui_t = settings::get_normal().ui_theme;
-    for (j, l) in ["DARK", "LIGHT", "FOLLOW WINDOWS"].iter().enumerate() {
-        let bw = [70.0, 70.0, 140.0][j];
-        let bx = cx + 124.0 + [0.0, 74.0, 148.0][j];
-        p.button(bx, wy, bw, 28.0, l, ui_t == j as i32, 10.5, Act::UiTheme(j as i32));
     }
     // text and size
     p.fill(tx, cy, hw, bh, CARD);

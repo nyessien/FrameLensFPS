@@ -58,7 +58,7 @@ use windows_sys::Win32::System::Pipes::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 pub const APP: &str = "FrameLens FPS";
-pub const VERSION: &str = "2.45";
+pub const VERSION: &str = "2.47";
 
 /// The process whose window is in front.
 pub fn foreground_pid() -> u32 {
@@ -735,6 +735,8 @@ pub fn testenv(_k: &str) -> Result<String, std::env::VarError> {
 }
 
 fn main() {
+    // after an update: wait for the old version to close, and tidy it away
+    crate::update::at_start();
     // testing only: print the automatic CPU limits for some names
     if let Ok(list) = crate::testenv("FLFPS_CPUTEST") {
         for n in list.split(';') {

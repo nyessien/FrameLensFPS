@@ -200,12 +200,41 @@ pub(super) fn tab_bench(p: &mut P, st: &Settings, ed: &Editing) {
         let group = st.bench_metric < 0;
         let mi = (st.bench_metric.clamp(0, MEASURES.len() as i32 - 1)) as usize;
         let m = &MEASURES[mi];
+        // four groups, then the measures in the chosen one (FPS opens on
+        // all three side by side)
+        let group_of = |short: &str| -> usize {
+            match short {
+                "AVG FPS" | "REAL FPS" | "1% LOW" | "0.1% LOW" => 0,
+                "99TH PCT" | "STUTTERS" | "LATENCY" | "HELD BACK" | "ABOVE HZ" | "PING" => 1,
+                "GPU BOUND" | "POWER" | "FPS/W" => 2,
+                _ => 3,
+            }
+        };
+        let cur_g = if group { 0 } else { group_of(m.short) };
+        let first_in = |g: usize| -> i32 {
+            if g == 0 { return -1; }
+            MEASURES.iter().enumerate().find(|(_, mm)| group_of(mm.short) == g && has_data(mm, &sel)).map_or(-1, |(i, _)| i as i32)
+        };
         let mut bx = cx + 14.0;
-        let gw = p.width("FPS GROUP", Face::Semi, 9.5) + 12.0;
-        p.button(bx, cy + 38.0, gw, 20.0, "FPS GROUP", group, 9.5, Act::BenchMetric(-1));
-        bx += gw + 9.0;
+        for (g, name) in ["FPS", "SMOOTHNESS", "POWER", "HEAT"].iter().enumerate() {
+            let target = first_in(g);
+            if g > 0 && target < 0 {
+                continue;
+            }
+            let bw = p.width(name, Face::Semi, 10.0) + 18.0;
+            p.button(bx, cy + 36.0, bw, 24.0, name, cur_g == g, 10.0, Act::BenchMetric(target));
+            bx += bw + 4.0;
+        }
+        bx += 10.0;
+        p.fill(bx, cy + 38.0, 1.0, 20.0, LINE2);
+        bx += 12.0;
+        if cur_g == 0 {
+            let gw = p.width("ALL THREE", Face::Semi, 9.5) + 12.0;
+            p.button(bx, cy + 38.0, gw, 20.0, "ALL THREE", group, 9.5, Act::BenchMetric(-1));
+            bx += gw + 3.0;
+        }
         for (i, mm) in MEASURES.iter().enumerate() {
-            if i != mi && !has_data(mm, &sel) {
+            if group_of(mm.short) != cur_g || (i != mi && !has_data(mm, &sel)) {
                 continue;
             }
             let bw = p.width(mm.short, Face::Semi, 9.5) + 12.0;

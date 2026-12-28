@@ -472,7 +472,7 @@ pub fn https_bytes(host: &str, path: &str, ok_only: bool) -> Option<Vec<u8>> {
                     let mut out: Vec<u8> = Vec::new();
                     loop {
                         let mut n = 0u32;
-                        if WinHttpQueryDataAvailable(r, &mut n) == 0 || n == 0 || out.len() > 12_000_000 {
+                        if WinHttpQueryDataAvailable(r, &mut n) == 0 || n == 0 || out.len() > 60_000_000 {
                             break;
                         }
                         let mut buf = vec![0u8; n as usize];

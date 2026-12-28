@@ -329,6 +329,8 @@ pub(super) fn theme_panel_paint(cv: &mut Canvas, t: u8, g: usize, x: i32, y: i32
             cv.fill(x + w - 1, y + bar, 1, h - bar, 0x3A414C, 1.0);
             cv.polyline(&[(x0 + 0.5, y1 - cut), (x0 + cut, y1 - 0.5), (x1, y1 - 0.5)], 1.0, 0x3A414C, 1.0);
         }
+        T_FORGE => forge_plate(cv, x, y, w, h, k, a, lvl),
+        T_KENTE | T_ADIRE | T_BOGOLAN => textile_panel(cv, t, x, y, w, h, k, a, lvl),
         _ => {
             // galaxy: deep space, a purple and teal nebula, stars and a soft violet edge
             let r = px(12.0) as f32;
@@ -445,4 +447,238 @@ pub(super) fn theme_text(cv: &mut Canvas, t: u8, x: i32, y: i32, w: i32, h: i32,
         }
     }
     cv.text_a(x, y, w, h, s, f, p2, colour, align, 1.0, th.shadow && !is_tag && !chip);
+}
+
+/// Forgeplate: a worn bronze plate with two clipped corners, a brushed grain,
+/// a lit top edge, brass rivets, and a hazard stripe when it's critical.
+fn forge_plate(cv: &mut Canvas, x: i32, y: i32, w: i32, h: i32, k: f64, a: f32, lvl: u8) {
+    let px = |v: f64| ((v * k).round() as i32).max(1);
+    if w < 4 || h < 4 {
+        return;
+    }
+    let (x0, y0, x1, y1) = (x as f32, y as f32, (x + w) as f32, (y + h) as f32);
+    let c = (px(9.0) as f32).min(h as f32 / 3.0);
+    // the plate's left and right edges at a height (the clipped corners)
+    let lx = |yy: f32| if yy < y0 + c { x0 + (c - (yy - y0)) } else { x0 };
+    let rx = |yy: f32| if yy > y1 - c { x1 - (yy - (y1 - c)) } else { x1 };
+    let alpha = a.max(0.9);
+    // light bronze at the top to dark at the bottom, in bands
+    let (top, bot) = (0x5B4630u32, 0x2A2017u32);
+    let bands = 14;
+    for i in 0..bands {
+        let (ya, yb) = (y0 + h as f32 * i as f32 / bands as f32, y0 + h as f32 * (i + 1) as f32 / bands as f32);
+        let f = i as f32 / (bands - 1) as f32;
+        let mix = |sh: u32| {
+            let (p, q) = (((top >> sh) & 255) as f32, ((bot >> sh) & 255) as f32);
+            ((p + (q - p) * f).round() as u32) << sh
+        };
+        let col = mix(16) | mix(8) | mix(0);
+        cv.fill_poly(&[(lx(ya), ya), (rx(ya), ya), (rx(yb), yb), (lx(yb), yb)], col, alpha);
+    }
+    // brushed metal: faint fine lines across
+    let step = px(3.0).max(2);
+    let mut yy = y + step;
+    while yy < y + h - 1 {
+        let (l, r) = (lx(yy as f32).ceil() as i32, rx(yy as f32).floor() as i32);
+        if r > l {
+            cv.fill(l, yy, r - l, 1, if (yy / step) % 2 == 0 { 0xFFFFFF } else { 0x000000 }, 0.045);
+        }
+        yy += step;
+    }
+    // the lit top edge and the shadowed bottom
+    cv.fill((x0 + c) as i32, y, (w as f32 - c) as i32, 1, 0xFFDCAA, 0.32);
+    cv.fill(x, y + h - 1, (w as f32 - c) as i32, 1, 0x000000, 0.5);
+    cv.polyline(&[(x0 + c, y0 + 0.5), (x1 - 0.5, y0 + 0.5), (x1 - 0.5, y1 - c), (x1 - c, y1 - 0.5), (x0 + 0.5, y1 - 0.5), (x0 + 0.5, y0 + c), (x0 + c, y0 + 0.5)], 1.0, 0x140E09, 0.9);
+    // brass rivets in the corners (not on a slim line)
+    if h > px(44.0) && w > px(60.0) {
+        let d = px(4.0);
+        let m = px(6.0);
+        for (rx0, ry0) in [(x + w - m - d, y + m), (x + m, y + h - m - d), (x + m + c as i32 / 2, y + m + c as i32 / 2 - d / 2), (x + w - m - d - c as i32 / 2, y + h - m - d - c as i32 / 2 + d / 2)] {
+            cv.round_rect(rx0, ry0, d, d, d as f32 / 2.0, 0x2A1D12, 0.9);
+            cv.round_rect(rx0, ry0, d - 1, d - 1, (d - 1) as f32 / 2.0, 0xC9A46A, 1.0);
+        }
+    }
+    if lvl == 2 {
+        // a hazard stripe across the top
+        let bh = px(5.0) as f32;
+        let sw = px(7.0) as f32;
+        let (ax, bx) = (x0 + c, x1 - 1.0);
+        let mut sx = ax;
+        let mut i = 0;
+        while sx < bx {
+            let col = if i % 2 == 0 { 0xD39A3A } else { 0x1C140D };
+            let cl = |v: f32| v.clamp(ax, bx);
+            cv.fill_poly(&[(cl(sx), y0 + 1.0), (cl(sx + sw), y0 + 1.0), (cl(sx + sw - bh), y0 + 1.0 + bh), (cl(sx - bh), y0 + 1.0 + bh)], col, 0.95);
+            sx += sw;
+            i += 1;
+        }
+    }
+    if lvl > 0 {
+        let col = if lvl == 2 { 0xFF7A3A } else { 0xFFC857 };
+        cv.polyline(&[(x0 + c, y0 + 0.5), (x1 - 0.5, y0 + 0.5), (x1 - 0.5, y1 - c), (x1 - c, y1 - 0.5), (x0 + 0.5, y1 - 0.5), (x0 + 0.5, y0 + c), (x0 + c, y0 + 0.5)], (1.5 * k as f32).max(1.0), col, 0.9);
+    }
+}
+
+/// A rectangle, cut short where it would pass `xmax`.
+fn fill_to(cv: &mut Canvas, x: i32, y: i32, w: i32, h: i32, xmax: i32, rgb: u32, a: f32) {
+    let w = w.min(xmax - x);
+    if w > 0 && h > 0 {
+        cv.fill(x, y, w, h, rgb, a);
+    }
+}
+
+/// The textile styles: a plain dark plate with the cloth's pattern as a band
+/// along the top and a narrow strip down the left (a slim line: a thin band
+/// along the bottom). The readings sit on the plain part.
+fn textile_panel(cv: &mut Canvas, t: u8, x: i32, y: i32, w: i32, h: i32, k: f64, a: f32, lvl: u8) {
+    let px = |v: f64| ((v * k).round() as i32).max(1);
+    let bg = match t { T_KENTE => 0x15110A, T_ADIRE => 0x121B2F, _ => 0x2A1A10 };
+    cv.fill(x, y, w, h, bg, a.max(0.9));
+    if h < px(60.0) {
+        let bh = px(4.0);
+        textile_band(cv, t, x, y + h - bh, w, bh, k);
+    } else {
+        let bh = px(10.0);
+        textile_band(cv, t, x, y, w, bh, k);
+        textile_strip(cv, t, x, y + bh, px(6.0), h - bh, k);
+    }
+    if lvl > 0 {
+        let col = match (t, lvl) {
+            (T_KENTE, 2) => 0xFF6A5A, (T_ADIRE, 2) => 0xF49A8C, (_, 2) => 0xEF7D5E,
+            (T_KENTE, _) => 0xFFC857, (T_ADIRE, _) => 0xF2C879, _ => 0xF0B860,
+        };
+        cv.round_frame(x, y, w, h, 0.0, (2.0 * k as f32).max(1.0), col, 0.95);
+    }
+}
+
+/// The cloth's pattern across a band.
+fn textile_band(cv: &mut Canvas, t: u8, x: i32, y: i32, w: i32, bh: i32, k: f64) {
+    let xe = x + w;
+    let one = ((k).round() as i32).max(1);
+    match t {
+        T_KENTE => {
+            // woven blocks: gold with red stripes and a black block, then green with a gold block
+            let tw = (bh * 2).max(4);
+            let mut tx = x;
+            let mut i = 0;
+            while tx < xe {
+                if i % 2 == 0 {
+                    fill_to(cv, tx, y, tw, bh, xe, 0xE8B21E, 1.0);
+                    fill_to(cv, tx, y + bh / 5, tw, (bh / 8).max(1), xe, 0xB3261E, 1.0);
+                    fill_to(cv, tx, y + bh - bh / 5 - (bh / 8).max(1), tw, (bh / 8).max(1), xe, 0xB3261E, 1.0);
+                    fill_to(cv, tx + tw / 4, y + bh * 2 / 5, tw / 2, (bh / 5).max(1), xe, 0x111111, 1.0);
+                } else {
+                    fill_to(cv, tx, y, tw, bh, xe, 0x127A3E, 1.0);
+                    fill_to(cv, tx + tw / 4, y + bh / 4, tw / 2, bh / 2, xe, 0xE8B21E, 1.0);
+                    fill_to(cv, tx + tw * 3 / 8, y + bh / 4, tw / 4, bh / 2, xe, 0xB3261E, 1.0);
+                }
+                tx += tw;
+                i += 1;
+            }
+            cv.fill(x, y + bh, w, one, 0x111111, 1.0);
+        }
+        T_ADIRE => {
+            // indigo with pale rings and zigzags
+            cv.fill(x, y, w, bh, 0x1B2A4A, 1.0);
+            let tw = (bh as f32 * 1.7) as i32;
+            let mut tx = x + one;
+            let mut i = 0;
+            while tx + tw <= xe {
+                let (cx, cy) = (tx as f32 + tw as f32 / 2.0, y as f32 + bh as f32 / 2.0);
+                if i % 2 == 0 {
+                    let d = (bh as f32 * 0.72).max(3.0);
+                    cv.round_frame((cx - d / 2.0) as i32, (cy - d / 2.0) as i32, d as i32, d as i32, d / 2.0, (k as f32).max(1.0), 0xC9D6EC, 0.85);
+                    cv.fill(cx as i32, cy as i32, one, one, 0xC9D6EC, 0.9);
+                } else {
+                    let amp = bh as f32 * 0.26;
+                    let n = 4;
+                    let pts: Vec<(f32, f32)> = (0..=n).map(|j| (tx as f32 + tw as f32 * j as f32 / n as f32, cy + if j % 2 == 0 { -amp } else { amp })).collect();
+                    cv.polyline(&pts, (k as f32).max(1.0), 0xC9D6EC, 0.85);
+                }
+                tx += tw;
+                i += 1;
+            }
+            cv.fill(x, y + bh, w, one, 0xC9D6EC, 0.35);
+        }
+        _ => {
+            // bogolan: mud brown, a cream line, then triangles and dots in a row
+            cv.fill(x, y, w, bh, 0x3A2416, 1.0);
+            cv.fill(x, y, w, one, 0xE9DCC3, 0.9);
+            let tw = (bh as f32 * 1.3) as i32;
+            let mut tx = x + one;
+            let mut i = 0;
+            while tx + tw <= xe {
+                let (x0, y0) = (tx as f32, y as f32 + bh as f32 * 0.25);
+                if i % 2 == 0 {
+                    let tw2 = tw as f32 * 0.7;
+                    cv.fill_poly(&[(x0 + tw as f32 * 0.15, y0), (x0 + tw as f32 * 0.15 + tw2, y0), (x0 + tw as f32 / 2.0, y0 + bh as f32 * 0.55)], 0xE9DCC3, 0.9);
+                } else {
+                    let d = (bh as f32 * 0.22).max(2.0) as i32;
+                    let cy = y + bh / 2 - d / 2;
+                    cv.round_rect(tx + tw / 4 - d / 2, cy, d, d, d as f32 / 2.0, 0xE9DCC3, 0.9);
+                    cv.round_rect(tx + tw * 3 / 4 - d / 2, cy, d, d, d as f32 / 2.0, 0xE9DCC3, 0.9);
+                }
+                tx += tw;
+                i += 1;
+            }
+            cv.fill(x, y + bh - one, w, one, 0xE9DCC3, 0.5);
+        }
+    }
+}
+
+/// The cloth's pattern down a narrow strip.
+fn textile_strip(cv: &mut Canvas, t: u8, x: i32, y: i32, sw: i32, h: i32, k: f64) {
+    if h <= 0 {
+        return;
+    }
+    let ye = y + h;
+    let one = ((k).round() as i32).max(1);
+    let cut = |cv: &mut Canvas, yy: i32, hh: i32, rgb: u32| {
+        let hh = hh.min(ye - yy);
+        if hh > 0 {
+            cv.fill(x, yy, sw, hh, rgb, 1.0);
+        }
+    };
+    match t {
+        T_KENTE => {
+            let bhh = (sw * 2).max(3);
+            let cols = [0xE8B21Eu32, 0x127A3E, 0xE8B21E, 0xB3261E, 0x127A3E, 0x111111];
+            let mut yy = y;
+            let mut i = 0;
+            while yy < ye {
+                cut(cv, yy, bhh, cols[i % cols.len()]);
+                yy += bhh;
+                i += 1;
+            }
+            cv.fill(x + sw, y, one, h, 0x111111, 1.0);
+        }
+        T_ADIRE => {
+            cv.fill(x, y, sw, h, 0x1B2A4A, 1.0);
+            let d = (sw as f32 * 0.8).max(3.0);
+            let gap = (sw as f32 * 2.6) as i32;
+            let mut yy = y + gap / 3;
+            while yy + d as i32 <= ye {
+                cv.round_frame(x + ((sw as f32 - d) / 2.0) as i32, yy, d as i32, d as i32, d / 2.0, (k as f32 * 0.8).max(1.0), 0xC9D6EC, 0.8);
+                yy += gap;
+            }
+            cv.fill(x + sw, y, one, h, 0xC9D6EC, 0.3);
+        }
+        _ => {
+            cv.fill(x, y, sw, h, 0x3A2416, 1.0);
+            let gap = (sw as f32 * 1.4).max(4.0) as i32;
+            let mut yy = y + gap / 2;
+            let mut i = 0;
+            while yy < ye - one {
+                if i % 3 == 2 {
+                    let d = (sw / 3).max(2);
+                    cv.round_rect(x + (sw - d) / 2, yy - d / 2, d, d, d as f32 / 2.0, 0xE9DCC3, 0.9);
+                } else {
+                    cv.fill(x + sw / 5, yy, sw * 3 / 5, one.max(sw / 6), 0xE9DCC3, 0.85);
+                }
+                yy += gap;
+                i += 1;
+            }
+            cv.fill(x + sw, y, one, h, 0xE9DCC3, 0.4);
+        }
+    }
 }

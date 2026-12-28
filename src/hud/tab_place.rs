@@ -153,22 +153,21 @@ pub(super) fn tab_place(p: &mut P, st: &Settings, ed: &Editing) {
         }
     }
     y += ch + 12.0;
-    p.fill(x, y, w, 66.0, CARD);
-    p.border(x, y, w, 66.0, LINE);
-    p.heading(x + 16.0, y + 12.0, "DISTANCE FROM THE EDGE");
-    p.text(x + w - 116.0, y + 10.0, 100.0, 20.0, &format!("{} px", st.gap), Face::Mono, 12.0, lime(), RIGHT);
-    p.slider(x + 16.0, y + 44.0, w - 32.0, st.gap.min(300), 0, 300, Slider::Gap);
-    y += 78.0;
-    p.fill(x, y, w, 58.0, CARD);
-    p.border(x, y, w, 58.0, LINE);
-    p.heading(x + 16.0, y + 10.0, "FINE NUDGE");
-    p.text(x + 16.0, y + 28.0, 200.0, 18.0, "A few pixels at a time", Face::Medium, 12.0, FAINT, LEFT);
-    let arrows: [(&str, i32, i32, f64); 4] = [("L", -2, 0, 250.0), ("R", 2, 0, 290.0), ("U", 0, -2, 410.0), ("D", 0, 2, 450.0)];
-    p.text(x + 200.0, y, 46.0, 58.0, &format!("X {:+}", st.nudge_x), Face::Mono, 13.0, TEXT, RIGHT);
-    p.text(x + 330.0, y, 76.0, 58.0, &format!("Y {:+}", st.nudge_y), Face::Mono, 13.0, TEXT, RIGHT);
+    // fine position: how far from the edge, and a nudge of a few pixels
+    p.fill(x, y, w, 122.0, CARD);
+    p.border(x, y, w, 122.0, LINE);
+    p.heading(x + 16.0, y + 12.0, "FINE POSITION");
+    p.text(x + w - 216.0, y + 10.0, 200.0, 20.0, &format!("{} px from the edge", st.gap), Face::Mono, 12.0, lime(), RIGHT);
+    p.text(x + 16.0, y + 34.0, 120.0, 30.0, "From the edge", Face::Semi, 12.0, MUTED, LEFT);
+    p.slider(x + 130.0, y + 49.0, w - 146.0, st.gap.min(300), 0, 300, Slider::Gap);
+    let ny = y + 70.0;
+    p.text(x + 16.0, ny, 120.0, 40.0, "Nudge", Face::Semi, 12.0, MUTED, LEFT);
+    let arrows: [(&str, i32, i32, f64); 4] = [("L", -2, 0, 196.0), ("R", 2, 0, 234.0), ("U", 0, -2, 336.0), ("D", 0, 2, 374.0)];
+    p.text(x + 120.0, ny, 70.0, 40.0, &format!("X {:+}", st.nudge_x), Face::Mono, 13.0, TEXT, RIGHT);
+    p.text(x + 260.0, ny, 70.0, 40.0, &format!("Y {:+}", st.nudge_y), Face::Mono, 13.0, TEXT, RIGHT);
     for (d, dx, dy, ax) in arrows {
-        p.border(x + ax, y + 12.0, 34.0, 34.0, LINE2);
-        let (cx2, cy2) = (x + ax + 17.0, y + 29.0);
+        p.border(x + ax, ny + 4.0, 32.0, 32.0, LINE2);
+        let (cx2, cy2) = (x + ax + 16.0, ny + 20.0);
         let tri: Vec<(f64, f64)> = match d {
             "L" => vec![(cx2 + 5.0, cy2 - 7.0), (cx2 - 6.0, cy2), (cx2 + 5.0, cy2 + 7.0)],
             "R" => vec![(cx2 - 5.0, cy2 - 7.0), (cx2 + 6.0, cy2), (cx2 - 5.0, cy2 + 7.0)],
@@ -178,41 +177,48 @@ pub(super) fn tab_place(p: &mut P, st: &Settings, ed: &Editing) {
         let k = p.k;
         let t: Vec<(f32, f32)> = tri.iter().map(|(a, b)| ((a * k) as f32, (b * k) as f32)).collect();
         p.cv.fill_poly(&t, TEXT, 1.0);
-        p.hit(x + ax, y + 12.0, 34.0, 34.0, Act::Nudge(dx, dy));
+        p.hit(x + ax, ny + 4.0, 32.0, 32.0, Act::Nudge(dx, dy));
     }
-    y += 70.0;
+    if st.nudge_x != 0 || st.nudge_y != 0 {
+        p.button(x + w - 96.0, ny + 6.0, 80.0, 28.0, "RESET", false, 10.5, Act::Nudge(-st.nudge_x, -st.nudge_y));
+    }
+    y += 134.0;
     p.fill(x, y, w, 82.0, CARD);
     p.border(x, y, w, 82.0, LINE);
     p.heading(x + 16.0, y + 12.0, "DIRECTION");
     let hw = (w - 36.0) / 2.0;
     p.button(x + 16.0, y + 38.0, hw, 34.0, "VERTICAL", !st.horizontal, 13.0, Act::Horizontal(false));
     p.button(x + 20.0 + hw, y + 38.0, hw, 34.0, "HORIZONTAL", st.horizontal, 13.0, Act::Horizontal(true));
-    // the thread panel: how and where it shows (its switch is in Sensors, CPU)
+    // the thread panel: how and where it shows (its switch is in Sensors, CPU);
+    // while it's off, one line saying where to turn it on
     y += 82.0 + 12.0;
-    p.fill(x, y, w, 128.0, CARD);
-    p.border(x, y, w, 128.0, LINE);
-    p.heading(x + 16.0, y + 12.0, "THREAD PANEL");
     let thr = st.thr_panel && st.on[settings::metric("cpu")];
-    p.text(x + w - 316.0, y + 10.0, 300.0, 20.0, if thr { "on" } else { "off \u{b7} tick it in Sensors, CPU" },
-           Face::Medium, 11.0, if thr { MUTED } else { FAINT }, RIGHT);
     if !thr {
-        p.off = Some("The thread panel is off: tick it in Sensors, under CPU".into());
-    } else if !st.horizontal {
-        p.off = Some("In the vertical layout the thread panel sits in the CPU box: SHOW and SPOT are for the horizontal layout".into());
+        off_line(p, x, y, w, "Thread panel");
+    } else {
+        p.border(x, y, w, 128.0, LINE);
+        p.heading(x + 16.0, y + 12.0, "THREAD PANEL");
+        p.text(x + w - 316.0, y + 10.0, 300.0, 20.0, if thr { "on" } else { "off \u{b7} tick it in Sensors, CPU" },
+               Face::Medium, 11.0, if thr { MUTED } else { FAINT }, RIGHT);
+        if !thr {
+            p.off = Some("The thread panel is off: tick it in Sensors, under CPU".into());
+        } else if !st.horizontal {
+            p.off = Some("In the vertical layout the thread panel sits in the CPU box: SHOW and SPOT are for the horizontal layout".into());
+        }
+        let hw2 = (w - 96.0 - 16.0 - 6.0) / 2.0;
+        p.text(x + 16.0, y + 38.0, 80.0, 34.0, "SHOW", Face::Semi, 11.0, MUTED, LEFT);
+        p.button(x + 96.0, y + 38.0, hw2, 34.0, "DOWN", !st.thr_across, 12.0, Act::ThrAcross(false));
+        p.button(x + 102.0 + hw2, y + 38.0, hw2, 34.0, "ACROSS", st.thr_across, 12.0, Act::ThrAcross(true));
+        p.text(x + 16.0, y + 82.0, 80.0, 34.0, "SPOT", Face::Semi, 11.0, MUTED, LEFT);
+        let si = st.thr_spot.clamp(0, 8);
+        let sw3 = w - 96.0 - 16.0;
+        p.button(x + 96.0, y + 82.0, 34.0, 34.0, "<", false, 13.0, Act::ThrSpot(si - 1));
+        p.fill(x + 134.0, y + 82.0, sw3 - 76.0, 34.0, 0x0A0D11);
+        p.border(x + 134.0, y + 82.0, sw3 - 76.0, 34.0, LINE2);
+        p.text(x + 134.0, y + 82.0, sw3 - 76.0, 34.0, &PLACES[si as usize].to_uppercase(), Face::Semi, 12.0, if thr && p.off.is_none() { lime() } else { MUTED }, CENTRE);
+        p.button(x + 96.0 + sw3 - 34.0, y + 82.0, 34.0, 34.0, ">", false, 13.0, Act::ThrSpot(si + 1));
+        p.off = None;
     }
-    let hw2 = (w - 96.0 - 16.0 - 6.0) / 2.0;
-    p.text(x + 16.0, y + 38.0, 80.0, 34.0, "SHOW", Face::Semi, 11.0, MUTED, LEFT);
-    p.button(x + 96.0, y + 38.0, hw2, 34.0, "DOWN", !st.thr_across, 12.0, Act::ThrAcross(false));
-    p.button(x + 102.0 + hw2, y + 38.0, hw2, 34.0, "ACROSS", st.thr_across, 12.0, Act::ThrAcross(true));
-    p.text(x + 16.0, y + 82.0, 80.0, 34.0, "SPOT", Face::Semi, 11.0, MUTED, LEFT);
-    let si = st.thr_spot.clamp(0, 8);
-    let sw3 = w - 96.0 - 16.0;
-    p.button(x + 96.0, y + 82.0, 34.0, 34.0, "<", false, 13.0, Act::ThrSpot(si - 1));
-    p.fill(x + 134.0, y + 82.0, sw3 - 76.0, 34.0, 0x0A0D11);
-    p.border(x + 134.0, y + 82.0, sw3 - 76.0, 34.0, LINE2);
-    p.text(x + 134.0, y + 82.0, sw3 - 76.0, 34.0, &PLACES[si as usize].to_uppercase(), Face::Semi, 12.0, if thr && p.off.is_none() { lime() } else { MUTED }, CENTRE);
-    p.button(x + 96.0 + sw3 - 34.0, y + 82.0, 34.0, 34.0, ">", false, 13.0, Act::ThrSpot(si + 1));
-    p.off = None;
     // below the screen, side by side: the arrangement and the frame pacing
     // panel, so the right-hand column only says where the overlay goes
     let _ = y;
@@ -257,27 +263,43 @@ pub(super) fn tab_place(p: &mut P, st: &Settings, ed: &Editing) {
     p.off = None;
     // the frame pacing panel: its own size and spot
     let (x, w) = (32.0 + 512.0, 500.0);
-    p.fill(x, y, w, 178.0, CARD);
-    p.border(x, y, w, 178.0, LINE);
-    p.heading(x + 16.0, y + 12.0, "FRAME PACING PANEL");
-    p.text(x + w - 316.0, y + 10.0, 300.0, 20.0, if st.pace_on { "on" } else { "off \u{b7} tick it in Sensors, Frame time" },
-           Face::Medium, 11.0, if st.pace_on { MUTED } else { FAINT }, RIGHT);
     if !st.pace_on {
-        p.off = Some("The frame pacing panel is off: tick it in Sensors, under Frame time".into());
+        off_line(p, x, y, w, "Frame pacing panel");
+    } else {
+        p.fill(x, y, w, 178.0, CARD);
+        p.border(x, y, w, 178.0, LINE);
+        p.heading(x + 16.0, y + 12.0, "FRAME PACING PANEL");
+        p.text(x + w - 316.0, y + 10.0, 300.0, 20.0, if st.pace_on { "on" } else { "off \u{b7} tick it in Sensors, Frame time" },
+               Face::Medium, 11.0, if st.pace_on { MUTED } else { FAINT }, RIGHT);
+        if !st.pace_on {
+            p.off = Some("The frame pacing panel is off: tick it in Sensors, under Frame time".into());
+        }
+        p.text(x + 16.0, y + 36.0, 80.0, 34.0, "SIZE", Face::Semi, 11.0, MUTED, LEFT);
+        let w4 = (w - 96.0 - 16.0 - 18.0) / 4.0;
+        for (i, l) in ["SMALL", "NORMAL", "LARGE", "XL"].iter().enumerate() {
+            p.button(x + 96.0 + i as f64 * (w4 + 6.0), y + 36.0, w4, 34.0, l, st.pace_size == i as i32, 12.0, Act::PaceSize(i as i32));
+        }
+        p.text(x + 16.0, y + 82.0, 80.0, 34.0, "SPOT", Face::Semi, 11.0, MUTED, LEFT);
+        let si = st.pace_spot.clamp(0, 8);
+        let sw2 = w - 96.0 - 16.0;
+        p.button(x + 96.0, y + 82.0, 34.0, 34.0, "<", false, 13.0, Act::PaceSpot((si + 8) % 9));
+        p.fill(x + 134.0, y + 82.0, sw2 - 76.0, 34.0, 0x0A0D11);
+        p.border(x + 134.0, y + 82.0, sw2 - 76.0, 34.0, LINE2);
+        p.text(x + 134.0, y + 82.0, sw2 - 76.0, 34.0, &PLACES[si as usize].to_uppercase(), Face::Semi, 12.0, if st.pace_on { lime() } else { MUTED }, CENTRE);
+        p.button(x + 96.0 + sw2 - 34.0, y + 82.0, 34.0, 34.0, ">", false, 13.0, Act::PaceSpot((si + 1) % 9));
+        p.off = None;
     }
-    p.text(x + 16.0, y + 36.0, 80.0, 34.0, "SIZE", Face::Semi, 11.0, MUTED, LEFT);
-    let w4 = (w - 96.0 - 16.0 - 18.0) / 4.0;
-    for (i, l) in ["SMALL", "NORMAL", "LARGE", "XL"].iter().enumerate() {
-        p.button(x + 96.0 + i as f64 * (w4 + 6.0), y + 36.0, w4, 34.0, l, st.pace_size == i as i32, 12.0, Act::PaceSize(i as i32));
-    }
-    p.text(x + 16.0, y + 82.0, 80.0, 34.0, "SPOT", Face::Semi, 11.0, MUTED, LEFT);
-    let si = st.pace_spot.clamp(0, 8);
-    let sw2 = w - 96.0 - 16.0;
-    p.button(x + 96.0, y + 82.0, 34.0, 34.0, "<", false, 13.0, Act::PaceSpot((si + 8) % 9));
-    p.fill(x + 134.0, y + 82.0, sw2 - 76.0, 34.0, 0x0A0D11);
-    p.border(x + 134.0, y + 82.0, sw2 - 76.0, 34.0, LINE2);
-    p.text(x + 134.0, y + 82.0, sw2 - 76.0, 34.0, &PLACES[si as usize].to_uppercase(), Face::Semi, 12.0, if st.pace_on { lime() } else { MUTED }, CENTRE);
-    p.button(x + 96.0 + sw2 - 34.0, y + 82.0, 34.0, 34.0, ">", false, 13.0, Act::PaceSpot((si + 1) % 9));
-    p.off = None;
     let _ = (y, ed);
+}
+
+/// A panel that's off: one line, and a link to where it's turned on.
+fn off_line(p: &mut P, x: f64, y: f64, w: f64, name: &str) {
+    p.fill(x, y, w, 46.0, CARD);
+    p.border(x, y, w, 46.0, LINE);
+    p.text(x + 16.0, y, 240.0, 46.0, name, Face::Semi, 13.0, TEXT, LEFT);
+    let link = "TICK IT IN SENSORS \u{203a}";
+    let lw = p.width(link, Face::Bold, 11.0) + 6.0;
+    p.text(x + w - 16.0 - lw, y, lw, 46.0, link, Face::Bold, 11.0, lime(), RIGHT);
+    p.text(x + w - 26.0 - lw - 40.0, y, 40.0, 46.0, "off", Face::Medium, 12.0, FAINT, RIGHT);
+    p.hit(x + w - 20.0 - lw, y + 8.0, lw + 8.0, 30.0, Act::Tab(0));
 }

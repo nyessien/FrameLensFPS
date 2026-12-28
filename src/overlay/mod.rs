@@ -950,6 +950,10 @@ const T_NIGHT: u8 = 21;
 const T_LENS: u8 = 22;
 const T_STAINED: u8 = 23;
 const T_RAIN: u8 = 24;
+const T_FORGE: u8 = 25;
+const T_KENTE: u8 = 26;
+const T_ADIRE: u8 = 27;
+const T_BOGOLAN: u8 = 28;
 /// Glass compact: every section side by side in one capsule.
 const COMPACT_STYLE: i32 = 14;
 
@@ -973,6 +977,10 @@ pub fn theme_of_style(style: i32) -> Option<u8> {
         33 => Some(T_LENS),
         34 => Some(T_STAINED),
         35 => Some(T_RAIN),
+        36 => Some(T_FORGE),
+        37 => Some(T_KENTE),
+        38 => Some(T_ADIRE),
+        39 => Some(T_BOGOLAN),
         _ => None,
     }
 }
@@ -1073,6 +1081,18 @@ fn theme(t: u8) -> Theme {
         // rain: cool clear glass with drops and streaks running down
         T_RAIN => Theme { head: TF_MANROPE, label: TF_MANROPE, num: TF_MANROPE, big: TF_MANROPE, label_rgb: 0xB8C7D6, head_rgb: 0xD6E4F2, num_rgb: 0xEEF4FA,
                      fps_rgb: 0xFFFFFF, tag_bg: 0x9FD0FF, tag_fg: 0x0B1620, warn: 0xFFC24D, crit: 0xFF6B7A, pad: 6.0, shadow: true },
+        // forgeplate: worn bronze plate, brass rivets, stencil headings, amber figures
+        T_FORGE => Theme { head: TF_STENCIL, label: TF_RAJDHANI, num: TF_RAJDHANI, big: TF_STENCIL, label_rgb: 0xD9CBB2, head_rgb: 0xE3C48E,
+                     num_rgb: 0xF2E6D0, fps_rgb: 0xF0B04A, tag_bg: 0xF0B04A, tag_fg: 0x1A120B, warn: 0xFFC857, crit: 0xFF7A3A, pad: 8.0, shadow: false },
+        // kente (Ghana): woven gold, green, red and black strips along the edge
+        T_KENTE => Theme { head: TF_RAJDHANI, label: TF_MANROPE, num: TF_RAJDHANI, big: TF_RAJDHANI, label_rgb: 0xD9CCB0, head_rgb: 0xE8B21E,
+                     num_rgb: 0xF6EEDC, fps_rgb: 0xE8B21E, tag_bg: 0xE8B21E, tag_fg: 0x15110A, warn: 0xFFC857, crit: 0xFF6A5A, pad: 10.0, shadow: false },
+        // adire (Nigeria): indigo with pale resist-dye rings and zigzags
+        T_ADIRE => Theme { head: TF_RAJDHANI, label: TF_MANROPE, num: TF_RAJDHANI, big: TF_RAJDHANI, label_rgb: 0xB8C6E0, head_rgb: 0xC9D6EC,
+                     num_rgb: 0xEEF2FA, fps_rgb: 0xFFFFFF, tag_bg: 0xC9D6EC, tag_fg: 0x121B2F, warn: 0xF2C879, crit: 0xF49A8C, pad: 10.0, shadow: false },
+        // bogolan (Mali): mud brown with painted cream marks
+        T_BOGOLAN => Theme { head: TF_RAJDHANI, label: TF_MANROPE, num: TF_RAJDHANI, big: TF_RAJDHANI, label_rgb: 0xCDBB9C, head_rgb: 0xE0A35A,
+                     num_rgb: 0xF1E6D0, fps_rgb: 0xE9DCC3, tag_bg: 0xE0A35A, tag_fg: 0x2A1A10, warn: 0xF0B860, crit: 0xEF7D5E, pad: 10.0, shadow: false },
         // liquid glass, clear (also compact and bubble)
         _ => Theme { head: TF_MANROPE, label: TF_MANROPE, num: TF_MANROPE, big: TF_MANROPE, label_rgb: 0xE4E9F2, head_rgb: 0xFFFFFF, num_rgb: 0xFFFFFF,
                      fps_rgb: 0xFFFFFF, tag_bg: 0xE8ECF4, tag_fg: 0x0E1116, warn: 0xFFC24D, crit: 0xFF5A7A, pad: 5.0, shadow: true },
@@ -1672,6 +1692,10 @@ fn flash_outline(cv: &mut Canvas, panel: u8, x: i32, y: i32, w: i32, h: i32, k: 
         Some((T_LENS, _)) => cv.round_frame(x, y, w, h, (h as f32 / 2.0).min(px(18.0) as f32), t, RED, 1.0),
         Some((T_STAINED, _)) => cv.round_frame(x, y, w, h, px(8.0) as f32, t, RED, 1.0),
         Some((T_RAIN, _)) => cv.round_frame(x, y, w, h, px(10.0) as f32, t, RED, 1.0),
+        Some((T_FORGE, _)) => {
+            let c = (px(9.0) as f32).min(h as f32 / 3.0);
+            line(cv, &[(x0 + c, y0), (x1, y0), (x1, y1 - c), (x1 - c, y1), (x0, y1), (x0, y0 + c)]);
+        }
         Some((T_EINK, _)) => cv.round_frame(x, y, w, h, px(3.0) as f32, t, RED, 1.0),
         Some(_) => cv.round_frame(x, y, w, h, 0.0, t, RED, 1.0),
         None => {

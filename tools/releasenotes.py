@@ -47,12 +47,13 @@ def card(ver, body, latest=False):
     return f'<article class="ver" id="v{html.escape(ver)}"><h2>{html.escape(ver)}{tag}</h2>\n{body_html(body)}\n</article>'
 
 
-new = [v for v in versions if v[0].startswith('2.')]
-old = [v for v in versions if not v[0].startswith('2.')]
+# the ten newest show; the rest wait behind Older versions
+new = versions[:10]
+old = versions[10:]
 latest = versions[0][0]
 cards = '\n'.join(card(v, b, i == 0) for i, (v, b) in enumerate(new))
 older = '\n'.join(card(v, b) for v, b in old)
-jump = ' '.join(f'<a href="#v{v}">{v}</a>' for v, _ in new[:10])
+jump = ' '.join(f'<a href="#v{v}">{v}</a>' for v, _ in new)
 
 page = f'''<!DOCTYPE html>
 <html lang="en">
@@ -117,7 +118,7 @@ footer a{{color:var(--mute)}}
 </header>
 <main>
 {cards}
-<details><summary>Older versions (1.x)</summary>
+<details><summary>Older versions ({html.escape(old[0][0])} and earlier)</summary>
 {older}
 </details>
 </main>

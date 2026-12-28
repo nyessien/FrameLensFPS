@@ -21,6 +21,7 @@ pub struct Net {
     pub jitter: Option<f64>,
     pub loss: Option<f64>,
     /// Where the pings go, in words ("game server 185.40.64.69").
+    #[allow(dead_code)]
     pub to: String,
     /// The game looks connected online (best guess from its connections).
     pub online: bool,

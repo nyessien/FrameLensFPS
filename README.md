@@ -20,12 +20,12 @@ Nothing is sent anywhere: no account, no tracking.
 - Frame time graph, 1% and 0.1% lows, stutter counter, and a note with the likely cause of each stutter
 - Real and shown FPS with DLSS or FSR frame generation, and latency
 - GPU clock that says why it drops: HOT, PWR (power limit) or LIM (NVIDIA)
-- Ping, jitter and lost packets, shown only while the game is online
+- Ping, shown only while the game is online
 - Your screen's refresh rate and VRR range, with a frame cap tip
 - Benchmark runs (Ctrl + Shift + B), compared as numbers, bars or frame times
 - Game history, per-game profiles, and alerts with limits that suit each PC
 - Graphics card power cables found by themselves (16-pin, 8-pin or 6-pin), and whole PC power from your own idle figure
-- 33 overlay styles, vertical or horizontal, on the game screen or a second screen
+- 31 overlay styles, vertical or horizontal, on the game screen or a second screen
 - NVIDIA, AMD and Intel graphics and CPUs; laptops with two graphics chips; handhelds
 
 ## Install

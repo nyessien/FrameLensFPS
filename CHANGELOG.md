@@ -2176,3 +2176,72 @@ purpose, so a stopped fan doesn't alert.
 - Games: Your normal settings is one slim row.
 - Benchmark bars: measures sit in four groups (FPS, Smoothness, Power, Heat).
 ```
+
+## 2.48
+
+```text
+- Side by side and not compact, every panel in the row is now the same height, in every style: the tallest sets it and the others grow to match, their contents in the middle. Tops and bottoms line up.
+- The frame time graph's panel fits that height instead of being taller than the rest. Its figures (FT, the frame time and the max) stay on the line above the graph; the graph takes the rest, never less than a readable height, and its scale drops the middle number when there isn't room for three.
+```
+
+## 2.49
+
+```text
+- Glass: each panel and pop-up now has its own frosted pane, exactly its size and shape, just behind it. Nothing frosts the gaps between panels or the space under a shorter one. Glass on or off just shows or hides the panes, so switching Glass, Clear and Solid no longer flickers. If Windows ever won't keep a pane under its panel, FrameLens goes back to frosting the panel's window.
+- Frame time graph: no more hole in the panel under the moving line. The panel keeps its own picture and the line is drawn over it, so a moment out of step can't flash. The overlay's windows are put back in order all at once (the panel never covers the graph for a moment), and the graph and thread bars no longer get their own blur.
+- Horizontal is now always the slim line; the Compact button is gone. Vertical stays as it was. Glass pill keeps its own pill.
+- Look: Names (horizontal): Above (the default, a small name over each figure), Before, Where needed (only figures that could be confused) or Off.
+- Rings and Graph styles removed: Rings moves to Underline, Graph to List.
+- Segments: readings with a top (use, temperatures, VRAM, RAM, power, fan, battery) can show ten slim segments after the figure, in the reading's alert colours (pick it in the reading's list on Sensors). In Underline they replace the thin bar.
+- Sensors: rows no longer jump between beside and underneath, and buttons no longer change length, as figures change.
+- Sensors: the frame pacing panel's length (1, 2 or 5 minutes) is picked from its button, so ticking it doesn't make the boxes grow.
+- Sensors: the Network card is gone; Ping sits in System. Jitter and lost packets are no longer offered.
+```
+
+## 2.50
+
+```text
+- Sensors: every reading is now a tile, and the tile is its tick: click it to turn it on (outlined in the accent) or off (grey, its figure still shown dimmed). Each tile holds the reading's name, its live figure and, when it needs a tool, what it needs.
+- Its options sit in a strip at the tile's foot, each its own click (Tag and Real on FPS, Number and Graph on frame time, GB and % on VRAM and RAM, Number and Segments on readings with a top). A choice of more than two (latency source, ping target) is one cell that steps to the next; anything that doesn't fit is behind a small arrow.
+- Grouped readings (GPU temperatures, clocks, power, CPU, RAM, SSD speed) are now a tile each. The CPU clock's Fastest and Avg sit on its own tile; your PC's idle watts sit on System power's tile.
+- Tiles are as wide as what they hold and don't change size as figures change.
+```
+
+## 2.51
+
+```text
+- Segments removed: no more ten bars after figures in the overlay, and no Number or Segments choice on the Sensors tiles (a reading with no other options has no strip at its foot). Underline keeps its thin bar under each figure. The bars in Small FPS and Util stay.
+- Sensors: the boxes no longer move up and down as figures get longer or shorter. A tile only ever grows to fit its longest figure (and keeps a note's line once it has shown one), so the tiles never reflow.
+```
+
+## 2.52
+
+```text
+- Sensors: no more notes under figures ("needs HWiNFO64..."). A reading this PC doesn't give shows NA; which tool it needs is on App settings, Sources. Every tile is now as wide as its name or its figure, whichever is longer.
+- Sensors: shorter names on the long tiles: RAM TEMP, CABLE V, BUSIEST, FRAME PACING, ANIM ERROR, FRAMELENS.
+```
+
+## 2.53
+
+```text
+- Sensors tiles: names, figures and option cells are a size bigger (GB, %, AUTO and the rest are easier to read).
+- Every tile keeps room for the biggest figure its reading can show from the start (1000 FPS, 10.2 GB, 1000 ms, 1000 W, 10.0 GB/s, 4-digit clocks), so no box grows or moves later.
+- Readings that can show one form or both (RAM and VRAM in GB and %, CPU clock fastest and average, FrameLens MB and CPU %, animation error real and average) keep room for both, so picking one doesn't change the box.
+- CPU Utilisation always shows its % on Sensors; THREADS only changes the overlay.
+```
+
+## 2.54
+
+```text
+- Sensors layout: Frame, then GPU over Cooling, then CPU over SSD, then System. Cooling and SSD sit at the bottom, only as tall as their readings need (their tops on one line); GPU and CPU get the room above.
+- Bottleneck: why it's capped (V-SYNC, V-SYNC (DRIVER), REFLEX, GAME LIMIT) sits on a small line under CAPPED, with room always kept for it, so the box no longer grows when it shows.
+```
+
+## 2.55
+
+```text
+- Tidy up: the drawing code for removed styles (Rings, Bars, Graph, Glass compact) and the helpers only they used are gone.
+- Small writing is a little bigger across the whole window: the smallest sizes grow most, 12 and up stay as they are.
+- Games: the list is bigger and easier to read (titles, details, tech tags, dates, play time, profile and OPEN).
+- Look: the style tiles open on ALL; pick a group to narrow it down.
+```

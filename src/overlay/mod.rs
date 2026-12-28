@@ -588,6 +588,11 @@ fn text_of(key: &str, v: Option<f64>) -> String {
     }
 }
 
+/// The widest figure a reading can show, for the Sensors tiles.
+pub fn widest_now(i: usize) -> &'static str {
+    widest_of(i, &settings::get())
+}
+
 /// The widest text a reading can show in its current format (so the panel
 /// keeps its size as numbers change, with no room kept for parts turned off).
 fn widest_of(i: usize, st: &Settings) -> &'static str {
@@ -707,20 +712,6 @@ fn fig_w(key: &str, text: &str, face: Face, px: i32) -> i32 {
     })
 }
 
-/// The short text inside a ring.
-fn ring_text(v: &str) -> String {
-    if let Some(n) = v.strip_suffix(" MHz") {
-        if let Ok(m) = n.parse::<f64>() {
-            return format!("{:.1}G", m / 1000.0);
-        }
-    }
-    if let Some(n) = v.strip_suffix(" RPM") {
-        if let Ok(m) = n.parse::<f64>() {
-            return if m >= 1000.0 { format!("{:.1}k", m / 1000.0) } else { format!("{m:.0}") };
-        }
-    }
-    v.replace(" GB", "").replace(" MB/s", "").replace(" ms", "").replace(" W", "W").replace(" V", "V")
-}
 
 /// How full a bar or ring is, 0..1.
 fn frac_of(key: &str, v: Option<f64>, s: &Snap) -> f32 {
@@ -887,27 +878,6 @@ fn text_op(x: i32, y: i32, w: i32, h: i32, s: &str, face: Face, px: i32, rgb: u3
     Op::Text { x, y, w, h, s: s.to_string(), face, px, rgb, align }
 }
 
-/// A small history line for one reading (style E outside the Frame section).
-fn spark_ops(c: &Ctx, key: &str, rgb: u32, x: i32, y: i32, w: i32, h: i32, ops: &mut Vec<Op>) {
-    ops.push(Op::Fill { x, y: y + h - 1, w, h: 1, rgb: 0xFFFFFF, a: 0.1 });
-    let Some(hv) = c.hist.get(key) else { return };
-    if hv.len() < 2 {
-        return;
-    }
-    let (mut lo, mut hi) = (f32::MAX, f32::MIN);
-    for v in hv {
-        lo = lo.min(*v);
-        hi = hi.max(*v);
-    }
-    let pad = ((hi - lo) * 0.2).max(1.0);
-    let (lo, hi) = (lo - pad, hi + pad);
-    let n = hv.len();
-    let pts: Vec<(f32, f32)> = hv.iter().enumerate()
-        .map(|(i, v)| (x as f32 + i as f32 / (120 - 1) as f32 * w as f32 + (120 - n.min(120)) as f32 / 119.0 * w as f32,
-                       (y + h - 2) as f32 - (v - lo) / (hi - lo) * (h - 4) as f32))
-        .collect();
-    ops.push(Op::Line { pts, width: (1.3 * c.k) as f32, rgb, a: 1.0 });
-}
 
 /// One section in one style.
 /// The panel behind a style: 0 none, 1 glass, 6 retro LCD, 7 light.
@@ -933,8 +903,6 @@ fn darken(rgb: u32, f: f32) -> u32 {
 // the fonts and colours. The frame time bar is left as it is.
 
 const FIRST_THEME: i32 = 9;
-const T_GLASS: u8 = 5;
-const T_GLASS_COMPACT: u8 = 7;
 const T_GLASS_BUBBLE: u8 = 8;
 const T_STARSHIP: u8 = 9;
 const T_GALAXY: u8 = 11;
@@ -954,14 +922,11 @@ const T_FORGE: u8 = 25;
 const T_KENTE: u8 = 26;
 const T_ADIRE: u8 = 27;
 const T_BOGOLAN: u8 = 28;
-/// Glass compact: every section side by side in one capsule.
-const COMPACT_STYLE: i32 = 14;
 
 /// A themed style's theme number (the style numbers skip removed themes).
 pub fn theme_of_style(style: i32) -> Option<u8> {
     match style {
         9..=13 => Some((style - FIRST_THEME) as u8),
-        14 => Some(T_GLASS_COMPACT),
         15 => Some(T_GLASS_BUBBLE),
         16 => Some(T_STARSHIP),
         17 => Some(T_GALAXY),
@@ -993,7 +958,9 @@ fn compact_of(st: &Settings, g: usize) -> bool {
         return false;
     }
     let style = st.style_of(g);
-    style == COMPACT_STYLE || (st.compact && settings::compactable(style))
+    // since 2.49 the horizontal layout is always the slim line (Glass pill is
+    // a slim pill of its own)
+    settings::compactable(style)
 }
 const TAG_GOLD: u32 = 0xFFD54F; // the FG tag's colour in the normal styles
 const CHIP_INK: u32 = 0x07090C; // text on a chip (FG, bottleneck) in the List style
@@ -1001,7 +968,7 @@ const CHIP_LIGHT: u32 = 0x07090D; // a themed chip's text, light
 const CHIP_DARK: u32 = 0x07090E; // a themed chip's text, dark
 
 fn is_glass(t: u8) -> bool {
-    (T_GLASS..=T_GLASS_BUBBLE).contains(&t)
+    t == T_GLASS_BUBBLE
 }
 
 struct Theme {
@@ -1599,6 +1566,29 @@ fn compact_name(key: &str) -> Option<&'static str> {
     }
 }
 
+/// A figure's name in the slim line: short, in capitals.
+fn tiny_name(i: usize) -> String {
+    match METRICS[i].key {
+        "lat" => (if LAT_STAR.with(|c| c.get()) { "LAT*" } else { "LAT" }).into(),
+        "gpu_hot" => "HOT".into(),
+        "gpu_mem" => "MEM".into(),
+        "anim" => "ANIM".into(),
+        "mem_clk" => "MEM CLK".into(),
+        "low1" => "1% LOW".into(),
+        "low01" => "0.1% LOW".into(),
+        "ram_t" => "TEMP".into(),
+        "ram_rd" => "READ".into(),
+        "ram_wr" => "WRITE".into(),
+        _ => short_label(i).to_uppercase(),
+    }
+}
+
+/// The unit a shown figure ends with ("°C", "GB", "%"), to spot two that
+/// could be confused.
+fn unit_of(v: &str) -> String {
+    v.trim_start_matches(|ch: char| ch.is_ascii_digit() || ch == '.' || ch == '-' || ch == ' ').trim().to_string()
+}
+
 /// A section sized to what it holds: laid out once to find the narrowest
 /// width its contents need, then again at that width so values on the right
 /// all line up on the same edge.
@@ -1669,7 +1659,7 @@ fn flash_outline(cv: &mut Canvas, panel: u8, x: i32, y: i32, w: i32, h: i32, k: 
             let d = aux.0;
             cv.round_frame(x + pad, y + (h - d) / 2, d, d, d as f32 / 2.0, t, RED, 1.0);
         }
-        Some((T_GLASS | T_GLASS_COMPACT | T_GLASS_BUBBLE, _)) => {
+        Some((T_GLASS_BUBBLE, _)) => {
             let s = px(2.0);
             let (pw, ph) = (w - 2 * s, h - 2 * s);
             cv.round_frame(x + s, y + s, pw, ph, (ph.min(pw) as f32 / 2.0).min(px(22.0) as f32), t, RED, 1.0);
@@ -1847,6 +1837,12 @@ fn held_w(key: usize, w: i32) -> i32 {
 /// The tall graph's scale column, outside its box.
 const TALL_SCALE: f64 = 34.0;
 
+thread_local! {
+    /// The height the frame time graph's panel should come to, to line up
+    /// with the panels beside it (0: its own height).
+    static FTG_H: std::cell::Cell<i32> = std::cell::Cell::new(0);
+}
+
 /// The FT reading is already in the overlay (so the graph needn't repeat it).
 fn ft_reading_shown(st: &Settings) -> bool {
     st.ft_number && METRICS.iter().position(|m| m.key == "ft").map_or(false, |i| st.on.get(i).copied().unwrap_or(false))
@@ -1886,7 +1882,10 @@ fn ftg_live_ops(c: &Ctx, x: i32, y: i32, w: i32, h: i32, compact: bool, panel: u
     }
     ops.push(Op::Fill { x: gx, y: gy + gh / 2, w: gw - col, h: 1, rgb: guide, a: 0.16 });
     if !compact {
-        ops.push(text_op(gx + gw - col, gy + gh / 2 - c.px(6.0), col - c.px(3.0), c.px(12.0), &fmt(top / 2.0), Face::OSemi, small, DIM, RIGHT));
+        // the middle number only where there's room for three
+        if gh >= c.px(50.0) {
+            ops.push(text_op(gx + gw - col, gy + gh / 2 - c.px(6.0), col - c.px(3.0), c.px(12.0), &fmt(top / 2.0), Face::OSemi, small, DIM, RIGHT));
+        }
         ops.push(text_op(gx + gw - col, gy + gh - c.px(13.0), col - c.px(3.0), c.px(12.0), "ms", Face::OSemi, small, DIM, RIGHT));
         let lx = if c.st.names { c.px(26.0) } else { 0 };
         // the frame time you see, and the worst recent frame
@@ -2042,48 +2041,9 @@ fn compose_sel(st0: &Settings, s: &Snap, graph: Option<&Graph>, hist: &HashMap<&
 thread_local! {
     /// Where each panel and pop-up sits in the last picture made (x, y, w, h).
     static SHAPES: std::cell::RefCell<Vec<(i32, i32, i32, i32)>> = std::cell::RefCell::new(Vec::new());
-    /// The shape each overlay window was last given (None: no shape, the whole window).
-    static WIN_SHAPE: std::cell::RefCell<[Option<Vec<(i32, i32, i32, i32)>>; 9]> = std::cell::RefCell::new(Default::default());
-}
-
-/// Glass: Windows blurs the whole window, so the window is shaped to just the
-/// panels and pop-ups in it; a pop-up wider than the panel then doesn't
-/// frost the empty space beside the panel. Without glass the window keeps
-/// its full shape (the see-through parts are see-through anyway). Set only
-/// when the shape changes.
-unsafe fn shape_window(h: HWND, spot: usize, glass: bool, cv_w: i32, cv_h: i32) {
-    let shapes = SHAPES.with(|sh| sh.borrow().clone());
-    // one block filling the window needs no shape
-    let full = shapes.len() == 1 && shapes[0] == (0, 0, cv_w, cv_h);
-    let want = (glass && !shapes.is_empty() && !full).then_some(shapes);
-    let same = WIN_SHAPE.with(|w| w.borrow()[spot.min(8)] == want);
-    if same {
-        return;
-    }
-    match &want {
-        Some(list) => {
-            let rgn = CreateRectRgn(0, 0, 0, 0);
-            if rgn.is_null() {
-                return;
-            }
-            for &(x, y, w, hh) in list {
-                let part = CreateRectRgn(x, y, x + w, y + hh);
-                if !part.is_null() {
-                    CombineRgn(rgn, rgn, part, RGN_OR);
-                    DeleteObject(part);
-                }
-            }
-            // Windows owns the region from here
-            if SetWindowRgn(h, rgn, 1) == 0 {
-                DeleteObject(rgn);
-                return;
-            }
-        }
-        None => {
-            SetWindowRgn(h, null_mut(), 1);
-        }
-    }
-    WIN_SHAPE.with(|w| w.borrow_mut()[spot.min(8)] = want);
+    /// The panels with a glass pane behind them in the last picture made: the
+    /// panel's box, and its shape inside the box (rounded boxes x, y, w, h, radius).
+    static GLASS_AT: std::cell::RefCell<Vec<((i32, i32, i32, i32), Vec<(i32, i32, i32, i32, i32)>)>> = std::cell::RefCell::new(Vec::new());
 }
 
 fn compose_sel_at(st0: &Settings, s: &Snap, graph: Option<&Graph>, hist: &HashMap<&'static str, VecDeque<f32>>,
@@ -2103,7 +2063,11 @@ fn compose_sel_at(st0: &Settings, s: &Snap, graph: Option<&Graph>, hist: &HashMa
     let _ = compact;
     let c = Ctx { k, st, s, graph, hist };
     let mut blocks: Vec<Block> = Vec::new();
+    // where the frame time graph's panels and the game's name sit in the list
+    let mut ftg_idx: Vec<usize> = Vec::new();
+    let mut title_idx: Option<usize> = None;
     if extras && st.game_name && s.fs.is_some() && !s.game.is_empty() {
+        title_idx = Some(blocks.len());
         blocks.push(title_block(&c, &s.game));
     }
     // the frame panel goes first, after a chosen section, or last
@@ -2117,6 +2081,7 @@ fn compose_sel_at(st0: &Settings, s: &Snap, graph: Option<&Graph>, hist: &HashMa
     let ftg_anchor = ftg_style(st).1;
     let ftg_here = st.ftg_on && st.on[settings::metric("ft")] && s.fs.is_some() && pick(ftg_anchor);
     if ftg_here && st.ftg_slot <= 0 {
+        ftg_idx.push(blocks.len());
         blocks.push(ftg_block(&c, None));
     }
     for g in order {
@@ -2131,6 +2096,7 @@ fn compose_sel_at(st0: &Settings, s: &Snap, graph: Option<&Graph>, hist: &HashMa
         if items.is_empty() {
             // nothing on in the section it follows: the graph still takes its place
             if ftg_here && st.ftg_slot > 0 && g == ftg_anchor {
+                ftg_idx.push(blocks.len());
                 blocks.push(ftg_block(&c, None));
             }
             continue;
@@ -2140,6 +2106,7 @@ fn compose_sel_at(st0: &Settings, s: &Snap, graph: Option<&Graph>, hist: &HashMa
         }
         blocks.push(section(&c, g, &items, horiz));
         if ftg_here && st.ftg_slot > 0 && g == ftg_anchor {
+            ftg_idx.push(blocks.len());
             blocks.push(ftg_block(&c, None));
         }
     }
@@ -2267,6 +2234,34 @@ fn compose_sel_at(st0: &Settings, s: &Snap, graph: Option<&Graph>, hist: &HashMa
         blocks.push(Block { w: c.px(160.0), h: c.px(36.0), ops: vec![text_op(c.px(14.0), 0, c.px(140.0), c.px(36.0),
                             "No sensors on", Face::OSemi, c.px(13.0), DIM, LEFT)], panel: 1, edge: st.accent(), lvl: 0, aux: (0, 0) });
     }
+    // side by side and not compact: every panel as tall as the tallest, the
+    // frame time graph fitted to that height (its figures stay on top), so
+    // the tops and bottoms of the row line up. The contents sit in the middle.
+    if horiz && !st.combined_now() && (0..GROUPS.len()).all(|g| !compact_of(st, g)) {
+        let tallest = blocks.iter().enumerate()
+            .filter(|(i, b)| title_idx != Some(*i) && !ftg_idx.contains(i) && b.w > 0)
+            .map(|(_, b)| b.h).max().unwrap_or(0);
+        if tallest > 0 {
+            for &i in &ftg_idx {
+                FTG_H.with(|v| v.set(tallest));
+                let nb = ftg_block(&c, None);
+                FTG_H.with(|v| v.set(0));
+                if let Some(b) = blocks.get_mut(i) {
+                    *b = nb;
+                }
+            }
+        }
+        let target = blocks.iter().enumerate().filter(|(i, b)| title_idx != Some(*i) && b.w > 0).map(|(_, b)| b.h).max().unwrap_or(0);
+        for (i, b) in blocks.iter_mut().enumerate() {
+            // the game's name stays a slim tag; Glass bubble keeps its round shape
+            if title_idx == Some(i) || b.w == 0 || b.h >= target || b.aux.0 > 0 {
+                continue;
+            }
+            let dy = (target - b.h) / 2;
+            shift_ops(&mut b.ops, 0, dy);
+            b.h = target;
+        }
+    }
     if extras {
         for p in &s.pops {
             blocks.push(popup_block(&c, p));
@@ -2309,6 +2304,7 @@ fn compose_sel_at(st0: &Settings, s: &Snap, graph: Option<&Graph>, hist: &HashMa
     let (mut x_run, mut y_next) = (0, 0);
     let flash = stutter_flash(s, st).filter(|(_, on)| *on).is_some();
     SHAPES.with(|sh| sh.borrow_mut().clear());
+    GLASS_AT.with(|g| g.borrow_mut().clear());
     for (bi, b) in blocks.iter().enumerate() {
         let y = y_next;
         // stacked: each panel only as wide as what it holds, lined up on the
@@ -2332,6 +2328,30 @@ fn compose_sel_at(st0: &Settings, s: &Snap, graph: Option<&Graph>, hist: &HashMa
         let cx = 0;
         let cy = 0;
         SHAPES.with(|sh| sh.borrow_mut().push((x, y, bw, bh)));
+        if b.panel != 0 && bw > 0 && bh > 0 {
+            // where its glass pane goes: the panel's own shape, inside its box
+            let shapes: Vec<(i32, i32, i32, i32, i32)> = match (b.panel, theme_of_panel(b.panel)) {
+                (2, _) => vec![(0, 0, bw, bh, b.h.min(c.px(34.0)) / 2)],
+                (_, Some((T_GLASS_BUBBLE, 0))) if b.aux.0 > 0 => {
+                    let pad = c.px(theme(T_GLASS_BUBBLE).pad);
+                    let d = b.aux.0;
+                    let mut v = vec![(pad, (bh - d) / 2, d, d, d / 2)];
+                    if b.aux.1 > 0 {
+                        let cx0 = pad + d + c.px(6.0) - c.px(2.0);
+                        let ch = b.aux.1;
+                        v.push((cx0, (bh - ch) / 2, bw - c.px(theme(T_GLASS_BUBBLE).pad) + c.px(2.0) - cx0, ch, (ch / 2).min(c.px(22.0))));
+                    }
+                    v
+                }
+                (_, Some((T_GLASS_BUBBLE, _))) => {
+                    let s2 = c.px(2.0);
+                    let (pw, ph) = (bw - 2 * s2, bh - 2 * s2);
+                    vec![(s2, s2, pw, ph, (ph.min(pw) / 2).min(c.px(22.0)))]
+                }
+                _ => vec![(0, 0, bw, bh, ((6.0 * k) as i32).min(bh / 2))],
+            };
+            GLASS_AT.with(|g| g.borrow_mut().push(((x, y, bw, bh), shapes)));
+        }
         let r = (6.0 * k) as f32;
         if let Some((t, g)) = theme_of_panel(b.panel) {
             theme_panel_paint(&mut cv, t, g, x, y, bw, bh, k, alpha, b.lvl, b.aux);
@@ -2604,18 +2624,6 @@ struct GCache {
 /// The small window the CPU's thread bars are drawn in.
 static THR_WIN: AtomicUsize = AtomicUsize::new(0);
 
-/// The small windows that sit on top of the panel (graph, thread bars) and
-/// beside it (stutter note, thread panel, frame pacing): raised above the
-/// panel's windows, in that order.
-unsafe fn raise_small() {
-    for w in [LIVE_WIN.load(Ordering::Relaxed), THR_WIN.load(Ordering::Relaxed), CAUSE_WIN.load(Ordering::Relaxed),
-              THREADS_WIN.load(Ordering::Relaxed), PACE_WIN.load(Ordering::Relaxed)] {
-        let w = w as HWND;
-        if !w.is_null() && IsWindowVisible(w) != 0 {
-            SetWindowPos(w, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-        }
-    }
-}
 
 /// Glass blur on a small window, set only when it changes: setting it again
 /// on every redraw makes Windows redo the blur, which can flash.
@@ -2637,21 +2645,18 @@ fn thr_hide() {
     }
 }
 
-/// Cut a patch out of the picture (left clear there) for a small live window.
-fn cut_patch(cv: &mut Canvas, x: i32, y: i32, w: i32, h: i32, m: i32) -> Option<(Canvas, i32, i32)> {
+/// A clear patch the size of a moving part, for its small live window. The
+/// panel keeps its own picture there (no hole), and the small window holds
+/// only what moves, drawn on clear: laid over the panel it looks exactly as
+/// if drawn on it, and if the two are ever a frame apart there's no hole to
+/// flash through, just the panel as it is.
+fn cut_patch(cv: &Canvas, x: i32, y: i32, w: i32, h: i32, m: i32) -> Option<(Canvas, i32, i32)> {
     let (rx, ry) = ((x - m).max(0), (y - m).max(0));
     let (rw, rh) = ((x + w + m).min(cv.w) - rx, (y + h + m).min(cv.h) - ry);
     if rw <= 0 || rh <= 0 {
         return None;
     }
-    let mut p = Canvas::new(rw, rh);
-    for yy in 0..rh {
-        let src = ((ry + yy) * cv.w + rx) as usize;
-        let dst = (yy * rw) as usize;
-        p.px[dst..dst + rw as usize].copy_from_slice(&cv.px[src..src + rw as usize]);
-        cv.px[src..src + rw as usize].fill(0);
-    }
-    Some((p, rx, ry))
+    Some((Canvas::new(rw, rh), rx, ry))
 }
 
 /// The thread bars moved: redraw just their small window.
@@ -2785,9 +2790,19 @@ pub fn text_now(key: &str) -> String {
         let n = crate::sensors::thread_loads().len();
         return if n == 0 { "--".into() } else { format!("{n} threads") };
     }
+    text_plain(key)
+}
+
+/// A reading's figure as a number, even where the overlay shows it another
+/// way (CPU use as thread bars): for the Sensors tiles.
+pub fn text_plain(key: &str) -> String {
     let g = STATE.lock().unwrap();
     match g.as_ref() {
-        Some(state) => shown(key, &state.snap),
+        Some(state) => {
+            let mut st = settings::get();
+            st.cpu_threads = false;
+            shown_with(key, &state.snap, &st)
+        }
         None => "--".into(),
     }
 }
@@ -2833,6 +2848,212 @@ pub fn preview_parts(st: &Settings) -> Vec<(i32, Canvas)> {
 }
 
 // ---- the window ---------------------------------------------------------------
+
+// ---- glass panes ------------------------------------------------------------------
+//
+// Windows frosts the whole of a window, gaps and all. So the overlay's own
+// windows are never frosted: each panel and pop-up gets a frosted pane of its
+// own, exactly its size, just behind it. Glass on or off only shows or hides
+// the panes, and a pane is only moved when its panel moves or changes size.
+
+struct Pane {
+    h: HWND,
+    spot: usize,
+    /// where it is now (x, y, w, h) and its shape, when shown
+    at: Option<((i32, i32, i32, i32), Vec<(i32, i32, i32, i32, i32)>)>,
+}
+
+/// Every pane made (spot, window), for the tests.
+static PANE_LIST: Mutex<Vec<(usize, usize)>> = Mutex::new(Vec::new());
+
+thread_local! {
+    static PANES: std::cell::RefCell<Vec<Pane>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+unsafe fn new_pane() -> HWND {
+    let cls = wide("FrameLensFPSOverlay");
+    let h = CreateWindowExW(
+        WS_EX_TOPMOST | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+        cls.as_ptr(), wide("FrameLens FPS glass").as_ptr(), WS_POPUP,
+        0, 0, 10, 10, null_mut(), null_mut(), GetModuleHandleW(null()), null(),
+    );
+    if !h.is_null() {
+        set_blur(h, true);
+    }
+    h
+}
+
+/// The panes behind one spot's window: one per glass panel in the picture
+/// just made (`glass` false: none), the rest hidden.
+unsafe fn panes_for(spot: usize, main: HWND, wx: i32, wy: i32, glass: bool) {
+    let glass = glass && !PANES_OFF.load(Ordering::Relaxed);
+    let want: Vec<((i32, i32, i32, i32), Vec<(i32, i32, i32, i32, i32)>)> = if glass {
+        GLASS_AT.with(|g| g.borrow().iter().map(|((x, y, w, h), sh)| ((wx + x, wy + y, *w, *h), sh.clone())).collect())
+    } else {
+        Vec::new()
+    };
+    PANES.with(|pp| {
+        let mut pp = pp.borrow_mut();
+        let have = pp.iter().filter(|p| p.spot == spot).count();
+        for _ in have..want.len() {
+            let h = new_pane();
+            if h.is_null() {
+                break;
+            }
+            pp.push(Pane { h, spot, at: None });
+            PANE_LIST.lock().unwrap().push((spot, h as usize));
+        }
+        let mut n = 0;
+        for p in pp.iter_mut().filter(|p| p.spot == spot) {
+            match want.get(n) {
+                Some(w) => {
+                    if p.at.as_ref() != Some(w) {
+                        let ((x, y, bw, bh), shapes) = w;
+                        let resized = p.at.as_ref().map_or(true, |a| a.0 .2 != *bw || a.0 .3 != *bh || a.1 != *shapes);
+                        if resized {
+                            // its shape: the panel's rounded corners (a bubble: the
+                            // bubble and its capsule); Windows owns the region after
+                            let rgn = CreateRectRgn(0, 0, 0, 0);
+                            if !rgn.is_null() {
+                                for &(sx, sy, sw, sh, sr) in shapes {
+                                    let part = CreateRoundRectRgn(sx, sy, sx + sw + 1, sy + sh + 1, 2 * sr, 2 * sr);
+                                    if !part.is_null() {
+                                        CombineRgn(rgn, rgn, part, RGN_OR);
+                                        DeleteObject(part);
+                                    }
+                                }
+                                if SetWindowRgn(p.h, rgn, 0) == 0 {
+                                    DeleteObject(rgn);
+                                }
+                            }
+                        }
+                        // all but see-through, so Windows keeps it on screen
+                        let mut cv = Canvas::new((*bw).max(1), (*bh).max(1));
+                        cv.px.fill(0x0100_0000);
+                        draw::present_layered(p.h, &cv, *x, *y);
+                        p.at = Some(w.clone());
+                    }
+                    if IsWindowVisible(p.h) == 0 {
+                        // shown straight into its place under the panel, never above it
+                        SetWindowPos(p.h, main, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+                    }
+                }
+                None => {
+                    if IsWindowVisible(p.h) != 0 {
+                        ShowWindow(p.h, SW_HIDE);
+                    }
+                }
+            }
+            n += 1;
+        }
+    });
+}
+
+/// Hide the panes of the spots `keep` says no to.
+fn panes_hide(keep: &dyn Fn(usize) -> bool) {
+    PANES.with(|pp| {
+        for p in pp.borrow().iter() {
+            if !keep(p.spot) {
+                unsafe {
+                    if IsWindowVisible(p.h) != 0 {
+                        ShowWindow(p.h, SW_HIDE);
+                    }
+                }
+            }
+        }
+    });
+}
+
+/// Put the overlay's windows back in order above the game, in one go (so
+/// nothing shows above what should cover it for even a moment): the small
+/// windows on top, then each spot's window with its glass panes just under it.
+unsafe fn restack() {
+    let mut order: Vec<HWND> = Vec::new();
+    let vis = |w: HWND| !w.is_null() && IsWindowVisible(w) != 0;
+    for w in [PACE_WIN.load(Ordering::Relaxed), THREADS_WIN.load(Ordering::Relaxed), CAUSE_WIN.load(Ordering::Relaxed),
+              THR_WIN.load(Ordering::Relaxed), LIVE_WIN.load(Ordering::Relaxed)] {
+        if vis(w as HWND) {
+            order.push(w as HWND);
+        }
+    }
+    let panes: Vec<(usize, HWND)> = PANES.with(|pp| pp.borrow().iter().map(|p| (p.spot, p.h)).collect());
+    for i in 0..9 {
+        let w = win(i);
+        if vis(w) {
+            order.push(w);
+            for &(sp, ph) in &panes {
+                if sp == i && vis(ph) {
+                    order.push(ph);
+                }
+            }
+        }
+    }
+    if order.is_empty() {
+        return;
+    }
+    let mut d = BeginDeferWindowPos(order.len() as i32);
+    let mut prev = HWND_TOPMOST;
+    for w in order {
+        if d.is_null() {
+            return;
+        }
+        d = DeferWindowPos(d, w, prev, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        prev = w;
+    }
+    if !d.is_null() {
+        EndDeferWindowPos(d);
+    }
+    panes_check();
+}
+
+/// Set when Windows didn't keep a pane under its panel (it would frost over
+/// the figures): the panes are dropped and the panel's own window is frosted
+/// whole instead, as before 2.44.
+static PANES_OFF: AtomicBool = AtomicBool::new(false);
+
+/// Every pane on show must sit under its spot's window; if one doesn't, the
+/// panes are given up (see PANES_OFF).
+unsafe fn panes_check() {
+    let panes: Vec<(usize, HWND)> = PANES.with(|pp| pp.borrow().iter().map(|p| (p.spot, p.h)).collect());
+    for (sp, ph) in panes {
+        let main = win(sp);
+        if main.is_null() || IsWindowVisible(ph) == 0 || IsWindowVisible(main) == 0 {
+            continue;
+        }
+        // walk down from the panel: the pane must come after it
+        let mut w = GetWindow(main, GW_HWNDNEXT);
+        let mut below = false;
+        for _ in 0..400 {
+            if w.is_null() {
+                break;
+            }
+            if w == ph {
+                below = true;
+                break;
+            }
+            w = GetWindow(w, GW_HWNDNEXT);
+        }
+        if !below && !PANES_OFF.swap(true, Ordering::Relaxed) {
+            crate::log("glass panes: a pane went above its panel; frosting the panel's window instead");
+            panes_hide(&|_| false);
+            refresh(true);
+            return;
+        }
+    }
+}
+
+/// The lowest small window on show (the graph, thread bars, notes): a spot's
+/// window shown goes just under it, so it never covers them for a moment.
+unsafe fn small_floor() -> HWND {
+    for w in [LIVE_WIN.load(Ordering::Relaxed), THR_WIN.load(Ordering::Relaxed), CAUSE_WIN.load(Ordering::Relaxed),
+              THREADS_WIN.load(Ordering::Relaxed), PACE_WIN.load(Ordering::Relaxed)] {
+        let w = w as HWND;
+        if !w.is_null() && IsWindowVisible(w) != 0 {
+            return w;
+        }
+    }
+    HWND_TOPMOST
+}
 
 /// Windows' blur behind the window (the frosted glass look), on or off.
 unsafe fn set_blur(h: HWND, on: bool) {
@@ -3348,6 +3569,7 @@ fn refresh_here(force: bool) {
     if !show && view != View::Off {
         live_hide();
         thr_hide();
+        panes_hide(&|_| false);
         if stale || force || changed || (view == View::Small && util_moving()) {
             draw_little(&st, &state.snap, view, &mut state.blur);
         }
@@ -3359,6 +3581,7 @@ fn refresh_here(force: bool) {
             state.last_sig.clear();
             live_hide();
             thr_hide();
+            panes_hide(&|_| false);
             for i in 0..9 {
                 let h = win(i);
                 if !h.is_null() && IsWindowVisible(h) != 0 {
@@ -3464,7 +3687,7 @@ fn refresh_here(force: bool) {
         let th_h = THR_WIN.load(Ordering::Relaxed) as HWND;
         let mut thr: Option<(Canvas, Vec<u32>, ThrAt, (i32, i32))> = None;
         if let (Some(t), false) = (THR_AT.with(|g| g.get()), th_h.is_null()) {
-            if let Some((mut tcv, rx, ry)) = cut_patch(&mut cv, t.x, t.y, t.w, t.h, (2.0 * ov_k(&st)).round() as i32) {
+            if let Some((mut tcv, rx, ry)) = cut_patch(&cv, t.x, t.y, t.w, t.h, (2.0 * ov_k(&st)).round() as i32) {
                 let tbase = tcv.px.clone();
                 let t2 = ThrAt { x: t.x - rx, y: t.y - ry, ..t };
                 draw_thr(&mut tcv, t2);
@@ -3477,16 +3700,7 @@ fn refresh_here(force: bool) {
         let mut live: Option<(Canvas, Vec<u32>, FtgAt, (i32, i32))> = None;
         if let (Some(f), false) = (ftg_at, lh.is_null()) {
             let m = (3.0 * ov_k(&st)).round() as i32;
-            let (rx, ry) = ((f.x - m).max(0), (f.y - m).max(0));
-            let (rw, rh) = ((f.x + f.w + m).min(cv.w) - rx, (f.y + f.h + m).min(cv.h) - ry);
-            if rw > 0 && rh > 0 {
-                let mut lcv = Canvas::new(rw, rh);
-                for yy in 0..rh {
-                    let src = ((ry + yy) * cv.w + rx) as usize;
-                    let dst = (yy * rw) as usize;
-                    lcv.px[dst..dst + rw as usize].copy_from_slice(&cv.px[src..src + rw as usize]);
-                    cv.px[src..src + rw as usize].fill(0);
-                }
+            if let Some((lcv, rx, ry)) = cut_patch(&cv, f.x, f.y, f.w, f.h, m) {
                 let lbase = lcv.px.clone();
                 let f2 = FtgAt { x: f.x - rx, y: f.y - ry, ..f };
                 live = Some((lcv, lbase, f2, (rx, ry)));
@@ -3501,18 +3715,20 @@ fn refresh_here(force: bool) {
         }
         unsafe {
             let (x, y) = place_xy(&st, spot, cv.w, cv.h);
-            // the small windows first, then the panel with its holes: the
-            // holes never show for a moment without what goes in them
+            // the panel first, then what moves on it (neither has a hole the
+            // other must fill, so the order can't flash; this way a moved
+            // panel never shows the old line on its new place)
+            draw::present_layered(h, &cv, x, y);
+            let mut raise = false;
             if let Some((lcv, _, f2, (rx, ry))) = live.as_mut() {
                 draw_ftg(lcv, *f2, &st, &state.snap);
                 let (lx, ly) = (x + *rx, y + *ry);
                 draw::present_layered(lh, lcv, lx, ly);
                 *rx = lx;
                 *ry = ly;
-                blur_once(lh, 0, st.background == 0);
-                SetWindowPos(lh, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
                 if IsWindowVisible(lh) == 0 {
                     ShowWindow(lh, SW_SHOWNOACTIVATE);
+                    raise = true;
                 }
             } else if spot == ftg_spot {
                 live_hide();
@@ -3522,15 +3738,12 @@ fn refresh_here(force: bool) {
                 draw::present_layered(th_h, tcv, tx, ty);
                 *rx = tx;
                 *ry = ty;
-                blur_once(th_h, 1, st.background == 0);
-                SetWindowPos(th_h, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
                 if IsWindowVisible(th_h) == 0 {
                     ShowWindow(th_h, SW_SHOWNOACTIVATE);
+                    raise = true;
                 }
                 thr_any = true;
             }
-            shape_window(h, spot as usize, st.background == 0, cv.w, cv.h);
-            draw::present_layered(h, &cv, x, y);
             let base = if live.is_some() || thr.is_some() { Some(base.unwrap_or_default()) } else { base };
             GCACHE.with(|c| {
                 let mut c = c.borrow_mut();
@@ -3539,18 +3752,25 @@ fn refresh_here(force: bool) {
                     c.push(GCache { spot, base, cv, ftg: ftg_at, pos: (x, y), live, thr });
                 }
             });
-            let blur = st.background == 0;
+            // the overlay's own window is never frosted (its glass is the panes),
+            // unless Windows wouldn't keep the panes under it
+            let blur = st.background == 0 && PANES_OFF.load(Ordering::Relaxed);
             if state.blur[spot as usize] != Some(blur) {
                 state.blur[spot as usize] = Some(blur);
                 set_blur(h, blur);
             }
             if IsWindowVisible(h) == 0 {
-                ShowWindow(h, SW_SHOWNOACTIVATE);
-                // shown just now, it went to the top: the small windows go back above it
-                raise_small();
+                // shown straight into its place, under the graph and notes
+                SetWindowPos(h, small_floor(), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+                raise = true;
+            }
+            panes_for(spot as usize, h, x, y, st.background == 0);
+            if raise {
+                restack();
             }
         }
     }
+    panes_hide(&|sp| used[sp]);
     unsafe {
         for i in 0..9 {
             let h = win(i);
@@ -3715,17 +3935,10 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             }
             static TICK: AtomicUsize = AtomicUsize::new(0);
             if TICK.fetch_add(1, Ordering::Relaxed) % 30 == 0 {
-                // stay above the game
+                // stay above the game: every window at once, in its order (one
+                // at a time, a panel would cover the graph on it for a moment)
                 let _ = h;
-                for i in 0..9 {
-                    let w = win(i);
-                    if !w.is_null() && IsWindowVisible(w) != 0 {
-                        SetWindowPos(w, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-                    }
-                }
-                // the graph and thread bars sit on the panel: they go back above it,
-                // else the panel's blur covers them until the next full redraw (flicker)
-                raise_small();
+                restack();
             }
             0
         }
@@ -4358,6 +4571,34 @@ pub fn test_rects() -> String {
         add("thr".into(), THR_WIN.load(Ordering::Relaxed) as HWND);
         add("live".into(), LIVE_WIN.load(Ordering::Relaxed) as HWND);
         add("threads".into(), THREADS_WIN.load(Ordering::Relaxed) as HWND);
+        let panes = PANE_LIST.lock().unwrap().clone();
+        for &(sp, ph) in &panes {
+            add(format!("pane{sp}"), ph as HWND);
+        }
+        // the order on screen, top first
+        let mut names = Vec::new();
+        let mut w = GetTopWindow(null_mut());
+        for _ in 0..2000 {
+            if w.is_null() {
+                break;
+            }
+            if IsWindowVisible(w) != 0 {
+                let mut nm = None;
+                for i in 0..9 {
+                    if win(i) == w { nm = Some(format!("main{i}")); }
+                }
+                if w == LIVE_WIN.load(Ordering::Relaxed) as HWND { nm = Some("live".into()); }
+                if w == THR_WIN.load(Ordering::Relaxed) as HWND { nm = Some("thr".into()); }
+                if w == CAUSE_WIN.load(Ordering::Relaxed) as HWND { nm = Some("cause".into()); }
+                for &(sp, ph) in &panes {
+                    if ph as HWND == w { nm = Some(format!("pane{sp}")); }
+                }
+                if let Some(n) = nm { names.push(n); }
+            }
+            w = GetWindow(w, GW_HWNDNEXT);
+        }
+        out.push(format!("ORDER {}", names.join(">")));
+        out.push(format!("PANES_OFF {}", PANES_OFF.load(Ordering::Relaxed)));
     }
     out.join(" | ")
 }

@@ -109,7 +109,6 @@ pub(super) fn section_base_at(c: &Ctx, g: usize, items: &[usize], horizontal: bo
     let st = c.st;
     let s = c.s;
     let style = st.style_of(g);
-    let k = c.k;
     let mut ops = Vec::new();
     let pad = c.px(10.0);
     LAT_STAR.with(|v| v.set(s.fs.as_ref().map_or(false, |f| f.lat_src == 2)));
@@ -150,38 +149,82 @@ pub(super) fn section_base_at(c: &Ctx, g: usize, items: &[usize], horizontal: bo
     let real = if frame && st.real_fps { fs.and_then(|f| f.rendered).map(|r| format!("{r:.0}")) } else { None };
 
     if style == 0 {
-        // ---- A: a pill of values only ----
+        // ---- A: a pill of values only (also the slim line every style goes
+        // into across the top, named as the Look tab says) ----
+        // names: -1 the Glass pill itself, 0 off, 1 where needed, 2 above, 3 before
+        let cmode = if COMPACT_NOW.with(|v| v.get()) { st.cnames } else { -1 };
+        let above = cmode == 2;
         let mut x = c.px(14.0);
-        let h = c.px(34.0);
-        if !heading.is_empty() && names {
+        let h = c.px(if above { 42.0 } else { 34.0 });
+        let show_head = if cmode >= 0 { cmode != 0 } else { names };
+        if !heading.is_empty() && show_head {
             let (w, _) = draw::measure(&heading, Face::OBold, head_px);
             x += brand_name_ops(&mut ops, c, x, 0, w, h, &heading, head_px, brand_head(g));
             x += w + c.px(10.0);
         }
+        // where needed: only figures that share a unit with another in the section
+        let units: Vec<String> = items.iter().map(|&i| unit_of(&val(i))).collect();
+        let shared = |n: usize| !units[n].is_empty() && units.iter().filter(|u| **u == units[n]).count() > 1;
+        let small_px = c.px(9.5);
+        let (ny, nh) = (c.px(5.0), c.px(12.0));
+        let (vy, vh) = if above { (c.px(16.0), h - c.px(19.0)) } else { (0, h) };
         for (n, &i) in items.iter().enumerate() {
             if n > 0 {
                 x += c.px(12.0);
             }
             let big = key(i) == "fps";
             let px = if big { c.px(20.0 * st.fps_size as f64 / 100.0) } else { c.px(14.0) };
-            // compact: FPS, LAT and ANIM named, in the size of the GPU / CPU names
-            if let Some(nm) = compact_name(key(i)) {
-                let (nw, _) = draw::measure(nm, Face::OBold, head_px);
-                ops.push(text_op(x, 0, nw, h, nm, Face::OBold, head_px, HEAD, LEFT));
-                x += nw + c.px(6.0);
-            }
+            let nm: Option<String> = match cmode {
+                -1 => compact_name(key(i)).map(|v| v.to_string()),
+                0 => None,
+                1 => compact_name(key(i)).map(|v| v.to_string()).or_else(|| (shared(n) && !big).then(|| tiny_name(i))),
+                _ => Some(if big { "FPS".to_string() } else { tiny_name(i) }),
+            };
             let w = slot_w(i, &val(i), Face::OMono, px, st);
-            ops.push(text_op(x, 0, w, h, &val(i), Face::OMono, px, col(i), if big { LEFT } else { RIGHT }));
-            x += w;
-            // with frame generation and REAL ticked: the game's own frame rate
-            // after a thin divider, "150 | 50", in the same size and colour
+            if above && !big {
+                // a small name over the figure
+                let nm = nm.unwrap_or_default();
+                let nw = draw::measure(&nm, Face::OBold, small_px).0;
+                let cw = nw.max(w);
+                ops.push(text_op(x, ny, nw, nh, &nm, Face::OBold, small_px, HEAD, LEFT));
+                ops.push(text_op(x, vy, w, vh, &val(i), Face::OMono, px, col(i), LEFT));
+                x += cw;
+            } else {
+                if let Some(nm) = nm.as_ref() {
+                    let (nw, _) = draw::measure(nm, Face::OBold, head_px);
+                    ops.push(text_op(x, 0, nw, h, nm, Face::OBold, head_px, HEAD, LEFT));
+                    x += nw + c.px(6.0);
+                }
+                ops.push(text_op(x, 0, w, h, &val(i), Face::OMono, px, col(i), if big { LEFT } else { RIGHT }));
+                x += w;
+            }
+            // with frame generation and REAL ticked: the game's own frame rate,
+            // after a thin divider ("150 | 50"), or named REAL when names are on
             if let Some(rv) = real.as_ref().filter(|_| big) {
-                x += c.px(7.0);
-                ops.push(Op::Fill { x, y: h / 2 - px * 2 / 5, w: c.px(1.5).max(1), h: px * 4 / 5, rgb: HEAD, a: 0.7 });
-                x += c.px(1.5).max(1) + c.px(7.0);
                 let rw = draw::measure(&digit_shape(rv), Face::OMono, px).0;
-                ops.push(text_op(x, 0, rw, h, rv, Face::OMono, px, col(i), LEFT));
-                x += rw;
+                if cmode <= 0 {
+                    x += c.px(7.0);
+                    ops.push(Op::Fill { x, y: h / 2 - px * 2 / 5, w: c.px(1.5).max(1), h: px * 4 / 5, rgb: HEAD, a: 0.7 });
+                    x += c.px(1.5).max(1) + c.px(7.0);
+                    ops.push(text_op(x, 0, rw, h, rv, Face::OMono, px, col(i), LEFT));
+                    x += rw;
+                } else {
+                    x += c.px(12.0);
+                    let rpx = c.px(14.0);
+                    let rw = draw::measure(&digit_shape(rv), Face::OMono, rpx).0;
+                    if above {
+                        let nw = draw::measure("REAL", Face::OBold, small_px).0;
+                        ops.push(text_op(x, ny, nw, nh, "REAL", Face::OBold, small_px, HEAD, LEFT));
+                        ops.push(text_op(x, vy, rw, vh, rv, Face::OMono, rpx, 0x4FC3F7, LEFT));
+                        x += nw.max(rw);
+                    } else {
+                        let (nw, _) = draw::measure("REAL", Face::OBold, head_px);
+                        ops.push(text_op(x, 0, nw, h, "REAL", Face::OBold, head_px, HEAD, LEFT));
+                        x += nw + c.px(6.0);
+                        ops.push(text_op(x, 0, rw, h, rv, Face::OMono, rpx, 0x4FC3F7, LEFT));
+                        x += rw;
+                    }
+                }
             }
         }
         if let Some(t) = fg_tag.as_ref().filter(|_| frame && has_fps) {
@@ -196,9 +239,15 @@ pub(super) fn section_base_at(c: &Ctx, g: usize, items: &[usize], horizontal: bo
 
     if horizontal {
         // ---- one line across the screen ----
+        // the slim line (Underline): names as the Look tab says
+        let cmode = if COMPACT_NOW.with(|v| v.get()) { st.cnames } else { -1 };
+        let above = cmode == 2;
         let line_h = if frame && has_fps { c.px(40.0 * (st.fps_size as f64 / 100.0).max(1.0)) } else { c.px(28.0) };
+        let line_h = if above { line_h.max(c.px(38.0)) } else { line_h };
+        let units: Vec<String> = items.iter().map(|&i| unit_of(&val(i))).collect();
+        let shared = |n: usize| !units[n].is_empty() && units.iter().filter(|u| **u == units[n]).count() > 1;
         let mut x = pad + c.px(4.0);
-        if !heading.is_empty() {
+        if !heading.is_empty() && cmode != 0 {
             let (w, _) = draw::measure(&heading, Face::OBold, head_px);
             x += brand_name_ops(&mut ops, c, x, pad, w, line_h, &heading, head_px, brand_head(g));
             x += w + c.px(10.0);
@@ -208,65 +257,50 @@ pub(super) fn section_base_at(c: &Ctx, g: usize, items: &[usize], horizontal: bo
                 x += c.px(14.0);
             }
             let big = key(i) == "fps";
-            let shadow_names = names && !(style == 2 && !big);
+            let shadow_names = match cmode {
+                -1 => names,
+                0 => false,
+                1 => compact_name(key(i)).is_some() || (shared(n) && !big),
+                2 => big,
+                _ => true,
+            };
+            // above: a small name over the figure (its column as wide as the wider)
+            let top_name = (above && !big).then(|| tiny_name(i));
+            let top_w = top_name.as_ref().map_or(0, |t| draw::measure(t, Face::OBold, c.px(9.5)).0);
+            if let Some(t) = top_name.as_ref() {
+                ops.push(text_op(x, pad + c.px(1.0), top_w, c.px(11.0), t, Face::OBold, c.px(9.5), HEAD, LEFT));
+            }
+            let x_col = x;
             if shadow_names {
                 let (lw, _) = draw::measure(&label(i), Face::OSemi, lab_px);
                 ops.push(text_op(x, pad, lw, line_h, &label(i), Face::OSemi, lab_px, DIM, LEFT));
                 x += lw + c.px(6.0);
             }
             match style {
-                2 if !big && !settings::is_text(key(i)) => {
-                    // C: a ring with the value inside
-                    let d = c.px(34.0);
-                    let cy = pad as f32 + line_h as f32 / 2.0;
-                    ops.push(Op::Ring { cx: x as f32 + d as f32 / 2.0, cy, r: d as f32 / 2.0 - 3.0 * k as f32,
-                                        th: 4.0 * k as f32, frac: frac_of(key(i), num(key(i), s), s), rgb: col(i) });
-                    let short = ring_text(&val(i)); let _ = val(i).replace(" GB", "").replace(" MB/s", "").replace(" ms", "").replace(" W", "W");
-                    ops.push(text_op(x, pad, d, line_h, &short, Face::OMono, c.px(10.0), 0xFFFFFF, CENTRE));
-                    if names {
-                        let (lw, _) = draw::measure(&label(i), Face::OSemi, c.px(11.0));
-                        ops.push(text_op(x + d + c.px(4.0), pad, lw, line_h, &label(i), Face::OSemi, c.px(11.0), DIM, LEFT));
-                        x += lw + c.px(4.0);
-                    }
-                    x += d;
-                }
-                3 if !big && !settings::is_text(key(i)) => {
-                    // D: a short bar, then the value
-                    let bw = c.px(46.0);
-                    let by = pad + line_h / 2 - c.px(2.0);
-                    ops.push(Op::Fill { x, y: by, w: bw, h: c.px(5.0), rgb: 0xFFFFFF, a: 0.12 });
-                    let f = frac_of(key(i), num(key(i), s), s);
-                    ops.push(Op::Fill { x, y: by, w: (bw as f32 * f) as i32, h: c.px(5.0), rgb: col(i), a: 1.0 });
-                    x += bw + c.px(6.0);
-                    let vw = slot_w(i, &val(i), Face::OMono, val_px, st);
-                    ops.push(text_op(x, pad, vw, line_h, &val(i), Face::OMono, val_px, col(i), RIGHT));
-                    x += vw;
-                }
                 8 if !big && !settings::is_text(key(i)) => {
                     // I: the value with a thin bar under it
-                    let vw = slot_w(i, &val(i), Face::OMono, val_px, st).max(c.px(46.0));
-                    ops.push(text_op(x, pad, vw, line_h - c.px(6.0), &val(i), Face::OMono, val_px, 0xFFFFFF, LEFT));
+                    let vw = slot_w(i, &val(i), Face::OMono, val_px, st).max(c.px(46.0)).max(top_w);
+                    let ty = if above { pad + c.px(12.0) } else { pad };
+                    ops.push(text_op(x, ty, vw, line_h - c.px(6.0) - (ty - pad), &val(i), Face::OMono, val_px, 0xFFFFFF, LEFT));
                     let by = pad + line_h - c.px(5.0);
                     ops.push(Op::Fill { x, y: by, w: vw, h: c.px(3.0), rgb: 0xFFFFFF, a: 0.25 });
                     let f = frac_of(key(i), num(key(i), s), s);
                     ops.push(Op::Fill { x, y: by, w: (vw as f32 * f) as i32, h: c.px(3.0), rgb: col(i), a: 1.0 });
                     x += vw;
                 }
-                4 if !big && !frame && !settings::is_text(key(i)) => {
-                    // E: value with a little history line
-                    let sw = c.px(60.0);
-                    let vw = slot_w(i, &val(i), Face::OMono, c.px(13.0), st);
-                    ops.push(text_op(x, pad, vw.max(sw), line_h / 2, &val(i), Face::OMono, c.px(13.0), col(i), LEFT));
-                    spark_ops(c, key(i), col(i), x, pad + line_h / 2, sw, line_h / 2, &mut ops);
-                    x += vw.max(sw);
-                }
                 _ => {
                     let px = if big { ((big_px as f64) * st.fps_size as f64 / 100.0) as i32 } else { val_px };
                     let vw = slot_w(i, &val(i), Face::OMono, px, st);
-                    ops.push(text_op(x, pad, vw, line_h, &val(i), Face::OMono, px, col(i), if big { LEFT } else { RIGHT }));
-                    x += vw;
+                    if top_name.is_some() {
+                        ops.push(text_op(x, pad + c.px(12.0), vw.max(top_w), line_h - c.px(12.0), &val(i), Face::OMono, px, col(i), LEFT));
+                        x += vw.max(top_w);
+                    } else {
+                        ops.push(text_op(x, pad, vw, line_h, &val(i), Face::OMono, px, col(i), if big { LEFT } else { RIGHT }));
+                        x += vw;
+                    }
                 }
             }
+            let _ = x_col;
             if big {
                 if let Some(t) = &fg_tag {
                     let (w, _) = draw::measure(t, Face::OBold, head_px);
@@ -537,40 +571,11 @@ pub(super) fn section_base_at(c: &Ctx, g: usize, items: &[usize], horizontal: bo
             y += ch + c.px(4.0);
         }
     }
-    if frame && style == 4 && fps_i.is_none() {
-        // graph style without FPS: the other frame figures on one line
-        let mut x = inner_x;
-        let mut parts: Vec<(String, String, u32)> = rest.iter().map(|&i| (label(i), val(i), col(i))).collect();
-        if let Some(rv) = &real {
-            parts.push(("Real".into(), rv.clone(), 0x4FC3F7));
-        }
-        real_done = true;
-        let lh = c.px(18.0);
-        for (l, v, cl) in parts {
-            if names {
-                let lw = draw::measure(&l, Face::OSemi, c.px(11.0)).0;
-                ops.push(text_op(x, y, lw, lh, &l, Face::OSemi, c.px(11.0), DIM, LEFT));
-                x += lw + c.px(4.0);
-            }
-            let vw = fig_w(&l, &v, Face::OMono, c.px(12.0));
-            ops.push(text_op(x, y, vw, lh, &v, Face::OMono, c.px(12.0), cl, LEFT));
-            x += vw + c.px(10.0);
-        }
-        w = w.max(x + pad);
-        if !rest.is_empty() || real.is_some() {
-            y += lh + c.px(2.0);
-        }
-        rest.clear();
-    }
     if !real_done && real.is_some() {
         // the game's own FPS when frame generation is on
         rest.insert(0, usize::MAX);
     }
     // other rows
-    let ring_mode = style == 2;
-    let mut ring_x = inner_x;
-    let ring_d = c.px(48.0);
-    let mut ring_row = false;
     for &i in &rest {
         let (lab, v, cl, fr, k2) = if i == usize::MAX {
             ("Real".to_string(), real.clone().unwrap_or_default(), 0x4FC3F7, 0.0, "real")
@@ -578,32 +583,7 @@ pub(super) fn section_base_at(c: &Ctx, g: usize, items: &[usize], horizontal: bo
             (label(i), val(i), col(i), frac_of(key(i), num(key(i), s), s), key(i))
         };
         let word = k2 != "real" && settings::is_text(k2);
-        if word && ring_row {
-            // finish the row of rings before the words
-            y += ring_d + c.px(18.0);
-            ring_row = false;
-            ring_x = inner_x;
-        }
         match style {
-            2 if ring_mode && !word => {
-                // C: rings, three to a row, label under
-                if ring_x + ring_d > inner_x + 3 * (ring_d + c.px(10.0)) {
-                    ring_x = inner_x;
-                    y += ring_d + c.px(18.0);
-                }
-                let r = ring_d as f32 / 2.0 - 3.0 * k as f32;
-                ops.push(Op::Ring { cx: ring_x as f32 + ring_d as f32 / 2.0, cy: y as f32 + ring_d as f32 / 2.0, r,
-                                    th: 5.0 * k as f32, frac: fr, rgb: cl });
-                let short = ring_text(&v); let _ = v.replace(" GB", "").replace(" MB/s", "").replace(" ms", "").replace(" W", "W");
-                ops.push(text_op(ring_x, y, ring_d, ring_d, &short, Face::OMono, c.px(11.0), 0xFFFFFF, CENTRE));
-                if names {
-                    ops.push(text_op(ring_x - c.px(6.0), y + ring_d, ring_d + c.px(12.0), c.px(16.0), &lab.to_uppercase(),
-                                     Face::OSemi, c.px(10.0), DIM, CENTRE));
-                }
-                ring_x += ring_d + c.px(10.0);
-                ring_row = true;
-                w = w.max(ring_x + pad);
-            }
             8 if !word => {
                 // I: name and value, a thin bar under (no panel)
                 let lh = c.px(17.0);
@@ -618,34 +598,6 @@ pub(super) fn section_base_at(c: &Ctx, g: usize, items: &[usize], horizontal: bo
                 ops.push(Op::Fill { x: inner_x, y, w: row_w, h: c.px(3.0), rgb: 0xFFFFFF, a: 0.25 });
                 ops.push(Op::Fill { x: inner_x, y, w: (row_w as f32 * fr) as i32, h: c.px(3.0), rgb: cl, a: 1.0 });
                 y += c.px(8.0);
-            }
-            3 if !word => {
-                // D: label and value, a bar under
-                let lh = c.px(17.0);
-                if names {
-                    ops.push(text_op(inner_x, y, c.px(120.0), lh, &lab, Face::OSemi, c.px(12.0), DIM, LEFT));
-                }
-                let vw = draw::measure(&v, Face::OMono, c.px(13.0)).0;
-                let row_w = inner_w(w).max(c.px(170.0));
-                w = w.max(inner_x + row_w + pad);
-                ops.push(text_op(inner_x + row_w - vw, y, vw, lh, &v, Face::OMono, c.px(13.0), cl, RIGHT));
-                y += lh;
-                ops.push(Op::Fill { x: inner_x, y, w: row_w, h: c.px(5.0), rgb: 0xFFFFFF, a: 0.12 });
-                ops.push(Op::Fill { x: inner_x, y, w: (row_w as f32 * fr) as i32, h: c.px(5.0), rgb: cl, a: 1.0 });
-                y += c.px(9.0);
-            }
-            4 if !frame && k2 != "real" && !word => {
-                // E: value and a history line
-                let lh = c.px(17.0);
-                if names {
-                    ops.push(text_op(inner_x, y, c.px(120.0), lh, &lab, Face::OSemi, c.px(12.0), DIM, LEFT));
-                }
-                let row_w = inner_w(w).max(c.px(170.0));
-                w = w.max(inner_x + row_w + pad);
-                ops.push(text_op(inner_x, y, row_w, lh, &v, Face::OMono, c.px(13.0), cl, RIGHT));
-                y += lh;
-                spark_ops(c, k2, cl, inner_x, y, row_w, c.px(18.0), &mut ops);
-                y += c.px(22.0);
             }
             _ => {
                 // B list / F no panel
@@ -662,9 +614,6 @@ pub(super) fn section_base_at(c: &Ctx, g: usize, items: &[usize], horizontal: bo
                 y += lh;
             }
         }
-    }
-    if ring_row {
-        y += ring_d + c.px(18.0);
     }
     if frame && has("session") && fs.is_some() && !(st.combined_now() && fps_on) {
         let f = fs.unwrap();
@@ -865,7 +814,12 @@ pub(super) fn ftg_block(c: &Ctx, inner_w: Option<i32>) -> Block {
     let pad_x = c.px(if compact { 14.0 } else { 10.0 }) + theme_pad;
     let pad_y = c.px(if compact { 4.0 } else { 10.0 }) + theme_pad;
     let w = inner_w.unwrap_or(c.px(if compact { 300.0 * 0.9 - 2.8 } else { 300.0 })).max(c.px(if st.combined_now() { 160.0 } else { 200.0 }));
-    let h = if compact { c.px(26.0) } else { c.px(84.0) };
+    // not compact: its own height, or the height of the panels beside it
+    // (never so short the graph can't be read)
+    let want = FTG_H.with(|v| v.get());
+    // the slim line with names above is a little taller: the graph matches it
+    let tall = compact && style != 0 && st.cnames == 2;
+    let h = if compact { c.px(if tall { 34.0 } else { 26.0 }) } else if want > 0 { (want - 2 * pad_y).max(c.px(56.0)) } else { c.px(84.0) };
     let mut ops = Vec::new();
     // the still part: the name (when names show) and the graph's box, in the
     // style's own corner shape

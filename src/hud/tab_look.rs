@@ -20,7 +20,9 @@ pub(super) fn tab_look(p: &mut P, st: &Settings) {
     let cur_style = if mixing { st.style_sec[0] } else { st.style_all };
     let in_use: Vec<usize> = used.iter().map(|&v| settings::group_of_style(v)).collect();
     let all_i = settings::STYLE_GROUPS.len();
-    let grp = LOOK_GROUP.lock().unwrap().unwrap_or(settings::group_of_style(cur_style));
+    // every style shows until a group is picked
+    let grp = LOOK_GROUP.lock().unwrap().unwrap_or(all_i);
+    let _ = cur_style;
     let list: Vec<i32> = if grp >= all_i { settings::shown_styles() } else { settings::STYLE_GROUPS[grp].1.to_vec() };
     let per_row = 8;
     let (tile_h, row_h) = (58.0, 64.0);
@@ -65,27 +67,14 @@ pub(super) fn tab_look(p: &mut P, st: &Settings) {
         p.fill(x + 6.0, y + 6.0, 16.0, 16.0, if chosen { lime() } else { 0x2A3440 });
         p.text(x + 6.0, y + 6.0, 16.0, 16.0, &letter, Face::Bold, 10.0, if chosen { ink() } else { TEXT }, CENTRE);
         p.text(x + 4.0, y + 39.0, tw_ - 8.0, 16.0, &STYLES[sv].to_uppercase(), Face::Bold, 10.0, if chosen { lime() } else { TEXT }, CENTRE);
-        if !settings::compactable(sv as i32) && !comb {
-            // only the few that can't go compact are marked
-            let t = "1 LINE";
-            let tw = p.width(t, Face::Bold, 8.5) + 8.0;
-            p.fill(x + tw_ - 6.0 - tw, y + 6.0, tw, 14.0, 0x2A3440);
-            p.text(x + tw_ - 6.0 - tw, y + 6.0, tw, 14.0, t, Face::Bold, 8.5, MUTED, CENTRE);
-        }
         p.hit(x, y, tw_, tile_h, Act::StyleAll(sv as i32));
     }
     // the line under the tiles: one short hint, and (horizontal only) Compact and mixing
     if comb {
-        p.text(46.0, foot_y, lw - 28.0, 30.0, "Vertical: everything in one panel, in this style. Horizontal (Place tab) adds Compact and a style per section.",
+        p.text(46.0, foot_y, lw - 28.0, 30.0, "Vertical: everything in one panel, in this style. Horizontal (Place tab) is one slim line, with a style per section if you like.",
                Face::Medium, 11.5, FAINT, LEFT);
     } else {
-        // Compact only changes styles marked C: with none of those in use it's greyed
-        if !used.iter().any(|&u| settings::compactable(u)) {
-            p.off = Some("The style in use has no compact form (it's marked 1 LINE): pick another".into());
-        }
-        p.button(46.0, foot_y + 1.0, 110.0, 28.0, "COMPACT", st.compact, 11.0, Act::Compact);
-        p.off = None;
-        p.text(166.0, foot_y, 420.0, 30.0, "Squeezes the style into one slim line; styles marked 1 LINE stay as they are.", Face::Medium, 11.5, FAINT, LEFT);
+        p.text(46.0, foot_y, 560.0, 30.0, "Horizontal: one slim line across the screen. Glass pill keeps its own pill.", Face::Medium, 11.5, FAINT, LEFT);
         p.button(32.0 + lw - 14.0 - 286.0, foot_y + 1.0, 116.0, 28.0, "ONE STYLE", !st.mix, 11.0, Act::Mix(false));
         p.button(32.0 + lw - 14.0 - 164.0, foot_y + 1.0, 164.0, 28.0, "MIX BY SECTION", st.mix, 11.0, Act::Mix(true));
     }
@@ -243,11 +232,14 @@ pub(super) fn tab_look(p: &mut P, st: &Settings) {
     p.fill(sx, py, sw_, pch, CARD);
     p.border(sx, py, sw_, pch, LINE);
     py += 12.0;
+    // each choice as wide as its words (cells hug what they hold)
     let seg = |p: &mut P, y: f64, title: &str, opts: &[(&str, bool, Act)]| {
         p.text(sx + 14.0, y, 150.0, 34.0, title, Face::Semi, 10.5, MUTED, LEFT);
-        let bw = (sw_ - 14.0 - 150.0 - 6.0 * (opts.len() as f64 - 1.0)) / opts.len() as f64;
-        for (i, (l, on, act)) in opts.iter().enumerate() {
-            p.button(sx + 150.0 + i as f64 * (bw + 6.0), y + 2.0, bw - 2.0, 30.0, l, *on, 10.5, act.clone());
+        let mut bx = sx + 150.0;
+        for (l, on, act) in opts.iter() {
+            let bw = p.width(l, Face::Bold, 10.5) + 24.0;
+            p.button(bx, y + 2.0, bw, 30.0, l, *on, 10.5, act.clone());
+            bx += bw + 6.0;
         }
     };
     seg(p, py, "BACKGROUND", &[("GLASS", st.background == 0, Act::Bg(0)), ("CLEAR", st.background == 1, Act::Bg(1)), ("SOLID", st.background == 2, Act::Bg(2))]);
@@ -259,7 +251,15 @@ pub(super) fn tab_look(p: &mut P, st: &Settings) {
         p.slider(sx + 150.0, py + 17.0, sw_ - 240.0, st.tint, 0, 100, Slider::Tint);
         py += 50.0;
     }
-    seg(p, py, "SHOW NAMES", &[("ON", st.names, Act::NamesSet(true)), ("OFF", !st.names, Act::NamesSet(false))]);
+    // Glass pill is its own slim pill: its names stay on or off
+    if comb || (!st.mix && st.style_all == 0) {
+        seg(p, py, "SHOW NAMES", &[("ON", st.names, Act::NamesSet(true)), ("OFF", !st.names, Act::NamesSet(false))]);
+    } else {
+        // the slim line: a small name over each figure, before it, only where
+        // two could be confused, or none
+        seg(p, py, "NAMES", &[("ABOVE", st.cnames == 2, Act::CNames(2)), ("BEFORE", st.cnames == 3, Act::CNames(3)),
+                               ("WHERE NEEDED", st.cnames == 1, Act::CNames(1)), ("OFF", st.cnames == 0, Act::CNames(0))]);
+    }
     py += 50.0;
     seg(p, py, "GAME NAME", &[("SHOW", st.game_name, Act::GameName(true)), ("HIDE", !st.game_name, Act::GameName(false))]);
     py += 50.0;

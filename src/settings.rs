@@ -108,6 +108,9 @@ pub const STYLES: [&str; 40] = ["Glass pill", "List", "Rings", "Bars", "Graph", 
 /// Bars (1.64) becomes Underline, which it looked like.
 pub fn replace_gone(style: i32) -> i32 {
     match style {
+        // Rings (2.49) becomes Underline, a figure with a gauge; Graph (2.49) becomes List
+        2 => 8,
+        4 => 1,
         3 => 8,
         14 => 0,
         18 => 19,
@@ -119,7 +122,7 @@ pub fn replace_gone(style: i32) -> i32 {
 
 /// The Look tab's groups of styles, in the order their tiles show.
 pub const STYLE_GROUPS: [(&str, &[i32]); 6] = [
-    ("CLEAN", &[1, 2, 4, 8, 7, 5, 21, 26, 27, 28]),
+    ("CLEAN", &[1, 8, 7, 5, 21, 26, 27, 28]),
     ("GLASS", &[0, 15, 33, 34, 35]),
     ("SPACE", &[9, 16, 17, 29]),
     ("FUN", &[6, 12, 11, 10, 13, 36, 30]),
@@ -148,7 +151,8 @@ pub fn style_letter(style: i32) -> String {
     }
 }
 
-/// The styles the Compact button squeezes into one slim line.
+/// The styles that go into one slim line across the top (all but Glass pill,
+/// which is a slim pill of its own).
 pub fn compactable(style: i32) -> bool {
     matches!(style, 1 | 5..=13 | 15 | 16 | 17 | 19 | 20 | 21 | 26..=39)
 }
@@ -256,7 +260,8 @@ pub struct Settings {
     pub bench_metric: i32,  // which measure the bars show (index into the comparison list)
     pub horizontal: bool,
     pub names: bool,
-    pub compact: bool,      // squeeze the compactable styles into one slim line
+    pub compact: bool,      // kept for old files: since 2.49 the horizontal layout is always one slim line
+    pub cnames: i32,        // names in the slim line: 0 off, 1 where needed, 2 above, 3 before
     pub mix: bool,          // a style per section (else one style for all)
     pub style_all: i32,     // 0..5
     pub style_sec: [i32; 6],
@@ -393,7 +398,7 @@ impl Default for Settings {
             && (m.key != "battery" || crate::sensors::has_battery())).collect();
         let limits = ALERTS.iter().map(|a| Limit { on: a.on, warn: a.warn, crit: a.crit }).collect();
         Settings {
-            on, ft_number: true, lat_from: 0, cb_safe: false, anim_real: true, anim_avg: false, ftg_on: true, outline: false, ftg_slot: 1, stutter_mode: 2, stutter_sens: 1, stutter_flash: 0, stutter_sound: false, stutter_why: true, cpu_threads: false, thr_panel: false, thr_spot: 3, thr_across: false, game_art: 2, bench_len: 60, bench_view: 0, bench_metric: -1, fg_tag: true, real_fps: true, edge_lines: 0, horizontal: false, names: true, compact: false, mix: true,
+            on, ft_number: true, lat_from: 0, cb_safe: false, anim_real: true, anim_avg: false, ftg_on: true, outline: false, ftg_slot: 1, stutter_mode: 2, stutter_sens: 1, stutter_flash: 0, stutter_sound: false, stutter_why: true, cpu_threads: false, thr_panel: false, thr_spot: 3, thr_across: false, game_art: 2, bench_len: 60, bench_view: 0, bench_metric: -1, fg_tag: true, real_fps: true, edge_lines: 0, horizontal: false, names: true, compact: false, cnames: 2, mix: true,
             style_all: 1, style_sec: [4, 3, 2, 1, 1, 1], background: 0, tint: 55, hud_colours: false, scale: 130,
             game_name: true, hw_names: 1, place: 0, patch_notes: true, split: false, split_at: [1, 0, 0, 2, 2, 5], gap: 20, nudge_x: 0, nudge_y: 0, only_in_game: false,
             game_mode: 0, quiet_alerts: 2, quiet_drops: true, quiet_hold: true, desk_mode: 0, strip_parts: 7,
@@ -476,6 +481,7 @@ impl Settings {
                 "horizontal" => s.horizontal = b,
                 "names" => s.names = b,
                 "compact" => s.compact = b,
+                "cnames" => s.cnames = n.unwrap_or(2).clamp(0, 3),
                 "mix" => s.mix = b,
                 "style_all" => s.style_all = n.unwrap_or(1).clamp(0, 99),
                 "style_sec" => {
@@ -643,6 +649,13 @@ impl Settings {
         if !(s.ram_gb || s.ram_pct) {
             s.ram_gb = true;
         }
+        // jitter and lost packets are no longer offered (2.49)
+        for k in ["jitter", "loss"] {
+            let i = metric(k);
+            if let Some(o) = s.on.get_mut(i) {
+                *o = false;
+            }
+        }
         let fix = |v: i32| {
             let v = if style_ver < 2 { style_from_v1(v) } else { v };
             let v = if style_ver < 3 { style_from_v2(v) } else { v };
@@ -697,6 +710,7 @@ impl Settings {
         put("horizontal", b(self.horizontal).into());
         put("names", b(self.names).into());
         put("compact", b(self.compact).into());
+        put("cnames", self.cnames.to_string());
         put("mix", b(self.mix).into());
         put("style_ver", "3".to_string());
         put("style_all", self.style_all.to_string());
@@ -1061,6 +1075,7 @@ pub fn apply(dst: &mut Settings, src: &Settings, controls: u32) {
         dst.fps_size = src.fps_size;
         dst.edge_lines = src.edge_lines;
         dst.compact = src.compact;
+        dst.cnames = src.cnames;
     }
     if controls & 8 != 0 {
         dst.place = src.place;

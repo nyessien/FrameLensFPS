@@ -129,9 +129,9 @@ enum Act {
     GameName(bool),
     HwNames(i32),
     NamesSet(bool),
+    CNames(i32),
     FontFigures,
     LookBig,
-    Compact,
     Horizontal(bool),
     Place(i32),
     Split(bool),
@@ -416,11 +416,11 @@ impl P<'_> {
     fn text(&mut self, x: f64, y: f64, w: f64, h: f64, s: &str, face: Face, px: f64, rgb: u32, align: u8) {
         self.maxy = self.maxy.max(y + h);
         let (a, b, c, d) = (self.s(x), self.s(y), self.s(x + w) - self.s(x), self.s(y + h) - self.s(y));
-        let p = self.s(px);
+        let p = self.s(readable(px));
         self.cv.text(a, b, c, d, s, face, p, rgb, align);
     }
     fn width(&self, s: &str, face: Face, px: f64) -> f64 {
-        draw::measure(s, face, self.s(px)).0 as f64 / self.k
+        draw::measure(s, face, self.s(readable(px))).0 as f64 / self.k
     }
     fn hit(&mut self, x: f64, y: f64, w: f64, h: f64, a: Act) {
         // a control that doesn't apply says why instead
@@ -839,6 +839,12 @@ fn short_name(n: &str, max: usize) -> String {
     if n.chars().count() <= max { n.to_string() } else { format!("{}\u{2026}", n.chars().take(max - 1).collect::<String>()) }
 }
 
+/// Small writing a little bigger, everywhere in the window (2.55): the
+/// smallest sizes grow most; 12 and up stay as they are.
+fn readable(px: f64) -> f64 {
+    if px < 10.5 { px + 1.0 } else if px < 12.0 { px + 0.5 } else { px }
+}
+
 /// The Look tab's open group of styles (None: the group of the style in use).
 static LOOK_GROUP: std::sync::Mutex<Option<usize>> = std::sync::Mutex::new(None);
 
@@ -871,24 +877,6 @@ fn mini_style(p: &mut P, x: f64, y: f64, w: f64, h: f64, s: usize) {
                 p.fill(cx - 20.0, cy - 13.0 + i as f64 * 10.0, 14.0, 4.0, MUTED);
                 p.fill(cx + 8.0, cy - 13.0 + i as f64 * 10.0, 12.0, 4.0, *c);
             }
-        }
-        2 => {
-            let k = p.k as f32;
-            p.cv.ring((cx as f32 - 18.0) * k, cy as f32 * k, 12.0 * k, 4.0 * k, 0.85, 0x4FC3F7, 0xFFFFFF, 0.15);
-            p.cv.ring((cx as f32 + 18.0) * k, cy as f32 * k, 12.0 * k, 4.0 * k, 0.6, 0xFF8A80, 0xFFFFFF, 0.15);
-        }
-        3 => {
-            for (i, (c, f)) in [(0x4FC3F7, 0.9), (0xFF8A80, 0.65), (0xCE93D8, 0.4)].iter().enumerate() {
-                p.fill(cx - 34.0, cy - 13.0 + i as f64 * 11.0, 68.0, 5.0, LINE2);
-                p.fill(cx - 34.0, cy - 13.0 + i as f64 * 11.0, 68.0 * f, 5.0, *c);
-            }
-        }
-        4 => {
-            let k = p.k as f32;
-            let pts: Vec<(f32, f32)> = [(-42.0, 8.0), (-28.0, 7.0), (-14.0, 9.0), (-4.0, 8.0), (2.0, -12.0), (8.0, 8.0),
-                                         (20.0, 7.0), (32.0, 9.0), (42.0, 8.0)]
-                .iter().map(|(a, b)| ((cx as f32 + a) * k, (cy as f32 + b) * k)).collect();
-            p.cv.polyline(&pts, 2.0 * k, AMBER, 1.0);
         }
         6 => {
             // retro LCD
@@ -3389,8 +3377,7 @@ fn found_games() -> Vec<(String, String, String, bool)> {
 fn summary_chips(st: &Settings) -> Vec<String> {
     let sensors = st.on.iter().filter(|o| **o).count();
     let style = if st.mix { "A style per section".to_string() } else {
-        let n = STYLES[(st.style_all.max(0) as usize).min(STYLES.len() - 1)].to_string();
-        if st.compact && settings::compactable(st.style_all) { format!("{n}, compact") } else { n }
+        STYLES[(st.style_all.max(0) as usize).min(STYLES.len() - 1)].to_string()
     };
     let place = if st.split { "Split".to_string() } else { PLACES[st.place.clamp(0, 8) as usize].to_string() };
     let slots = ["first", "after Frame", "after GPU", "after CPU", "after System", "after Cooling", "after SSD"];
@@ -3588,7 +3575,7 @@ fn games_list(p: &mut P, st: &Settings, games: &[crate::games::Game]) {
     let mut yy = y + ch + 24.0;
     let head = if games.is_empty() && crate::games::scanning() { "LOOKING FOR GAMES\u{2026}".to_string() }
         else { format!("GAMES \u{b7} {} \u{b7} {} WITH A PROFILE", games.len(), list.len()) };
-    p.text(32.0, yy, 800.0, 20.0, &head, Face::Bold, 12.0, TEXT, LEFT);
+    p.text(32.0, yy, 800.0, 20.0, &head, Face::Bold, 13.5, TEXT, LEFT);
     if !st.set_seen {
         // once: what FrameLens reads to show a game's settings
         let (bx, by, bw) = (1568.0 - 560.0, yy - 6.0, 560.0);
@@ -3602,7 +3589,7 @@ fn games_list(p: &mut P, st: &Settings, games: &[crate::games::Game]) {
     yy += 30.0;
     let cols: [(&str, f64); 6] = [("GAME", 92.0), ("RELEASED", 640.0), ("SIZE", 800.0), ("PLAYED", 910.0), ("LAST PLAYED", 1040.0), ("PROFILE", 1200.0)];
     for (l, cx) in cols {
-        p.text(cx, yy, 200.0, 16.0, l, Face::Semi, 10.0, FAINT, LEFT);
+        p.text(cx, yy, 200.0, 16.0, l, Face::Semi, 11.5, FAINT, LEFT);
     }
     yy += 22.0;
     let rh = 62.0;
@@ -3611,27 +3598,27 @@ fn games_list(p: &mut P, st: &Settings, games: &[crate::games::Game]) {
         p.border(32.0, yy, 1536.0, rh - 6.0, LINE2);
         p.hit(32.0, yy, 1536.0, rh - 6.0, Act::GameOpen(g.key.clone()));
         p.game_thumb(44.0, yy + 6.0, 32.0, 44.0, &g.key, &g.title, &[crate::art::Kind::Cover]);
-        p.text(92.0, yy + 7.0, 530.0, 22.0, &g.title, Face::Bold, 15.0, TEXT, LEFT);
+        p.text(92.0, yy + 7.0, 530.0, 22.0, &g.title, Face::Bold, 17.0, TEXT, LEFT);
         let sub = [g.launcher.as_str(), g.version.as_str()].iter().filter(|s| !s.is_empty()).cloned().collect::<Vec<_>>().join(" \u{b7} ");
         let sub = if sub.is_empty() { "Found from your play".to_string() } else { sub };
-        p.text(92.0, yy + 29.0, 530.0, 18.0, &sub, Face::Medium, 11.5, FAINT, LEFT);
+        p.text(92.0, yy + 29.0, 530.0, 18.0, &sub, Face::Medium, 13.0, FAINT, LEFT);
         // what it ships: DLSS, FSR, XeSS (read from its folder)
-        let mut tx = 92.0 + p.width(&sub, Face::Medium, 11.5) + 12.0;
+        let mut tx = 92.0 + p.width(&sub, Face::Medium, 13.0) + 12.0;
         for (n, _) in game_tech(g) {
-            let w = p.width(&n, Face::Bold, 9.0) + 12.0;
+            let w = p.width(&n, Face::Bold, 10.5) + 12.0;
             if tx + w > 628.0 {
                 break;
             }
             p.border(tx, yy + 30.0, w, 16.0, crate::tech::colour(&n));
-            p.text(tx, yy + 30.0, w, 16.0, &n.to_uppercase(), Face::Bold, 9.0, crate::tech::colour(&n), CENTRE);
+            p.text(tx, yy + 30.0, w, 16.0, &n.to_uppercase(), Face::Bold, 10.5, crate::tech::colour(&n), CENTRE);
             tx += w + 5.0;
         }
         let rel = crate::games::peek(&g.appid).map(|d| d.release.clone()).filter(|r| !r.is_empty())
             .unwrap_or_else(|| "\u{2013}".into());
-        p.text(640.0, yy, 150.0, rh - 6.0, &rel, Face::Medium, 12.5, TEXT, LEFT);
-        p.text(800.0, yy, 100.0, rh - 6.0, &size_text(g.size_gb), Face::Mono, 12.0, TEXT, LEFT);
-        p.text(910.0, yy, 120.0, rh - 6.0, &if g.played > 0.0 { history::played(g.played) } else { "\u{2013}".into() }, Face::Mono, 12.0, TEXT, LEFT);
-        p.text(1040.0, yy, 150.0, rh - 6.0, &if g.last > 0 { history::ago(g.last) } else { "Not yet".into() }, Face::Medium, 12.5,
+        p.text(640.0, yy, 150.0, rh - 6.0, &rel, Face::Medium, 14.0, TEXT, LEFT);
+        p.text(800.0, yy, 100.0, rh - 6.0, &size_text(g.size_gb), Face::Mono, 14.0, TEXT, LEFT);
+        p.text(910.0, yy, 120.0, rh - 6.0, &if g.played > 0.0 { history::played(g.played) } else { "\u{2013}".into() }, Face::Mono, 14.0, TEXT, LEFT);
+        p.text(1040.0, yy, 150.0, rh - 6.0, &if g.last > 0 { history::ago(g.last) } else { "Not yet".into() }, Face::Medium, 14.0,
                if g.last > 0 { TEXT } else { FAINT }, LEFT);
         let pf = list.iter().find(|pf| pf.key == g.key);
         let now = playing.as_deref() == Some(g.key.as_str());
@@ -3640,13 +3627,13 @@ fn games_list(p: &mut P, st: &Settings, games: &[crate::games::Game]) {
             Some(_) => ("NORMAL SETTINGS", 0x2A3441, TEXT),
             None => ("NO PROFILE", 0x161D26, FAINT),
         };
-        let tw = p.width(t, Face::Bold, 10.0) + 18.0;
+        let tw = p.width(t, Face::Bold, 11.5) + 18.0;
         p.fill(1200.0, yy + 17.0, tw, 22.0, c);
-        p.text(1200.0, yy + 17.0, tw, 22.0, t, Face::Bold, 10.0, ink, CENTRE);
+        p.text(1200.0, yy + 17.0, tw, 22.0, t, Face::Bold, 11.5, ink, CENTRE);
         if now {
-            p.text(1200.0 + tw + 10.0, yy + 17.0, 120.0, 22.0, "PLAYING NOW", Face::Bold, 10.0, C_OK, LEFT);
+            p.text(1200.0 + tw + 10.0, yy + 17.0, 120.0, 22.0, "PLAYING NOW", Face::Bold, 11.5, C_OK, LEFT);
         }
-        p.text(1500.0, yy, 56.0, rh - 6.0, "OPEN \u{203a}", Face::Semi, 11.0, lime(), RIGHT);
+        p.text(1500.0, yy, 56.0, rh - 6.0, "OPEN \u{203a}", Face::Semi, 13.0, lime(), RIGHT);
         yy += rh;
     }
     p.maxy = p.maxy.max(yy + 10.0);

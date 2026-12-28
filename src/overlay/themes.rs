@@ -122,7 +122,7 @@ pub(super) fn theme_panel_paint(cv: &mut Canvas, t: u8, g: usize, x: i32, y: i32
                 glass_piece(cv, cx0, y + (h - ch) / 2, x + w - pad + px(2.0) - cx0, ch, (ch as f32 / 2.0).min(px(22.0) as f32), k, false, alpha, lvl);
             }
         }
-        T_GLASS | T_GLASS_COMPACT | T_GLASS_BUBBLE => {
+        T_GLASS_BUBBLE => {
             let s = px(2.0);
             let (pw, ph) = (w - 2 * s, h - 2 * s);
             // a capsule when it's one line, a rounded card when it's taller

@@ -139,11 +139,11 @@ pub(super) fn run_act_on(act: Act) {
         Act::GameName(b) => settings::update(|s| s.game_name = b),
         Act::HwNames(v) => settings::update(|s| s.hw_names = v),
         Act::NamesSet(v) => settings::update(|s| s.names = v),
+        Act::CNames(v) => settings::update(|s| s.cnames = v),
         Act::FontFigures => settings::update(|s| s.font_figures = !s.font_figures),
         Act::LookBig => {
             LOOK_BIG.fetch_xor(true, std::sync::atomic::Ordering::Relaxed);
         }
-        Act::Compact => settings::update(|s| s.compact = !s.compact),
         Act::Horizontal(b) => settings::update(|s| s.horizontal = b),
         Act::Place(v) => {
             if settings::get_normal().split {

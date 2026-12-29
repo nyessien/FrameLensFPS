@@ -11,7 +11,10 @@
 //     (stutters: every hitch the live stutter detector saw, from 1.39.
 //      Older lines counted every slow frame, so their stutters read as unknown.)
 //   P|start|preset                                              your preset
-//   U|start|upscaler                                            from the game's settings file ("DLSS Quality")
+//   L|start|source                                              where latency came from (2.57):
+//                                                               Reflex, XeLL or PresentMon (estimated);
+//                                                               noted again when it changes (then mixed)
+//   U|start|quality                                             from the game's settings file ("Epic"; older versions also noted the upscaler)
 //   N|time|patch 1/0|title|link                                 Steam news
 //   Z|time ms|frame ms|cause|what FrameLens saw                 one stutter
 //   A session older than the minute-detail setting keeps one M line for the
@@ -87,6 +90,8 @@ pub struct Sess {
     pub exe_ver: String,
     pub os: String,
     pub appid: String,
+    /// Where its latency came from: "Reflex", "XeLL", "PresentMon" (2.57).
+    pub lat_src: String,
     pub mins: Vec<Minute>,
     pub stutters: Vec<StutterRec>,
 }
@@ -261,6 +266,7 @@ struct Acc {
     vram: f32,
     bound: (f32, f32),
     fg: String,
+    src: [u32; 4], // seconds with latency from: none, Reflex, PresentMon, XeLL
 }
 
 struct Live {
@@ -275,6 +281,12 @@ struct Live {
     acc: Acc,
     stutters: Vec<String>, // Z lines waiting for the session's first line
     stut_n: usize,         // stutters this minute
+    lat_src: u8,           // latency source last written (L line)
+}
+
+/// A latency source as History stores it.
+pub fn src_name(s: u8) -> &'static str {
+    match s { 1 => "Reflex", 3 => "XeLL", 2 => "PresentMon", _ => "" }
 }
 
 fn fmt(v: f32, d: usize) -> String {
@@ -335,6 +347,12 @@ fn flush(l: &mut Live) {
                        fmt(real_ms, 2), fmt(shown_ms, 2), stut, fmt(lat, 1), fmt(a.gpu_t, 0), fmt(gpu_w, 0), fmt(a.cpu_t, 0),
                        fmt(a.vram, 1), fmt(bound, 0), clean(&a.fg), "");
     append(&l.key, &line);
+    // where this minute's latency came from, noted when it changes
+    let src = (1..4).max_by_key(|&i| a.src[i]).filter(|&i| a.src[i] > 0).unwrap_or(0) as u8;
+    if src != 0 && src != l.lat_src {
+        append(&l.key, &format!("L|{}|{}", l.start, src_name(src)));
+        l.lat_src = src;
+    }
     for z in std::mem::take(&mut l.stutters) {
         append(&l.key, &z);
     }
@@ -431,6 +449,7 @@ pub fn run() {
                 acc: Acc { t0: now, ..Default::default() },
                 stutters: Vec::new(),
                 stut_n: 0,
+                lat_src: 0,
             });
             l.seen = Instant::now();
             l.pid = f.pid;
@@ -449,6 +468,7 @@ pub fn run() {
                 a.real.extend(re);
                 if let Some(v) = f.lat {
                     a.lat.push(v as f32);
+                    a.src[(f.lat_src as usize).min(3)] += 1;
                 }
                 a.gpu_t = nan_max(if a.gpu_t == 0.0 { f32::NAN } else { a.gpu_t }, r.gpu_temp);
                 if let Some(w) = r.gpu_power {
@@ -514,7 +534,12 @@ fn finish(out: &mut Vec<Sess>, notes: &mut Vec<crate::patches::Note>, presets: &
         }
         // the upscaler lines are kept under the start turned negative
         if let Some(u) = presets.get(&-s.start) {
-            s.up = u.clone();
+            // only the overall quality: the upscaler and its mode ("DLSS
+            // Quality"), noted by older versions, aren't shown any more
+            s.up = u.split(" \u{b7} ").filter(|part| {
+                let l = part.to_lowercase();
+                !(l.contains("dlss") || l.contains("fsr") || l.contains("xess") || l.contains("tsr") || l.contains("native") || l.contains('%'))
+            }).collect::<Vec<_>>().join(" \u{b7} ");
         }
     }
     notes.sort_by_key(|n| n.t);
@@ -592,6 +617,14 @@ fn parse_into(text: &str, out: &mut Vec<Sess>, notes: &mut Vec<crate::patches::N
             }
             Some("P") if p.len() >= 3 => {
                 presets.insert(p[1].parse().unwrap_or(0), p[2].trim().to_string());
+            }
+            Some("L") if p.len() >= 3 => {
+                let st: i64 = p[1].parse().unwrap_or(0);
+                if let Some(s) = out.iter_mut().rev().find(|s| s.start == st) {
+                    // a second source in the same session: mixed
+                    let v = p[2].trim();
+                    s.lat_src = if s.lat_src.is_empty() || s.lat_src == v { v.to_string() } else { "mixed".into() };
+                }
             }
             Some("U") if p.len() >= 3 => {
                 presets.insert(-p[1].parse::<i64>().unwrap_or(0), p[2].trim().to_string());

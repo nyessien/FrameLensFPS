@@ -18,11 +18,15 @@ pub(super) fn tab_app(p: &mut P, st: &Settings, ed: &Editing) {
     let alerts_on = st.limits.iter().filter(|l| l.on).count();
     // when it shows: one tag when both say the same, else both
     let shows_tag = if GAME_TAGS[gm] == DESK_TAGS[dm] { GAME_TAGS[gm].to_string() } else { format!("{} \u{b7} {}", GAME_TAGS[gm], DESK_TAGS[dm]) };
-    let items: [(u8, &str, bool, Option<(String, u8)>); 8] = [
+    // the Hardware page's tag: TUNED (lit) when anything is, else STOCK
+    let tune = crate::tuning::now();
+    let tuned = tune.gpu.tuned() || tune.cpu.tuned() || tune.ram.tuned();
+    let items: [(u8, &str, bool, Option<(String, u8)>); 9] = [
         (0, "Overlay", false, Some(((if st.overlay { "ON" } else { "OFF" }).into(), st.overlay as u8))),
         (1, "When it shows", true, Some((shows_tag, (st.overlay && (gm != 0 || dm != 0)) as u8))),
         (7, "Alerts", true, Some((format!("{alerts_on} ON"), (alerts_on > 0) as u8))),
         (8, "Sources", false, Some(sources_status(st))),
+        (11, "Hardware", false, Some(((if tuned { "TUNED" } else { "STOCK" }).into(), tuned as u8))),
         (9, "Games", false, Some(((if st.read_settings { "BETA" } else { "OFF" }).into(), st.read_settings as u8))),
         (3, "Hotkeys", false, None),
         (4, "Backup and restore", false, None),
@@ -49,6 +53,10 @@ pub(super) fn tab_app(p: &mut P, st: &Settings, ed: &Editing) {
         // the name runs up to its tag, or the column's edge when it has none
         let right = match tag { Some((t, _)) => cx + cw - 20.0 - (p.width(t, Face::Bold, 10.0) + 12.0) - 8.0, None => cx + cw - 16.0 };
         p.text(ix, y, right - ix, 40.0, name, Face::Semi, 14.0, if dim { FAINT } else if on { TEXT } else { 0xC9D1D9 }, LEFT);
+        if *id == 11 {
+            // Hardware is new: a small BETA tag after its name
+            beta(p, ix + p.width(name, Face::Semi, 14.0) + 8.0, y + 12.0);
+        }
         if let Some((t, lit)) = tag {
             let tw = p.width(t, Face::Bold, 10.0) + 12.0;
             let tx = cx + cw - 20.0 - tw;
@@ -75,14 +83,21 @@ pub(super) fn tab_app(p: &mut P, st: &Settings, ed: &Editing) {
         1 => ("When it shows", "What the overlay shows while you play, and when no game is running."),
         7 => ("Alerts", "Warnings when a reading passes a limit, even for readings that aren't on your overlay. Click a limit to change it. \"auto\" limits suit this PC's CPU and graphics card; clear one to go back to auto."),
         8 => ("Sources", "Where FrameLens gets its readings. It sorts this out by itself; change things here only if a reading is missing or wrong."),
-        9 => ("Games", "How FrameLens tells which app is your game, and what it reads about it. All read only: nothing is changed, and nothing is sent except where a card says so."),
+        9 => ("Games", "How FrameLens tells which app is your game, and what it reads about it. **All read only: nothing is changed, and nothing is sent except where a card says so.**"),
         3 => ("Hotkeys", "Every key in one place. Click a key, then press the new one (Backspace clears it, Esc keeps it)."),
         4 => ("Backup and restore", "Your settings and game profiles in one file."),
+        11 => ("Hardware", "What stock means on this PC, and how your GPU, CPU and RAM are tuned now. Stock figures fill in by themselves where FrameLens can read them (AUTO); click one to type your own (YOURS)."),
         _ => ("About FrameLens", ""),
     };
     p.text(x, 116.0, w, 32.0, title, Face::Bold, 24.0, TEXT, LEFT);
-    p.text(x, 150.0, w, 20.0, desc, Face::Medium, 13.0, MUTED, LEFT);
-    let mut y = 186.0;
+    if page == 11 {
+        // tuning is new: marked BETA by its title
+        let tw = p.width(title, Face::Bold, 24.0);
+        beta(p, x + tw + 12.0, 124.0);
+    }
+    // the description wraps rather than running across the whole window
+    let dh = if desc.is_empty() { 20.0 } else { p.para(x, 150.0, w, desc, 13.0, MUTED) };
+    let mut y = (150.0 + dh + 16.0).max(186.0);
     if !st.overlay && page == 1 {
         p.fill(x, y, w, 40.0, 0x2A2210);
         p.border(x, y, w, 40.0, 0x5A4614);
@@ -98,7 +113,7 @@ pub(super) fn tab_app(p: &mut P, st: &Settings, ed: &Editing) {
         p.tick(x + 16.0, y + 3.0, 16.0, on);
         p.text(x + 44.0, y - 4.0, w - 60.0, 24.0, label, Face::Semi, 14.0, if dim { FAINT } else { TEXT }, LEFT);
         if !sub.is_empty() {
-            p.text(x + 44.0, y + 18.0, w - 60.0, 18.0, sub, Face::Medium, 11.5, FAINT, LEFT);
+            p.para(x + 44.0, y + 18.0, w - 60.0, sub, 11.5, FAINT);
         }
         p.hit(x + 10.0, y - 6.0, 520.0, if sub.is_empty() { 30.0 } else { 46.0 }, act);
     };
@@ -192,7 +207,7 @@ pub(super) fn tab_app(p: &mut P, st: &Settings, ed: &Editing) {
             card(p, y, 70.0);
             let auto_on = st.autostart && crate::autostart::is_on();
             tick_row(p, y + 18.0, auto_on, "Start with Windows",
-                     "opens FrameLens in the tray when you sign in, with the overlay on; a shortcut in your Startup folder, nothing in the registry", Act::Autostart(!auto_on), false);
+                     "opens FrameLens in the tray when you sign in, with the overlay on; a Startup folder shortcut, nothing in the registry", Act::Autostart(!auto_on), false);
             y += 82.0;
             card(p, y, 70.0);
             tick_row(p, y + 18.0, st.credit_mark, "Show the FrameLens mark on result cards",
@@ -204,7 +219,7 @@ pub(super) fn tab_app(p: &mut P, st: &Settings, ed: &Editing) {
             y += 82.0;
             card(p, y, 70.0);
             tick_row(p, y + 18.0, st.hide_na, "Hide readings with no data",
-                     "a reading with nothing to show (no sensor for it, or HWiNFO64 not running) leaves the overlay and dashboard, and comes back as soon as it has data", Act::HideNa, false);
+                     "no sensor for it, or HWiNFO64 not running: the reading leaves the overlay and dashboard until it has data", Act::HideNa, false);
             y += 82.0;
             card(p, y, 84.0);
             p.heading(x + 16.0, y + 12.0, "THIS WINDOW'S SIZE \u{b7} it scrolls when taller than the screen");
@@ -304,8 +319,7 @@ pub(super) fn tab_app(p: &mut P, st: &Settings, ed: &Editing) {
             let kt = if st.peek_key.1 == 0 { "No key set".to_string() } else { hotkey_text(st.peek_key) };
             p.text(x + 420.0, y, w - 460.0 - lkw, 58.0, &kt, Face::Mono, 13.0, MUTED, RIGHT);
             y += 70.0;
-            p.text(x, y, w, 20.0, "Benchmarks keep their own rules, so quiet mode never hides figures you're measuring. A game counts as closed once it has quit, not when you switch away.",
-                   Face::Medium, 12.0, FAINT, LEFT);
+            p.para(x, y, w, "**Benchmarks keep their own rules, so quiet mode never hides figures you're measuring.** A game counts as closed once it has quit, not when you switch away.", 12.0, FAINT);
         }
         7 => {
             // how you're warned: four ticks in a row
@@ -482,7 +496,15 @@ pub(super) fn tab_app(p: &mut P, st: &Settings, ed: &Editing) {
             y += 26.0;
             let x = x;
             // games' settings files: what's read, and the settings log
-            card(p, y, 296.0);
+            const SET_INFO: &str = "Shows your frame limit, V-Sync, window mode and quality from each game's own settings file. **Read only: never changed, never sent.**";
+            const SET_MORE: &str = "Looks in AppData, Documents, My Games and Saved Games, and Unity games' registry key. Files kept only in OneDrive's cloud are skipped. Off: no game files are read; the tech chips still show. A beta: each game saves its settings its own way, so more games are read with each report.";
+            const LOG_INFO: &str = "Notes what each game's settings file says beside what the frames showed, in FrameLens's own folder. **Account and install IDs are never written.**";
+            const LOG_MORE: &str = "If a game's settings aren't read, REPORT A GAME and paste that game's file.";
+            let pw = w - 32.0;
+            let h1 = p.para_h(pw, SET_INFO, 11.5) + 4.0 + p.para_h(pw, SET_MORE, 11.5);
+            let h2 = p.para_h(pw, LOG_INFO, 11.5) + 4.0 + p.para_h(pw, LOG_MORE, 11.5);
+            let ch = 72.0 + h1 + 14.0 + 1.0 + 14.0 + 28.0 + h2 + 16.0 + 34.0 + 18.0;
+            card(p, y, ch);
             let head = "GAMES' SETTINGS FILES \u{b7} WHAT FRAMELENS READS";
             p.heading(x + 16.0, y + 12.0, head);
             let hw = p.width(head, Face::Semi, 12.0);
@@ -490,53 +512,43 @@ pub(super) fn tab_app(p: &mut P, st: &Settings, ed: &Editing) {
             p.tick(x + 16.0, y + 42.0, 18.0, st.read_settings);
             p.text(x + 44.0, y + 40.0, 400.0, 22.0, "Read games' settings files", Face::Semi, 13.5, TEXT, LEFT);
             p.hit(x + 12.0, y + 36.0, 300.0, 30.0, Act::ReadSettings);
-            // how many games it can read the mode for, so far
-            let (rd, fd) = crate::upmode::coverage();
-            if fd > 0 && st.read_settings {
-                let t = format!("Mode read for {rd} of {fd} game{} found so far", if fd == 1 { "" } else { "s" });
-                p.text(x + w - 416.0, y + 38.0, 400.0, 18.0, &t, Face::Medium, 11.5, MUTED, RIGHT);
-                p.fill(x + w - 216.0, y + 60.0, 200.0, 5.0, LINE3);
-                p.fill(x + w - 216.0, y + 60.0, 200.0 * rd as f64 / fd as f64, 5.0, lime());
-            }
-            let info = [
-                "To show your upscaler mode, frame limit, V-Sync, window mode and quality, FrameLens reads each game's own settings file:",
-                "in AppData, Documents\\My Games, Documents or Saved Games, and Unity games' own registry key. Read like Notepad and Registry Editor:",
-                "never changed, never sent anywhere. Files kept only in OneDrive's cloud are skipped. Off: no game files are read; the tech chips still show.",
-                "A beta: each game saves its settings its own way, so more games are read with each report.",
-            ];
-            for (i, l) in info.iter().enumerate() {
-                p.text(x + 16.0, y + 72.0 + i as f64 * 18.0, w - 32.0, 18.0, l, Face::Medium, 11.5, MUTED, LEFT);
-            }
-            p.fill(x + 16.0, y + 150.0, w - 32.0, 1.0, LINE3);
-            p.tick(x + 16.0, y + 164.0, 18.0, st.set_log);
-            p.text(x + 44.0, y + 162.0, 400.0, 22.0, "Keep a settings log", Face::Semi, 13.5, TEXT, LEFT);
-            p.hit(x + 12.0, y + 158.0, 260.0, 30.0, Act::SetLog);
-            p.text(x + 16.0, y + 190.0, w - 32.0, 18.0,
-                   "Notes the upscaler, frame generation and display lines found, beside what the frames showed, in FrameLens's own folder.",
-                   Face::Medium, 11.5, MUTED, LEFT);
-            p.text(x + 16.0, y + 208.0, w - 32.0, 18.0,
-                   "For a game whose mode isn't read: switch its mode once or twice in the game, then REPORT and paste that game's file. Account and install IDs are never written.",
-                   Face::Medium, 11.5, MUTED, LEFT);
+            let mut yy = y + 72.0;
+            yy += p.para(x + 16.0, yy, pw, SET_INFO, 11.5, MUTED) + 4.0;
+            yy += p.para(x + 16.0, yy, pw, SET_MORE, 11.5, FAINT) + 14.0;
+            p.fill(x + 16.0, yy, w - 32.0, 1.0, LINE3);
+            yy += 15.0;
+            p.tick(x + 16.0, yy + 2.0, 18.0, st.set_log);
+            p.text(x + 44.0, yy, 400.0, 22.0, "Keep a settings log", Face::Semi, 13.5, TEXT, LEFT);
+            p.hit(x + 12.0, yy - 4.0, 260.0, 30.0, Act::SetLog);
+            yy += 28.0;
+            yy += p.para(x + 16.0, yy, pw, LOG_INFO, 11.5, MUTED) + 4.0;
+            yy += p.para(x + 16.0, yy, pw, LOG_MORE, 11.5, FAINT) + 16.0;
             let (n, kb) = crate::upmode::log_size();
             let acts = [("OPEN FOLDER", Act::SetLogOpen), ("REPORT A GAME", Act::SetLogReport), ("CLEAR", Act::SetLogClear)];
             for (i, (lab, act)) in acts.into_iter().enumerate() {
-                p.button(x + 16.0 + i as f64 * 176.0, y + 244.0, 164.0, 34.0, lab, false, 11.5, act);
+                p.button(x + 16.0 + i as f64 * 176.0, yy, 164.0, 34.0, lab, false, 11.5, act);
             }
             let sz = if n == 0 { "Empty".to_string() } else { format!("{n} game{} \u{b7} {kb} KB", if n == 1 { "" } else { "s" }) };
-            p.text(x + w - 236.0, y + 250.0, 220.0, 22.0, &sz, Face::Medium, 11.5, FAINT, RIGHT);
+            p.text(x + w - 236.0, yy + 6.0, 220.0, 22.0, &sz, Face::Medium, 11.5, FAINT, RIGHT);
             // NVIDIA Control Panel's V-Sync choice
-            let y = y + 308.0;
-            card(p, y, 104.0);
+            let y = y + ch + 12.0;
+            const NV_INFO: &str = "Lets FrameLens say when the Control Panel forces V-Sync on or off for a game. **Read only, through NVIDIA's own driver interface: nothing is changed.**";
+            let nh = p.para_h(pw, NV_INFO, 11.5);
+            card(p, y, 72.0 + nh + 16.0);
             p.heading(x + 16.0, y + 12.0, "V-SYNC \u{b7} NVIDIA CONTROL PANEL");
             p.tick(x + 16.0, y + 42.0, 18.0, st.nv_vsync);
             p.text(x + 44.0, y + 40.0, 600.0, 22.0, "Read NVIDIA Control Panel's V-Sync setting", Face::Semi, 13.5, TEXT, LEFT);
             p.hit(x + 12.0, y + 36.0, 420.0, 30.0, Act::NvVsync);
-            p.text(x + 16.0, y + 70.0, w - 32.0, 18.0,
-                   "Read only, through NVIDIA's own driver interface, so FrameLens can say when the Control Panel forces V-Sync on or off for a game. Nothing is changed.",
-                   Face::Medium, 11.5, MUTED, LEFT);
+            p.para(x + 16.0, y + 70.0, pw, NV_INFO, 11.5, MUTED);
             // game pictures, and what's looked up online for Epic, Xbox and GOG games
-            let y = y + 116.0;
-            card(p, y, 236.0);
+            let y = y + 72.0 + nh + 16.0 + 12.0;
+            const ART_INFO: &str = "Covers and banners on History, Sensors, Benchmark and Games: from Steam, Xbox games or the game's own icon.";
+            const ON_INFO: &str = "First from the store the game came from (Epic's own catalog copy, GOG, the Microsoft Store), then Steam's store by the game's name. **Only the game's name or store number is sent: nothing about you or your PC.**";
+            const ON_MORE: &str = "Pictures need Game pictures set to PC + STEAM ONLINE above.";
+            let ah = p.para_h(pw, ART_INFO, 11.5);
+            let oh = p.para_h(pw, ON_INFO, 11.5) + 4.0 + p.para_h(pw, ON_MORE, 11.5);
+            let pc = 66.0 + ah + 10.0 + 30.0 + oh + 16.0 + 34.0 + 18.0;
+            card(p, y, pc);
             p.heading(x + 16.0, y + 12.0, "GAME PICTURES AND REQUIREMENTS");
             p.text(x + 16.0, y + 36.0, 140.0, 30.0, "Game pictures", Face::Semi, 13.5, TEXT, LEFT);
             let mut bx = x + 160.0;
@@ -546,18 +558,15 @@ pub(super) fn tab_app(p: &mut P, st: &Settings, ed: &Editing) {
                 bx += bw + 4.0;
             }
             p.button(x + w - 186.0, y + 38.0, 170.0, 26.0, "FIND PICTURES AGAIN", false, 10.5, Act::ArtAgain);
-            p.text(x + 16.0, y + 66.0, w - 32.0, 18.0, "Covers and banners on History, Sensors, Benchmark and Games: from Steam, Xbox games or the game's own icon.",
-                   Face::Medium, 11.5, MUTED, LEFT);
-            let y = y + 60.0;
-            p.tick(x + 16.0, y + 42.0, 18.0, st.online_look);
-            p.text(x + 44.0, y + 40.0, 600.0, 22.0, "Look up missing pictures and requirements online", Face::Semi, 13.5, TEXT, LEFT);
-            p.hit(x + 12.0, y + 36.0, 420.0, 30.0, Act::OnlineLook);
-            p.text(x + 16.0, y + 70.0, w - 32.0, 18.0,
-                   "First from the store the game came from (Epic's own catalog copy, GOG, the Microsoft Store), then Steam's store by the game's name.",
-                   Face::Medium, 11.5, MUTED, LEFT);
-            p.text(x + 16.0, y + 88.0, w - 32.0, 18.0,
-                   "Only the game's name or store number is sent. Nothing about you or your PC. Pictures need Game pictures set to PC + STEAM ONLINE above.",
-                   Face::Medium, 11.5, MUTED, LEFT);
+            let mut yy = y + 70.0;
+            yy += p.para(x + 16.0, yy, pw, ART_INFO, 11.5, MUTED) + 10.0;
+            p.tick(x + 16.0, yy + 2.0, 18.0, st.online_look);
+            p.text(x + 44.0, yy, 600.0, 22.0, "Look up missing pictures and requirements online", Face::Semi, 13.5, TEXT, LEFT);
+            p.hit(x + 12.0, yy - 4.0, 420.0, 30.0, Act::OnlineLook);
+            yy += 30.0;
+            yy += p.para(x + 16.0, yy, pw, ON_INFO, 11.5, MUTED) + 4.0;
+            yy += p.para(x + 16.0, yy, pw, ON_MORE, 11.5, FAINT) + 16.0;
+            let y = yy - 122.0;
             p.button(x + 16.0, y + 122.0, 300.0, 34.0, "CLEAR LOOKED UP MATCHES", false, 11.5, Act::OnlineClear);
             let nm = crate::online::count();
             let t = if nm == 0 { "None matched yet".to_string() } else { format!("{nm} game{} matched", if nm == 1 { "" } else { "s" }) };
@@ -575,6 +584,7 @@ pub(super) fn tab_app(p: &mut P, st: &Settings, ed: &Editing) {
                 p.text(x + w - 736.0, y + 14.0, 488.0, 30.0, "Taken by another app: use START RUN instead", Face::Semi, 12.0, 0xFF6B6B, RIGHT);
             }
         }
+        11 => hardware_page(p, st, ed, x, y, w),
         4 => {
             card(p, y, 112.0);
             match crate::polish::note_text() {
@@ -586,14 +596,14 @@ pub(super) fn tab_app(p: &mut P, st: &Settings, ed: &Editing) {
                 p.button(x + 16.0 + n as f64 * 216.0, y + 54.0, 200.0, 36.0, lab, false, 12.5, act);
             }
             let y = y + 124.0;
-            card(p, y, 130.0);
+            const KEEP_INFO: &str = "Older sessions keep their totals and averages as one line each, so **years, months, days and the heatmap stay the same.**";
+            const KEEP_MORE: &str = "Only a single session's minute graph goes, and it can't be brought back: copy the history folder in %APPDATA%\\FrameLens FPS first if you want it.";
+            let kh = p.para_h(w - 32.0, KEEP_INFO, 11.5) + 4.0 + p.para_h(w - 32.0, KEEP_MORE, 11.5);
+            card(p, y, 82.0 + kh + 14.0);
             p.heading(x + 16.0, y + 12.0, "GAME HISTORY \u{b7} KEEP MINUTE BY MINUTE DETAIL");
             choices(p, y + 36.0, &["FOREVER", "2 YEARS", "1 YEAR", "6 MONTHS"], st.hist_keep.clamp(0, 3) as usize, Act::HistKeep);
-            p.text(x + 16.0, y + 82.0, w - 32.0, 18.0,
-                   "Older sessions keep their totals and averages as one line each, so years, months, days and the heatmap stay the same.",
-                   Face::Medium, 11.5, MUTED, LEFT);
-            p.text(x + 16.0, y + 102.0, w - 32.0, 18.0, "Only a single session's minute graph goes, and it can't be brought back: copy the history folder in %APPDATA%\\FrameLens FPS first if you want it.",
-                   Face::Medium, 11.5, FAINT, LEFT);
+            let k1 = p.para(x + 16.0, y + 82.0, w - 32.0, KEEP_INFO, 11.5, MUTED);
+            p.para(x + 16.0, y + 86.0 + k1, w - 32.0, KEEP_MORE, 11.5, FAINT);
         }
         _ => {
             card(p, y, 262.0);
@@ -639,7 +649,7 @@ pub(super) fn tab_app(p: &mut P, st: &Settings, ed: &Editing) {
             p.text(x + 16.0, y + 48.0, w - 32.0, 20.0, &format!("PresentMon: {status}"), Face::Medium, 12.5, MUTED, LEFT);
             p.text(x + 16.0, y + 76.0, w - 32.0, 20.0, "Frame timing comes from PresentMon (Windows event tracing); sensors from the drivers and Windows.",
                    Face::Medium, 12.5, MUTED, LEFT);
-            p.text(x + 16.0, y + 98.0, w - 32.0, 20.0, "FrameLens never opens, injects into or reads the memory of a game. Its settings are read like Notepad, never changed.", Face::Medium, 12.5, MUTED, LEFT);
+            p.text(x + 16.0, y + 98.0, w - 32.0, 20.0, "FrameLens never opens, injects into or reads the memory of a game. Its settings are read like Notepad, never changed.", Face::Medium, 12.5, TEXT, LEFT);
             p.text(x + 16.0, y + 132.0, w - 32.0, 20.0, "Fonts are under the SIL Open Font License; their licences are in the fonts folder of the source.",
                    Face::Medium, 11.5, FAINT, LEFT);
             p.text(x + 16.0, y + 152.0, w - 32.0, 20.0, "PresentMon is made by Intel and shared under the MIT License; its licence comes with FrameLens.",
@@ -658,6 +668,13 @@ pub(super) fn tab_app(p: &mut P, st: &Settings, ed: &Editing) {
                 p.button(bx, y + 14.0, bw, 30.0, l, ui_t == j as i32, 10.5, Act::UiTheme(j as i32));
                 bx += bw + 6.0;
             }
+            // the welcome tour and the getting started checklist, again
+            let y = y + 72.0;
+            card(p, y, 58.0);
+            p.text(x + 16.0, y, 260.0, 58.0, "Getting started", Face::Bold, 15.5, TEXT, LEFT);
+            p.button(x + 220.0, y + 14.0, 160.0, 30.0, "SHOW THE TOUR", false, 10.5, Act::TourGo(0));
+            let setup_on = !settings::get_normal().setup_done;
+            p.button(x + 386.0, y + 14.0, 200.0, 30.0, if setup_on { "CHECKLIST SHOWING" } else { "SHOW THE CHECKLIST" }, setup_on, 10.5, Act::SetupShow(!setup_on));
             // what FrameLens itself uses, live
             let y = y + 72.0;
             card(p, y, 318.0);

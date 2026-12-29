@@ -143,6 +143,10 @@ fn drives() -> String {
 
 /// Compare the PC with the book. Called a little after start, then every few minutes.
 pub fn check() {
+    // the demo PC's parts are pretend: never record them as a change
+    if crate::testenv("FLFPS_DEMO").is_ok() {
+        return;
+    }
     let now_parts = snapshot();
     if now_parts.is_empty() {
         return;

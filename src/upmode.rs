@@ -63,43 +63,9 @@ pub struct UpMode {
 }
 
 impl UpMode {
-    /// For the overlay: "DLSS Q", "FSR 72%", "DLSS" (mode unknown).
-    pub fn short(&self) -> Option<String> {
-        if self.up.is_empty() || self.up == "OFF" {
-            return None;
-        }
-        Some(match (&self.mode, self.scale) {
-            (Some(m), _) => format!("{} {m}", self.up),
-            (None, Some(s)) => format!("{} {:.0}%", self.up, s * 100.0),
-            _ => self.up.clone(),
-        })
-    }
-    /// The share rendered: the file's own scale, or the standard one for the mode.
-    pub fn share(&self) -> Option<f64> {
-        self.scale.or_else(|| Some(match self.mode.as_deref()? {
-            "Q" => 0.667, "B" => 0.58, "P" => 0.5, "UP" => 0.333, "UQ" => 0.77, "DLAA" | "NAA" => 1.0, _ => return None,
-        }))
-    }
-    /// For History: "Epic · DLSS Quality", "DLSS 67%", "Native", or None when
-    /// the file named nothing useful.
+    /// For History: the game's overall quality ("Epic"), or None.
     pub fn session_text(&self) -> Option<String> {
-        let up = if self.up == "OFF" {
-            Some("Native".to_string())
-        } else if self.up.is_empty() {
-            None
-        } else {
-            Some(match (self.mode_name(), self.scale) {
-                (Some(m), _) => format!("{} {}", self.up, m.trim_end_matches(" (native)")),
-                (None, Some(s)) => format!("{} {:.0}%", self.up, s * 100.0),
-                _ => self.up.clone(),
-            })
-        };
-        match (self.quality.as_deref(), up) {
-            (Some(q), Some(u)) if q != "Mixed" => Some(format!("{q} \u{b7} {u}")),
-            (_, Some(u)) => Some(u),
-            (Some(q), None) if q != "Mixed" => Some(q.to_string()),
-            _ => None,
-        }
+        self.quality.clone().filter(|q| q != "Mixed")
     }
     /// For the card: "Quality", "Balanced"...
     pub fn mode_name(&self) -> Option<&'static str> {
@@ -1406,18 +1372,26 @@ fn title_of(exe: &str) -> String {
 /// What the game with this exe is set to, as far as known now. Looks for its
 /// settings in the background the first time; afterwards notices within a few
 /// seconds when the game saves new ones.
-/// Reading games' settings is switched on (App settings, Backup; beta).
+/// Reading games' settings is switched on (App settings, Games; beta).
 pub static READ_ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 
-/// Of the games whose settings were found this run: (mode read, found).
-pub fn coverage() -> (usize, usize) {
-    let k = K.lock().unwrap();
-    let found: Vec<&Known> = k.values().filter(|kn| kn.found).collect();
-    let read = found.iter().filter(|kn| kn.result.as_ref().map_or(false, |u| u.up == "OFF" || (!u.up.is_empty() && u.mode.is_some()))).count();
-    (read, found.len())
+
+/// What a game is set to, for the app and overlay. The upscaler and its mode
+/// (DLSS Quality, FSR Balanced, the render scale, the DLSS model) are left
+/// out: read from settings files they were too often wrong, so FrameLens
+/// doesn't show them. The settings log still notes them, for recipes.
+pub fn of(exe: &str, hint: Option<&str>, running: bool) -> Option<UpMode> {
+    of_full(exe, hint, running).map(|mut u| {
+        u.up.clear();
+        u.mode = None;
+        u.scale = None;
+        u.dynamic = false;
+        u.model = None;
+        u
+    })
 }
 
-pub fn of(exe: &str, hint: Option<&str>, running: bool) -> Option<UpMode> {
+fn of_full(exe: &str, hint: Option<&str>, running: bool) -> Option<UpMode> {
     let key = exe.to_lowercase();
     if key.is_empty() || !READ_ON.load(std::sync::atomic::Ordering::Relaxed) {
         return None;

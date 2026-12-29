@@ -184,18 +184,21 @@ pub(super) fn section_base_at(c: &Ctx, g: usize, items: &[usize], horizontal: bo
             if above && !big {
                 // a small name over the figure
                 let nm = nm.unwrap_or_default();
-                let nw = draw::measure(&nm, Face::OBold, small_px).0;
+                let nw = draw::measure(&nm, Face::OBold, small_px).0 + c.px(2.0);
                 let cw = nw.max(w);
                 ops.push(text_op(x, ny, nw, nh, &nm, Face::OBold, small_px, HEAD, LEFT));
                 ops.push(text_op(x, vy, w, vh, &val(i), Face::OMono, px, col(i), LEFT));
                 x += cw;
             } else {
                 if let Some(nm) = nm.as_ref() {
-                    let (nw, _) = draw::measure(nm, Face::OBold, head_px);
+                    // a little room to spare, so a name is never cut short ("STUTTE...")
+                    let nw = draw::measure(nm, Face::OBold, head_px).0 + c.px(3.0);
                     ops.push(text_op(x, 0, nw, h, nm, Face::OBold, head_px, HEAD, LEFT));
-                    x += nw + c.px(6.0);
+                    x += nw + c.px(4.0);
                 }
-                ops.push(text_op(x, 0, w, h, &val(i), Face::OMono, px, col(i), if big { LEFT } else { RIGHT }));
+                // the figure straight after its name; the room kept for longer
+                // figures goes after it, not between the name and the figure
+                ops.push(text_op(x, 0, w, h, &val(i), Face::OMono, px, col(i), LEFT));
                 x += w;
             }
             // with frame generation and REAL ticked: the game's own frame rate,
@@ -272,9 +275,9 @@ pub(super) fn section_base_at(c: &Ctx, g: usize, items: &[usize], horizontal: bo
             }
             let x_col = x;
             if shadow_names {
-                let (lw, _) = draw::measure(&label(i), Face::OSemi, lab_px);
+                let lw = draw::measure(&label(i), Face::OSemi, lab_px).0 + c.px(3.0);
                 ops.push(text_op(x, pad, lw, line_h, &label(i), Face::OSemi, lab_px, DIM, LEFT));
-                x += lw + c.px(6.0);
+                x += lw + c.px(4.0);
             }
             match style {
                 8 if !big && !settings::is_text(key(i)) => {
@@ -295,7 +298,8 @@ pub(super) fn section_base_at(c: &Ctx, g: usize, items: &[usize], horizontal: bo
                         ops.push(text_op(x, pad + c.px(12.0), vw.max(top_w), line_h - c.px(12.0), &val(i), Face::OMono, px, col(i), LEFT));
                         x += vw.max(top_w);
                     } else {
-                        ops.push(text_op(x, pad, vw, line_h, &val(i), Face::OMono, px, col(i), if big { LEFT } else { RIGHT }));
+                        // straight after its name (room for longer figures after it)
+                        ops.push(text_op(x, pad, vw, line_h, &val(i), Face::OMono, px, col(i), LEFT));
                         x += vw;
                     }
                 }
@@ -709,9 +713,7 @@ pub(super) fn cards_block(c: &Ctx, g: usize, items: &[usize], across: bool, comp
     }
     if let Some(t) = &fg_tag {
         let lab = if t.contains("FG") || t.starts_with("AFMF") { "FRAME GEN" } else { "UPSCALER" };
-        // a small beta mark when the mode came from the game's settings file
-        let from_file = fs.and_then(|f| crate::upmode::of(&f.exe, None, true)).map_or(false, |u| u.mode.is_some());
-        let lab = if from_file { format!("{lab} \u{3b2}") } else { lab.to_string() };
+        let lab = lab.to_string();
         tiles.insert(1.min(tiles.len()), Tile { lab, val: t.replace("FG ", ""), rgb: TAG_GOLD, big: false });
     }
     let mut ops = Vec::new();
@@ -746,6 +748,13 @@ pub(super) fn cards_block(c: &Ctx, g: usize, items: &[usize], across: bool, comp
         let want = lw.max(vw) + 2 * padx;
         let w = CARD_W.with(|m| {
             let mut m = m.borrow_mut();
+            // a setting changed (CPU use between % and thread bars, GB and
+            // %...): every tile takes the room it needs now, not seconds later
+            thread_local! { static SEEN: std::cell::Cell<u32> = const { std::cell::Cell::new(u32::MAX) }; }
+            let edits = crate::settings::EDITS.load(std::sync::atomic::Ordering::Relaxed);
+            if SEEN.with(|c| c.replace(edits)) != edits {
+                m.clear();
+            }
             let e = m.entry((g, t.lab.clone())).or_insert((want, None));
             if want >= e.0 {
                 *e = (want, None);
@@ -806,8 +815,9 @@ pub(super) fn ftg_block(c: &Ctx, inner_w: Option<i32>) -> Block {
             _ => 1,
         },
     };
-    // Glass pill's graph is a glass pill too
-    let panel = if style == 0 { 2 } else { panel };
+    // Glass pill's graph is a glass pill too; Mini cards' graph is one of
+    // its tiles (no panel; the tile is drawn below)
+    let panel = if style == 0 { 2 } else if style == 21 { 0 } else { panel };
     // the same insets as the sections around it, so its box lines up with their
     // figures (compact: as tall as the compact sections beside it)
     let theme_pad = theme_t.map_or(0, |t| c.px(theme(t).pad));
@@ -891,7 +901,10 @@ pub(super) fn ftg_block(c: &Ctx, inner_w: Option<i32>) -> Block {
         (_, Some(_)) => c.px(4.0) as f32,
         _ => c.px(if compact { 6.0 } else { 5.0 }) as f32,
     };
-    if st.names {
+    if st.names && style == 21 && !compact {
+        // named like a Mini cards tile
+        ops.push(text_op(0, 0, c.px(40.0), c.px(18.0), "FT", Face::OSemi, c.px(11.0), DIM, LEFT));
+    } else if st.names {
         if compact {
             ops.push(text_op(0, 0, c.px(24.0), h, "FT", Face::OBold, c.px(10.5), HEAD, LEFT));
         } else {
@@ -909,6 +922,14 @@ pub(super) fn ftg_block(c: &Ctx, inner_w: Option<i32>) -> Block {
         }
     }
     shift_ops(&mut ops, pad_x, pad_y);
+    if style == 21 {
+        // a Mini cards tile: the same dark rounded card as the readings
+        let comb = st.combined_now();
+        let a = if comb || st.background == 2 { 1.0 } else { st.tint as f32 / 100.0 };
+        let tile = Op::Round { x: 0, y: 0, w: w + 2 * pad_x, h: h + 2 * pad_y, r: c.px(6.0) as f32,
+                               rgb: if comb { 0x1B232D } else { 0x0A0E12 }, a };
+        ops.insert(0, tile);
+    }
     let edge = if panel == 1 { st.accent() } else { 0 };
     Block { w: w + 2 * pad_x, h: h + 2 * pad_y, ops, panel, edge, lvl: 0, aux: (0, 0) }
 }

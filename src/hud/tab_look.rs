@@ -211,7 +211,10 @@ pub(super) fn tab_look(p: &mut P, st: &Settings) {
     let uy = ty + 54.0;
     p.fill(fxx, uy - 8.0, fw, 1.0, 0x161C24);
     p.text(fxx, uy, 100.0, 28.0, "UNITS", Face::Semi, 10.5, MUTED, LEFT);
-    let ubw = ((fw - 100.0 - 6.0) / 2.0).min(170.0);
+    // (°C and °F share the row, so the panel stays as tall as before and the
+    // preview never covers it)
+    let tbw = 46.0;
+    let ubw = ((fw - 100.0 - 6.0 - 14.0 - 2.0 * tbw - 4.0) / 2.0).min(170.0);
     p.button(fxx + 100.0, uy, ubw, 28.0, "NORMAL \u{b7} 7.0 ms", !st.units_sup, 10.5, Act::UnitsSup(false));
     let bx = fxx + 106.0 + ubw;
     p.button(bx, uy, ubw, 28.0, "", st.units_sup, 10.5, Act::UnitsSup(true));
@@ -221,6 +224,10 @@ pub(super) fn tab_look(p: &mut P, st: &Settings) {
     let usx = bx + (ubw - ulw - uuw - 2.0) / 2.0;
     p.text(usx, uy, ulw + 2.0, 28.0, "SUPERSCRIPT \u{b7} 7.0", Face::Bold, 10.5, ink_c, LEFT);
     p.text(usx + ulw + 2.0, uy - 4.0, uuw + 2.0, 28.0, "ms", Face::Bold, 7.0, ink_c, LEFT);
+    // temperatures in °C or °F: everywhere (kept in °C, so alert limits stay put)
+    let tx0 = bx + ubw + 14.0;
+    p.button(tx0, uy, tbw, 28.0, "\u{b0}C", !st.temp_f, 11.0, Act::TempF(false));
+    p.button(tx0 + tbw + 4.0, uy, tbw, 28.0, "\u{b0}F", st.temp_f, 11.0, Act::TempF(true));
 
     prof_mark("panel");
     // ---- PANEL, in the side column: only what applies ----

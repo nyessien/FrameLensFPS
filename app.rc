@@ -1,8 +1,8 @@
 1 24 "app.manifest"
 1 ICON "assets/app.ico"
 1 VERSIONINFO
-FILEVERSION 2,56,0,0
-PRODUCTVERSION 2,56,0,0
+FILEVERSION 1,0,0,0
+PRODUCTVERSION 1,0,0,0
 BEGIN
   BLOCK "StringFileInfo"
   BEGIN
@@ -10,8 +10,8 @@ BEGIN
     BEGIN
       VALUE "FileDescription", "FrameLens FPS (Rust test)"
       VALUE "ProductName", "FrameLens FPS"
-      VALUE "FileVersion", "2.56"
-      VALUE "ProductVersion", "2.56"
+      VALUE "FileVersion", "1.0"
+      VALUE "ProductVersion", "1.0"
       VALUE "CompanyName", "Nyeneime Ibokessien"
     END
   END

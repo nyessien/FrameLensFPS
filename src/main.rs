@@ -37,6 +37,7 @@ mod upmode;
 mod online;
 mod nvdrs;
 mod update;
+mod tuning;
 
 use std::collections::HashMap;
 use std::ffi::c_void;
@@ -58,7 +59,7 @@ use windows_sys::Win32::System::Pipes::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 pub const APP: &str = "FrameLens FPS";
-pub const VERSION: &str = "2.56";
+pub const VERSION: &str = "1.0";
 
 /// The process whose window is in front.
 pub fn foreground_pid() -> u32 {
@@ -171,7 +172,29 @@ pub fn readings() -> &'static Mutex<sensors::Readings> {
 fn sensor_thread() {
     let mut s = sensors::Sampler::new();
     loop {
-        let r = s.read();
+        let mut r = s.read();
+        // testing only: FLFPS_DEMO fills in a typical gaming PC's readings,
+        // for pictures of the window and overlay
+        if crate::testenv("FLFPS_DEMO").is_ok() {
+            let w = |b: f64, d: f64| b + d * ((std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |t| t.as_millis()) % 1000) as f64 / 1000.0);
+            r.gpu_util = Some(w(96.0, 2.0)); r.gpu_temp = Some(64.0); r.gpu_hot = Some(73.0); r.gpu_mem_t = Some(70.0);
+            r.vram_used = Some(11.2); r.vram_total = Some(16.0); r.gpu_power = Some(w(316.0, 6.0)); r.pin_v = Some(12.08);
+            r.gpu_clk = Some(2752.0); r.mem_clk = Some(15002.0); r.gpu_fan = Some(41.0);
+            r.cpu_util = Some(w(37.0, 3.0)); r.cpu_max = Some(w(81.0, 5.0)); r.cpu_temp = Some(71.0); r.cpu_power = Some(82.0);
+            r.cpu_clk = Some(5250.0); r.cpu_clk_avg = Some(4980.0); r.cpu_v = Some(1.18); r.gpu_v = Some(1.05);
+            r.ram_used = Some(18.6); r.ram_total = Some(32.0); r.ram_temp = Some(41.0); r.ram_read = Some(61.0); r.ram_write = Some(48.0);
+            r.ssd_temp = Some(52.0); r.ssd_read = Some(120.0); r.ssd_write = Some(14.0); r.ssd_act = Some(3.0);
+            r.sys_pwr = Some(462.0); r.ping = Some(18.0);
+            let mut hw = sensors::hardware().lock().unwrap();
+            hw.gpu_full = "NVIDIA GeForce RTX 5080".into();
+            hw.gpu_vram_gb = Some(16.0);
+            hw.gpu_power_limit = Some(360.0);
+            hw.cpu_full = "AMD Ryzen 7 9800X3D".into();
+            hw.cpu_cores = 8;
+            hw.cpu_threads = 16;
+        }
+        tuning::observe(&r);
         *readings().lock().unwrap() = r;
         std::thread::sleep(Duration::from_millis(500));
     }
@@ -509,7 +532,11 @@ fn run_presentmon_inner(exe: &PathBuf, job: HANDLE, pcl: bool,
     let mut args = vec!["--output_file", &name, "--no_console_stats", "--stop_existing_session",
                         "--session_name", "FrameLensFPS", "--exclude", "dwm.exe"];
     if pcl {
+        // Reflex PC latency, and Intel XeLL's own latency (PresentMon's app
+        // timing): both only read from the event trace, never from the game.
+        // Dropped together with PC latency if PresentMon refuses them
         args.push("--track_pc_latency");
+        args.push("--track_app_timing");
     }
     let child = Command::new(exe)
         .args(&args)
@@ -545,6 +572,7 @@ fn run_presentmon_inner(exe: &PathBuf, job: HANDLE, pcl: bool,
     let mut cols: Option<(usize, usize, usize)> = None; // app, pid, ms
     let mut lat_from = settings::get().lat_from;
     let mut lat_at = std::time::Instant::now();
+    let mut xell_col: Option<usize> = None;
     let (mut pcl_col, mut disp_col, mut shown_col, mut type_col, mut sim_col) = (None, None, None, None, None);
     let mut until_col: Option<usize> = None;
     let (mut gb_col, mut cb_col, mut anim_col) = (None, None, None);
@@ -562,6 +590,7 @@ fn run_presentmon_inner(exe: &PathBuf, job: HANDLE, pcl: bool,
                     let ms = at(&["MsBetweenPresents", "msBetweenPresents", "FrameTime"]);
                     log(&format!("columns: {line}"));
                     pcl_col = at(&["MsPCLatency", "PCLatency"]);
+                    xell_col = at(&["MsInstrumentedLatency", "InstrumentedLatency"]);
                     disp_col = at(&["MsDisplayLatency", "DisplayLatency"]);
                     // PresentMon 2.x often has no display latency column: then it is
                     // the CPU's work on the frame plus the wait from Present() to display
@@ -617,15 +646,18 @@ fn run_presentmon_inner(exe: &PathBuf, job: HANDLE, pcl: bool,
                     lat_from = settings::get().lat_from;
                     lat_at = std::time::Instant::now();
                 }
-                let (lat, lat_src) = match (lat_from, num(pcl_col), disp_lat) {
-                    // REFLEX only: nothing ("--") when the game sends no Reflex markers
-                    (1, Some(p), _) => (p as f32, 1u8),
+                // measured latency from the game: Reflex (1) or Intel XeLL (3)
+                let measured = num(pcl_col).map(|p| (p, 1u8)).or_else(|| num(xell_col).filter(|x| *x < 1000.0).map(|x| (x, 3u8)));
+                let (lat, lat_src) = match (lat_from, measured, disp_lat) {
+                    // MEASURED only: nothing ("--") when the game sends no
+                    // Reflex or XeLL markers
+                    (1, Some((p, s)), _) => (p as f32, s),
                     (1, None, _) => (f32::NAN, 0u8),
                     // PRESENTMON only
                     (2, _, Some(d)) => (d as f32, 2u8),
                     (2, _, None) => (f32::NAN, 0u8),
                     // AUTO
-                    (_, Some(p), _) => (p as f32, 1u8),
+                    (_, Some((p, s)), _) => (p as f32, s),
                     (_, None, Some(d)) => (d as f32, 2u8),
                     _ => (f32::NAN, 0u8),
                 };

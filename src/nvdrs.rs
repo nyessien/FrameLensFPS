@@ -162,3 +162,82 @@ pub fn vsync_for(exe: &str) -> Option<Drv> {
     }
     hit.and_then(|h| h.1)
 }
+
+
+// ---- the graphics card's clock offsets (P-states 2.0), read only ----------------------
+//
+// The same table the NVIDIA app and Afterburner change for a clock offset:
+// each performance state's clocks and how far they've been moved. Only read.
+
+type FnEnum = unsafe extern "C" fn(*mut *mut c_void, *mut u32) -> i32;
+type FnPstates = unsafe extern "C" fn(*mut c_void, *mut u8) -> i32;
+
+// NV_GPU_PERF_PSTATES20_INFO: version, flags, counts, then 16 P-states of
+// (id, flags, 8 clocks of 44 bytes, 4 base voltages of 24 bytes); version 2
+// and 3 add the over-voltage block (4 + 4 x 24)
+const PS_CLOCK: usize = 44;
+const PS_STATE: usize = 4 + 4 + 8 * PS_CLOCK + 4 * 24;
+const PS_V1: usize = 20 + 16 * PS_STATE;
+const PS_V2: usize = PS_V1 + 4 + 4 * 24;
+
+/// (graphics clock offset MHz, memory clock offset MHz) for P0, and what the
+/// driver answered, for the log.
+pub fn pstate_offsets() -> (Option<(i32, i32)>, String) {
+    unsafe {
+        let name: Vec<u16> = "nvapi64.dll\0".encode_utf16().collect();
+        let lib = LoadLibraryW(name.as_ptr());
+        if lib.is_null() {
+            return (None, "nvapi not found".into());
+        }
+        let Some(q) = GetProcAddress(lib, b"nvapi_QueryInterface\0".as_ptr()) else { return (None, "no query".into()) };
+        let q: QueryIface = std::mem::transmute(q);
+        let (init, en, ps) = (q(0x0150_E828), q(0xE5AC_921F), q(0x6FF8_1213));
+        if init.is_null() || en.is_null() || ps.is_null() {
+            return (None, "pstates20 not offered".into());
+        }
+        let init: FnInit = std::mem::transmute(init);
+        if init() != 0 {
+            return (None, "nvapi init failed".into());
+        }
+        let en: FnEnum = std::mem::transmute(en);
+        let ps: FnPstates = std::mem::transmute(ps);
+        let mut gpus = [std::ptr::null_mut::<c_void>(); 64];
+        let mut n = 0u32;
+        let r = en(gpus.as_mut_ptr(), &mut n);
+        if r != 0 || n == 0 {
+            return (None, format!("enum gpus {r}"));
+        }
+        let mut tried = String::new();
+        for (size, ver) in [(PS_V2, 3u32), (PS_V2, 2), (PS_V1, 1)] {
+            let mut b = vec![0u8; size + 16];
+            b[..4].copy_from_slice(&((size as u32) | (ver << 16)).to_le_bytes());
+            let r = ps(gpus[0], b.as_mut_ptr());
+            tried += &format!(" v{ver}={r}");
+            if r != 0 {
+                continue;
+            }
+            let u = |o: usize| u32::from_le_bytes(b[o..o + 4].try_into().unwrap());
+            let i = |o: usize| i32::from_le_bytes(b[o..o + 4].try_into().unwrap());
+            let (nps, ncl) = (u(8).min(16) as usize, u(12).min(8) as usize);
+            for p in 0..nps {
+                let base = 20 + p * PS_STATE;
+                if u(base) != 0 {
+                    continue; // P0 only
+                }
+                let (mut core, mut mem) = (0, 0);
+                for c in 0..ncl {
+                    let cb = base + 8 + c * PS_CLOCK;
+                    let delta = i(cb + 12) / 1000; // kHz to MHz
+                    match u(cb) {
+                        0 => core = delta,
+                        4 => mem = delta,
+                        _ => {}
+                    }
+                }
+                return (Some((core, mem)), format!("pstates20{tried}: P0 core {core:+} mem {mem:+}"));
+            }
+            return (None, format!("pstates20{tried}: no P0"));
+        }
+        (None, format!("pstates20{tried}"))
+    }
+}

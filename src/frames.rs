@@ -20,7 +20,7 @@ pub struct Frame {
     pub end: f64,  // when it was presented, seconds on our clock
     pub pm: f64,   // PresentMon's own time for it, ms (NaN if not reported)
     pub anim: f32, // animation error, ms: + shown too soon, - too late (NaN if not reported)
-    pub lat_src: u8, // where lat came from: 0 none, 1 PC latency, 2 display latency
+    pub lat_src: u8, // where lat came from: 0 none, 1 PC latency, 2 display latency, 3 Intel XeLL
     pub sync: u8,    // the sync interval the game asked for: 0 V-Sync off, 1+ on, 255 not reported
     pub tear: u8,    // tearing allowed: 0 no, 1 yes, 255 not reported
     pub mode: u8,    // how it reached the screen: 0 not reported, 1 straight to the screen, 2 through the desktop, 3 other
@@ -203,7 +203,7 @@ struct Diag {
     ms: f64,         // time covered, ms
     disp: f64,       // on-screen time of frames that were shown, ms
     dn: u32,
-    lat: [u32; 3],   // frames whose latency came from: nowhere, PC latency, display latency
+    lat: [u32; 4],   // frames whose latency came from: nowhere, PC latency, display latency, XeLL
 }
 
 // ---- stutters ----------------------------------------------------------------------------
@@ -412,7 +412,7 @@ fn diag_frame(p: &mut Proc, pid: u32, f: &Frame, t: f64) {
         d.disp += f.disp as f64;
         d.dn += 1;
     }
-    d.lat[(f.lat_src as usize).min(2)] += 1;
+    d.lat[(f.lat_src as usize).min(3)] += 1;
     if f.anim.is_finite() {
         d.an[k] += 1;
         d.asum[k] += f.anim.abs() as f64;
@@ -435,12 +435,12 @@ fn diag_frame(p: &mut Proc, pid: u32, f: &Frame, t: f64) {
         }
     };
     crate::log(&format!(
-        "anim check {}: FG {} | game's own: {} | generated: {} | unlabelled: {} | game frame {:.2} ms, on screen {:.2} ms | latency: PC latency on {}, display latency on {}, none on {}",
+        "anim check {}: FG {} | game's own: {} | generated: {} | unlabelled: {} | game frame {:.2} ms, on screen {:.2} ms | latency: PC latency on {}, XeLL on {}, display latency on {}, none on {}",
         p.name, p.fg.mode.clone().filter(|_| p.fg.active).unwrap_or_else(|| "off".into()),
         fmt(1), fmt(2), fmt(0),
         if real > 0 { d.ms / real as f64 } else { 0.0 },
         if d.dn > 0 { d.disp / d.dn as f64 } else if total > 0 { d.ms / total as f64 } else { 0.0 },
-        d.lat[1], d.lat[2], d.lat[0]));
+        d.lat[1], d.lat[3], d.lat[2], d.lat[0]));
     *d = Diag { start: t, ..Diag::default() };
 }
 
@@ -455,7 +455,7 @@ pub struct Stats {
     pub low1: Option<f64>,
     pub low01: Option<f64>,
     pub lat: Option<f64>,
-    pub lat_src: u8,            // where the latest latency came from: 1 Reflex (LAT), 2 PresentMon (LAT*)
+    pub lat_src: u8,            // where the latest latency came from: 1 Reflex (LAT), 2 PresentMon (LAT*), 3 Intel XeLL (LAT)
     pub spike: f64,             // the longest shown frame in the last half second, ms
     pub gpu_busy: Option<f64>,  // ms, last half second
     pub cpu_busy: Option<f64>,
@@ -837,7 +837,11 @@ fn analyse(p: &mut Proc, pid: u32) -> Option<Stats> {
         sync,
         tear,
         present,
-        exe: { if reflex { crate::tech::note_reflex(&p.name); } p.name.clone() },
+        exe: {
+            if reflex && lat_src != 3 { crate::tech::note_reflex(&p.name); }
+            if lat_src == 3 { crate::tech::note_xell(&p.name); }
+            p.name.clone()
+        },
         fps: displayed,
         // over the same last second as the FPS, so the two always agree
         ft: if displayed > 0.0 { 1000.0 / displayed } else if sn > 0 { ssum / sn as f64 } else { 16.7 },

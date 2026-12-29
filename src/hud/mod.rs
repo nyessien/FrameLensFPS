@@ -104,6 +104,12 @@ enum Act {
     ClkWhy,
     PingTo(i32),
     EditIdleW,
+    EditStock(u8),     // type a stock figure (App settings, Hardware)
+    OpenHardware,      // App settings, Hardware
+    TuneTag,           // the overlay's OC / UV tag on or off
+    LearnStart,        // learn the stock figures while playing
+    LearnCancel,
+    LearnClear,
     IdleAuto,
     PingOnline,
     Tab(u8),
@@ -130,6 +136,7 @@ enum Act {
     HwNames(i32),
     NamesSet(bool),
     CNames(i32),
+    FgAdded,
     FontFigures,
     LookBig,
     Horizontal(bool),
@@ -221,7 +228,7 @@ enum Act {
     SetLogClear,       // delete it
     SetLogReport,      // a GitHub issue for the game in it, to paste it into
     SetSeen,           // the note about settings files has been read
-    SetMore,           // read more about it (App settings, Backup)
+    SetMore,           // read more about it (App settings, Games)
     OnlineYes(String), // a close Steam match is this game
     OnlineNo(String),  // a Steam match isn't this game
     OnlineLook,        // online look up of pictures and requirements on or off
@@ -290,6 +297,12 @@ enum Act {
     ShowUnavail(&'static str),
     /// a group's tick on Sensors: all of its readings on or off
     GroupTick(&'static str),
+    ResetOrder(&'static str), // Sensors: a card's boxes back in their own order
+    TempF(bool),             // temperatures in °F (else °C)
+    TourGo(u8),              // the welcome (0), a tour step (1 to 7), or closed (TOUR_OFF)
+    TourDontShow,            // the welcome's "Don't show again"
+    SetupShow(bool),         // the getting started checklist: show again, or close
+    NewsClose,               // What's new: seen
     GameOpen(String),
     GameBack,
     GameMake(String),
@@ -314,6 +327,7 @@ enum Editing {
     BenchSearch(String),
     HistSearch(String),
     IdleW(String),
+    Stock(u8, String),
 }
 
 /// A held left press in a scrolling area (see PRESS).
@@ -421,6 +435,70 @@ impl P<'_> {
     }
     fn width(&self, s: &str, face: Face, px: f64) -> f64 {
         draw::measure(s, face, self.s(readable(px))).0 as f64 / self.k
+    }
+    /// The lines a description wraps to: no wider than PARA_MAX (long lines
+    /// are hard to follow), "**...**" marking words to stand out. Each line
+    /// is its parts: (text, stands out).
+    fn para_lines(&self, w: f64, s: &str, px: f64) -> Vec<Vec<(String, bool)>> {
+        let w = w.min(PARA_MAX);
+        let mut out: Vec<Vec<(String, bool)>> = Vec::new();
+        for hard in s.split('\n') {
+            let mut line: Vec<(String, bool)> = Vec::new();
+            let mut lw = 0.0;
+            let mut bright = false;
+            for word in hard.split(' ').filter(|x| !x.is_empty()) {
+                // "**" at either end of a word switches standing out
+                let mut wd = word.to_string();
+                let starts = wd.starts_with("**");
+                if starts {
+                    wd = wd[2..].to_string();
+                    bright = true;
+                }
+                let ends = wd.ends_with("**") || wd.contains("**");
+                let b = bright;
+                if ends {
+                    wd = wd.replacen("**", "", 1);
+                    bright = false;
+                }
+                let face = Face::Medium;
+                let ww = self.width(&wd, face, px);
+                let sp = if line.is_empty() { 0.0 } else { self.width(" ", Face::Medium, px) };
+                if !line.is_empty() && lw + sp + ww > w {
+                    out.push(std::mem::take(&mut line));
+                    lw = 0.0;
+                } else if !line.is_empty() {
+                    lw += sp;
+                }
+                lw += ww;
+                match line.last_mut() {
+                    Some((t, lb)) if *lb == b => { t.push(' '); t.push_str(&wd); }
+                    Some(_) => line.push((format!(" {wd}"), b)),
+                    None => line.push((wd, b)),
+                }
+            }
+            out.push(line);
+        }
+        out
+    }
+    /// How tall para() draws.
+    fn para_h(&self, w: f64, s: &str, px: f64) -> f64 {
+        self.para_lines(w, s, px).len() as f64 * (px * 1.56).round()
+    }
+    /// A description: wrapped (no wider than PARA_MAX), in rgb, with
+    /// "**...**" parts brighter. Returns its height.
+    fn para(&mut self, x: f64, y: f64, w: f64, s: &str, px: f64, rgb: u32) -> f64 {
+        let lh = (px * 1.56).round();
+        let lines = self.para_lines(w, s, px);
+        for (i, line) in lines.iter().enumerate() {
+            let mut cx = x;
+            for (t, b) in line {
+                let face = Face::Medium;
+                let tw = self.width(t, face, px);
+                self.text(cx, y + i as f64 * lh, tw + 4.0, lh, t, face, px, if *b { TEXT } else { rgb }, LEFT);
+                cx += tw;
+            }
+        }
+        lines.len() as f64 * lh
     }
     fn hit(&mut self, x: f64, y: f64, w: f64, h: f64, a: Act) {
         // a control that doesn't apply says why instead
@@ -579,7 +657,7 @@ fn details() -> (String, String, String) {
     };
     let c = if hw.cpu_cores > 0 { format!("{} cores \u{b7} {} threads", hw.cpu_cores, hw.cpu_threads) } else { String::new() };
     let s = match (hw.ssd_warn, hw.ssd_crit) {
-        (Some(w), Some(c)) => format!("{} \u{b7} limit {w:.0}/{c:.0}\u{b0}C", hw.ssd_drive),
+        (Some(w), Some(c)) => format!("{} \u{b7} limit {:.0}/{:.0}{}", hw.ssd_drive, settings::temp(w), settings::temp(c), settings::deg()),
         _ => hw.ssd_drive.clone(),
     };
     (g, c, s)
@@ -737,6 +815,7 @@ fn header(p: &mut P, tab: u8) {
     let title = if open { "APP SETTINGS" } else { TITLES[tab as usize] };
     p.text(154.0, 46.0, 700.0, 42.0, title, Face::Bold, 34.0, TEXT, LEFT);
     let mut x = 1568.0;
+    let mut tabs_at: Vec<(u8, f64, f64)> = Vec::new();
     // the dashboard is the last tab (it opens in its own window)
     if settings::get_normal().dash {
         let l = "DASHBOARD";
@@ -753,9 +832,11 @@ fn header(p: &mut P, tab: u8) {
         let w = p.width(TABS[i], Face::Semi, 13.0) + 30.0;
         x -= w;
         p.button(x, 56.0, w, 34.0, TABS[i], i as u8 == tab, 13.0, Act::Tab(i as u8));
+        tabs_at.push((i as u8, x, w));
         x -= 4.0;
     }
     let _ = x;
+    *HEAD_TABS.lock().unwrap() = tabs_at;
 
     // a newer FrameLens is out: a small lime note above the title, one click
     // to update (or to restart once it's in place)
@@ -797,10 +878,22 @@ fn header(p: &mut P, tab: u8) {
         if dirty {
             // unsaved changes: the button glows so it's easy to find
             let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
-            let glow = 0.35 + 0.35 * (t * std::f64::consts::TAU * 0.8).sin().abs();
-            let (bx, by, bw2, bh) = (1568.0 - bw - 3.0, 13.0, bw - 14.0, 36.0);
-            p.cv.round_frame((bx * p.k) as i32, (by * p.k) as i32, (bw2 * p.k) as i32, (bh * p.k) as i32, (4.0 * p.k) as f32,
-                             (2.0 * p.k) as f32, profile_colour(), glow as f32);
+            // a soft halo that breathes out round the whole button (and its
+            // arrow), brightest at the edge, fading over a few pixels
+            let beat = (t * std::f64::consts::TAU * 0.7).sin() * 0.5 + 0.5;
+            let spread = 5.0 + 7.0 * beat;
+            let (bx, by, bw2, bh) = (1568.0 - bw, 16.0, bw, 30.0);
+            let rings = 7;
+            for i in 0..rings {
+                let d = spread * (i as f64 + 1.0) / rings as f64;
+                let a = (0.95 - 0.35 * beat) * (1.0 - i as f64 / rings as f64).powf(1.3);
+                p.cv.round_frame(((bx - d) * p.k) as i32, ((by - d) * p.k) as i32, ((bw2 + 2.0 * d) * p.k) as i32,
+                                 ((bh + 2.0 * d) * p.k) as i32, ((4.0 + d) * p.k) as f32, ((spread / rings as f64 + 0.6) * p.k) as f32,
+                                 profile_colour(), a as f32);
+            }
+            // and a crisp edge on the button itself
+            p.cv.round_frame(((bx - 1.0) * p.k) as i32, ((by - 1.0) * p.k) as i32, ((bw2 + 2.0) * p.k) as i32,
+                             ((bh + 2.0) * p.k) as i32, (4.0 * p.k) as f32, (2.0 * p.k) as f32, 0xFFFFFF, (0.35 + 0.45 * beat) as f32);
         }
         // the arrow that opens the list of games
         p.button(1568.0 - 22.0, 16.0, 22.0, 30.0, "", !open, 11.5, Act::ApplyOpen(games.first().map(|g| g.0.clone())));
@@ -918,6 +1011,231 @@ static SPLIT_SEL: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsiz
 const SPLIT_NAMES: [&str; 6] = ["FRAMES", "GPU", "CPU", "SYSTEM", "COOLING", "SSD"];
 
 
+// ---- welcome, tour, getting started, what's new (2.60) -----------------------
+
+/// The header's tab buttons as last drawn: (tab, x, width), at y 56, 34 tall.
+static HEAD_TABS: std::sync::Mutex<Vec<(u8, f64, f64)>> = std::sync::Mutex::new(Vec::new());
+/// The welcome or tour showing: 0 the welcome card, 1 to 7 the tour's steps.
+static TOUR: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(TOUR_OFF);
+const TOUR_OFF: u8 = 255;
+const TOUR_LAST: u8 = 7;
+static TOUR_CHECKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static TOUR_DONT_SHOW: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+fn tour_step() -> u8 {
+    TOUR.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// The tab each step of the tour is about (and App settings' page for Sources).
+fn tour_tab(step: u8) -> u8 {
+    match step {
+        3 => 1,
+        4 => 2,
+        5 => 5,
+        6 => {
+            APP_PAGE.store(8, std::sync::atomic::Ordering::Relaxed);
+            APP_TAB
+        }
+        _ => 0,
+    }
+}
+
+/// The welcome card or the tour, over everything: the rest of the window dims,
+/// one part of it lit, a note beside it. Clicks elsewhere do nothing.
+fn tour_overlay(ui: &mut Ui) {
+    let step = tour_step();
+    if step == TOUR_OFF {
+        return;
+    }
+    let Some(mut cv) = ui.cv.take() else { return };
+    let k = ui.k;
+    let (vy, vh) = (ui.wy as f64 / k, ui.view_h as f64 / k);
+    {
+        let mut p = P { cv: &mut cv, k, hits: &mut ui.hits, maxy: 0.0, off: None };
+        let hk = hotkey_text(settings::get_normal().hotkey);
+        // what's lit: (x, y, w, h)
+        let tab_rect = |ts: &[u8]| -> Option<(f64, f64, f64, f64)> {
+            let tabs = HEAD_TABS.lock().unwrap();
+            let r: Vec<&(u8, f64, f64)> = tabs.iter().filter(|t| ts.contains(&t.0)).collect();
+            let l = r.iter().map(|t| t.1).fold(f64::MAX, f64::min);
+            let rr = r.iter().map(|t| t.1 + t.2).fold(f64::MIN, f64::max);
+            (!r.is_empty()).then(|| (l - 4.0, 52.0, rr - l + 8.0, 42.0))
+        };
+        let lit: Option<(f64, f64, f64, f64)> = match step {
+            2 => {
+                // the first card's boxes
+                let rects = tab_sensors::TILE_RECTS.lock().unwrap();
+                rects.first().map(|f| f.card).and_then(|c| {
+                    let m: Vec<_> = rects.iter().filter(|r| r.card == c).collect();
+                    let l = m.iter().map(|r| r.x).fold(f64::MAX, f64::min);
+                    let t = m.iter().map(|r| r.y).fold(f64::MAX, f64::min);
+                    let rr = m.iter().map(|r| r.x + r.w).fold(f64::MIN, f64::max);
+                    let b = m.iter().map(|r| r.y + r.h).fold(f64::MIN, f64::max);
+                    (!m.is_empty()).then(|| (l - 8.0, t - 8.0, rr - l + 16.0, (b - t + 16.0).min(360.0)))
+                })
+            }
+            3 => Some((26.0, 112.0, 1048.0, 330.0)),
+            4 => tab_rect(&[2]),
+            5 => tab_rect(&[5, 6]),
+            6 => Some((26.0, 33.0, 52.0, 52.0)),
+            _ => None,
+        };
+        // dim all but what's lit
+        let (ww, wh) = (1600.0, 960.0);
+        match lit {
+            Some((x, y, w, h)) => {
+                p.fill_a(0.0, 0.0, ww, y, 0x040609, 0.74);
+                p.fill_a(0.0, y + h, ww, wh - y - h, 0x040609, 0.74);
+                p.fill_a(0.0, y, x, h, 0x040609, 0.74);
+                p.fill_a(x + w, y, ww - x - w, h, 0x040609, 0.74);
+                p.outline(x, y, w, h, 2.0, lime());
+            }
+            None => p.fill_a(0.0, 0.0, ww, wh, 0x040609, 0.74),
+        }
+        // clicks only reach the card
+        p.hit(0.0, 0.0, ww, wh, Act::Nothing);
+        if step == 0 {
+            // ---- the welcome card ----
+            let (cw, ch) = (560.0, 272.0);
+            let (cx, cy) = ((ww - cw) / 2.0, vy + ((vh - ch) / 2.0).max(110.0));
+            p.fill(cx, cy, cw, ch, CARD);
+            p.outline(cx, cy, cw, ch, 1.0, lime());
+            let t1 = "Welcome to ";
+            let w1 = p.width(t1, Face::Bold, 26.0);
+            p.text(cx + 28.0, cy + 24.0, w1 + 4.0, 36.0, t1, Face::Bold, 26.0, TEXT, LEFT);
+            p.text(cx + 28.0 + w1, cy + 24.0, 400.0, 36.0, "FrameLens FPS", Face::Bold, 26.0, lime(), LEFT);
+            p.para(cx + 28.0, cy + 68.0, cw - 56.0, "FPS, frame times, latency and your PC's sensors, on top of your games.", 13.0, MUTED);
+            let pts = ["**Read only, safe with anti-cheat:** it never opens or touches a game.",
+                       "Nothing about you or your PC is sent anywhere.",
+                       "Start a game and the overlay appears by itself."];
+            let mut y = cy + 104.0;
+            for t in pts {
+                p.fill(cx + 30.0, y + 7.0, 6.0, 6.0, lime());
+                y += p.para(cx + 46.0, y, cw - 74.0, t, 12.5, 0xC9D1D9) + 6.0;
+            }
+            let by = cy + ch - 58.0;
+            p.button(cx + 28.0, by, 170.0, 34.0, "SHOW ME AROUND", true, 11.5, Act::TourGo(1));
+            p.button(cx + 206.0, by, 130.0, 34.0, "JUST START", false, 11.5, Act::TourGo(TOUR_OFF));
+            let dont = TOUR_DONT_SHOW.load(std::sync::atomic::Ordering::Relaxed);
+            let dw = p.width("Don't show again", Face::Medium, 12.0);
+            let dx = cx + cw - 28.0 - dw - 22.0;
+            p.tick(dx, by + 9.0, 16.0, dont);
+            p.text(dx + 22.0, by, dw + 4.0, 34.0, "Don't show again", Face::Medium, 12.0, MUTED, LEFT);
+            p.hit(dx - 4.0, by, dw + 30.0, 34.0, Act::TourDontShow);
+        } else {
+            // ---- a tour step ----
+            let (kind, head, body): (&str, &str, String) = match step {
+                1 => ("START A GAME", "The overlay comes by itself",
+                      format!("Once a game draws frames, the overlay shows over it. **{hk}** shows or hides it any time (your own hotkey, App settings, Hotkeys).")),
+                2 => ("SENSORS", "Pick what the overlay shows",
+                      "**Click a box** to put that reading on the overlay. The buttons along its bottom choose how it shows. **Right click and hold** a box to move it.".into()),
+                3 => ("LOOK", "Make it yours",
+                      "Pick a **style**, your colour and size. Units sit at the bottom: superscript, and **°C or °F**.".into()),
+                4 => ("PLACE", "Where it sits",
+                      "Put the overlay in any corner or along an edge, and set the **order of its sections**.".into()),
+                5 => ("HISTORY AND BENCHMARK", "Every session, kept",
+                      "History keeps each session by itself. For a benchmark, **press the benchmark hotkey** to start and stop a run, then compare runs here.".into()),
+                6 => ("APP SETTINGS", "When something's missing",
+                      "**Sources** says whether HWiNFO64 and PresentMon are working: green means all good. **Hardware** can learn your stock clocks to spot an overclock.".into()),
+                _ => ("ALL SET", "You're set. Start a game.",
+                      "Show the tour again any time from App settings, About FrameLens.".into()),
+            };
+            let tw = 320.0;
+            let th = 70.0 + p.para_h(tw - 28.0, &body, 12.5) + 52.0;
+            let (tx, ty) = match lit {
+                Some((x, y, w, h)) => {
+                    if x + w + 16.0 + tw < ww - 20.0 && y + th < vy + vh {
+                        (x + w + 16.0, y.max(vy + 110.0))
+                    } else if y + h + 14.0 + th < vy + vh {
+                        ((x + w - tw).clamp(32.0, ww - 32.0 - tw), y + h + 14.0)
+                    } else {
+                        ((ww - tw) / 2.0, vy + (vh - th) / 2.0)
+                    }
+                }
+                None => ((ww - tw) / 2.0, vy + ((vh - th) / 2.0).max(110.0)),
+            };
+            p.fill(tx, ty, tw, th, CARD);
+            p.outline(tx, ty, tw, th, 1.0, lime());
+            p.text(tx + 14.0, ty + 12.0, tw - 28.0, 14.0, kind, Face::Bold, 10.0, lime(), LEFT);
+            p.text(tx + 14.0, ty + 30.0, tw - 28.0, 22.0, head, Face::Bold, 15.5, TEXT, LEFT);
+            p.para(tx + 14.0, ty + 60.0, tw - 28.0, &body, 12.5, MUTED);
+            let ny = ty + th - 40.0;
+            // where you are: a dot per step
+            for d in 1..=TOUR_LAST {
+                p.fill(tx + 14.0 + (d - 1) as f64 * 10.0, ny + 12.0, 6.0, 6.0, if d == step { lime() } else { 0x2A3440 });
+            }
+            if step < TOUR_LAST {
+                p.button(tx + tw - 84.0, ny, 70.0, 28.0, "NEXT", true, 10.5, Act::TourGo(step + 1));
+                if step > 1 {
+                    p.button(tx + tw - 160.0, ny, 70.0, 28.0, "BACK", false, 10.5, Act::TourGo(step - 1));
+                }
+                let sk = "Skip the tour";
+                let sw = p.width(sk, Face::Medium, 11.0);
+                let sx = tx + 14.0 + TOUR_LAST as f64 * 10.0 + 8.0;
+                p.text(sx, ny, sw + 4.0, 28.0, sk, Face::Medium, 11.0, FAINT, LEFT);
+                p.fill(sx, ny + 20.0, sw, 1.0, 0x3A4654);
+                p.hit(sx - 2.0, ny, sw + 6.0, 28.0, Act::TourGo(TOUR_OFF));
+            } else {
+                p.button(tx + tw - 84.0, ny, 70.0, 28.0, "DONE", true, 10.5, Act::TourGo(TOUR_OFF));
+            }
+        }
+    }
+    ui.cv = Some(cv);
+}
+
+/// What's new in this version, three short lines at most, shown once after an
+/// update. Empty for 1.0: there's nothing earlier to compare with.
+const WHATS_NEW: [&str; 0] = [];
+
+/// Getting started (a new install, until done or closed) or What's new (after
+/// an update, once), at the right of the now playing card. True when shown.
+fn first_steps(p: &mut P, x: f64, y: f64, w: f64) -> bool {
+    let st = settings::get_normal();
+    let hk = hotkey_text(st.hotkey);
+    if !st.setup_done && st.welcome_seen {
+        let hw = crate::sensors::found().lock().unwrap().hwinfo;
+        let items: [(bool, String, Act); 3] = [
+            (hw, if hw { "HWiNFO64 running".into() } else { "HWiNFO64 isn't running \u{b7} set up \u{203a}".into() }, Act::OpenSources),
+            (st.saw_game, "Play a game for a moment".into(), Act::Nothing),
+            (st.used_hotkey, format!("Show or hide the overlay: {hk}"), Act::Nothing),
+        ];
+        let n = items.iter().filter(|i| i.0).count();
+        if n == 3 {
+            // all done: it goes for good
+            settings::update(|s| s.setup_done = true);
+            return false;
+        }
+        p.text(x, y, w - 24.0, 14.0, &format!("GETTING STARTED \u{b7} {n} OF 3"), Face::Bold, 10.0, lime(), LEFT);
+        p.text(x + w - 18.0, y - 3.0, 18.0, 18.0, "\u{d7}", Face::Bold, 15.0, MUTED, CENTRE);
+        p.hit(x + w - 22.0, y - 4.0, 24.0, 20.0, Act::SetupShow(false));
+        for (j, (done, t, a)) in items.iter().enumerate() {
+            let iy = y + 17.0 + j as f64 * 15.0;
+            if *done {
+                p.fill(x, iy + 2.0, 10.0, 10.0, lime());
+            } else {
+                p.border(x, iy + 2.0, 10.0, 10.0, 0x3A4654);
+            }
+            p.text(x + 16.0, iy, w - 16.0, 14.0, t, Face::Medium, 11.0, if *done { FAINT } else if j == 0 { AMBER } else { 0xC9D1D9 }, LEFT);
+            if j == 0 && !*done {
+                p.hit(x, iy - 1.0, w, 16.0, a.clone());
+            }
+        }
+        return true;
+    }
+    if st.welcome_seen && st.seen_version != crate::VERSION && !WHATS_NEW.is_empty() {
+        p.text(x, y, w - 24.0, 14.0, &format!("WHAT'S NEW IN {}", crate::VERSION), Face::Bold, 10.0, lime(), LEFT);
+        p.text(x + w - 18.0, y - 3.0, 18.0, 18.0, "\u{d7}", Face::Bold, 15.0, MUTED, CENTRE);
+        p.hit(x + w - 22.0, y - 4.0, 24.0, 20.0, Act::NewsClose);
+        for (j, t) in WHATS_NEW.iter().take(3).enumerate() {
+            let iy = y + 17.0 + j as f64 * 15.0;
+            p.fill(x + 2.0, iy + 5.0, 5.0, 5.0, lime());
+            p.text(x + 14.0, iy, w - 14.0, 14.0, t, Face::Medium, 11.0, 0xC9D1D9, LEFT);
+        }
+        return true;
+    }
+    false
+}
+
 fn hotkey_text(h: (u32, u32)) -> String {
     if h.1 == 0 {
         return "none".into();
@@ -1007,6 +1325,8 @@ fn alert_rows(p: &mut P, st: &Settings, ed: &Editing, x: f64, y: f64, colw: f64,
             } else if a.key == "pin16" {
                 // volts need their decimals: 11.6, not 12
                 format!("{v:.2}{}", a.unit.trim())
+            } else if a.unit == "\u{b0}C" {
+                format!("{:.0}{}", settings::temp(v), settings::deg())
             } else {
                 format!("{v:.0}{}", a.unit.trim())
             }
@@ -1132,7 +1452,7 @@ fn source_cards() -> Vec<(String, &'static str, String, String, u8)> {
         ("Windows".into(), "ALWAYS", "CPU utilisation, RAM, SSD read and write".into(), "Built in".into(), 2),
         (ssd, if fd.drive { "ALWAYS" } else { "NOT READABLE" },
          match (hw.ssd_warn, hw.ssd_crit) {
-             (Some(w), Some(c)) => format!("SSD temperature and the drive's limits ({w:.0} / {c:.0}\u{b0}C)"),
+             (Some(w), Some(c)) => format!("SSD temperature and the drive's limits ({:.0} / {:.0}{})", settings::temp(w), settings::temp(c), settings::deg()),
              _ => "SSD temperature".into(),
          }, "Asked directly, read only".into(), if fd.drive { 2 } else { 1 }),
         (if np.game.is_empty() { "No game".into() } else { np.game.clone() }, if np.game.is_empty() { "WAITING" } else { "IN FRONT" },
@@ -1632,6 +1952,22 @@ fn tc_title(h: HWND, light: bool) {
 }
 
 fn render_tab(ui: &mut Ui) {
+    // a new install: the welcome card, once (each start until "Don't show again")
+    if !TOUR_CHECKED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        if let Ok(n) = crate::testenv("FLFPS_TOUR") {
+            // (tests: open the tour at a step)
+            let n = n.parse::<u8>().unwrap_or(0).min(TOUR_LAST);
+            TOUR.store(n, std::sync::atomic::Ordering::Relaxed);
+            ui.tab = tour_tab(n);
+        } else if !settings::get_normal().welcome_seen {
+            TOUR.store(0, std::sync::atomic::Ordering::Relaxed);
+            ui.tab = 0;
+        }
+    }
+    // getting started: a game seen drawing frames
+    if !settings::get_normal().saw_game && !now_playing().exe.is_empty() {
+        settings::update(|s| s.saw_game = true);
+    }
     // the Sensors, Look and Place tabs show the running game's profile when it's on
     let st = if ui.tab <= 2 { settings::get_for_tabs() } else { settings::get_normal() };
     let (w, h) = ((1600.0 * ui.k).round() as i32, (960.0 * ui.k).round() as i32);
@@ -1712,6 +2048,8 @@ fn render_tab(ui: &mut Ui) {
         // it no longer fits: draw it again, scrollable
         if used > BOTTOM + 10.0 {
             render_tab(ui);
+        } else {
+            tour_overlay(ui);
         }
         return;
     }
@@ -1762,6 +2100,7 @@ fn render_tab(ui: &mut Ui) {
     }
     ui.tall = Some(tcv);
     ui.cv = Some(cv);
+    tour_overlay(ui);
 }
 
 fn redraw() {
@@ -1790,11 +2129,18 @@ fn commit_edit(ui: &mut Ui) {
             if t.trim().is_empty() && matches!(settings::ALERTS[i].key, "cpu_t" | "cpu_pwr" | "gpu_t" | "gpu_hot" | "gpu_pwr" | "ssd_t" | "pin16w") {
                 settings::update(|s| if crit { s.limits[i].crit = 0.0 } else { s.limits[i].warn = 0.0 });
             } else if let Ok(v) = t.trim().replace(',', ".").parse::<f64>() {
+                // a temperature is typed in your unit, kept in °C
+                let v = if settings::ALERTS[i].unit == "\u{b0}C" { (settings::temp_in(v) * 10.0).round() / 10.0 } else { v };
                 settings::update(|s| if crit { s.limits[i].crit = v } else { s.limits[i].warn = v });
             }
         }
         Editing::BenchSearch(t) => {
             *BENCH_SEARCH.lock().unwrap() = t.trim().to_string();
+        }
+        Editing::Stock(i, t) => {
+            // cleared: back to the figure FrameLens reads
+            let v = t.trim().parse::<i32>().unwrap_or(0).clamp(0, 20000);
+            settings::update(|s| s.stock[(i as usize).min(5)] = v);
         }
         Editing::HistSearch(t) => {
             *HIST_SEARCH.lock().unwrap() = t.trim().to_string();
@@ -1903,7 +2249,8 @@ fn click(mx: i32, my: i32) {
                             | (Some(Act::EditLabel), Editing::Label(..))
                             | (Some(Act::EditBenchSearch), Editing::BenchSearch(..))
                             | (Some(Act::EditHistSearch), Editing::HistSearch(..))
-                            | (Some(Act::EditIdleW), Editing::IdleW(..)));
+                            | (Some(Act::EditIdleW), Editing::IdleW(..)))
+            || matches!((&hit, &ui.edit), (Some(Act::EditStock(a)), Editing::Stock(b, _)) if a == b);
         if ui.edit != Editing::None && !keep {
             commit_edit(&mut ui);
         }
@@ -2326,9 +2673,40 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             }
             0
         }
+        WM_RBUTTONDOWN => {
+            // Sensors: right click and hold on a box picks it up to move
+            let (x, y) = ((lp & 0xFFFF) as i16 as i32, ((lp >> 16) & 0xFFFF) as i16 as i32 + win_y());
+            let k = UI.with(|u| u.borrow().k);
+            if UI.with(|u| u.borrow().tab) == 0 && tab_sensors::move_start(x, y, k) {
+                SetCapture(h);
+                redraw();
+            }
+            0
+        }
+        WM_RBUTTONUP => {
+            if tab_sensors::MOVE.lock().unwrap().is_some() {
+                tab_sensors::move_end(false);
+                ReleaseCapture();
+                redraw();
+            }
+            0
+        }
         WM_MOUSEMOVE => {
             let x = (lp & 0xFFFF) as i16 as i32;
             let y = ((lp >> 16) & 0xFFFF) as i16 as i32 + win_y();
+            if tab_sensors::MOVE.lock().unwrap().is_some() {
+                tab_sensors::move_to(x, y);
+                let since = MOVE_AT.with(|t| t.get().map_or(u128::MAX, |t| t.elapsed().as_millis()));
+                if since >= 16 {
+                    MOVE_AT.with(|t| t.set(Some(std::time::Instant::now())));
+                    redraw();
+                }
+                return 0;
+            }
+            // the note on moving boxes shows over a card until a box is moved once
+            if UI.with(|u| u.borrow().tab) == 0 && !settings::get_normal().moved_tile && tab_sensors::hover_at(x, y) {
+                redraw();
+            }
             if (wp & 1) != 0 && PRESS.with(|p| p.borrow().is_some()) {
                 drag_scroll(y);
                 return 0;
@@ -2386,6 +2764,17 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             UI.with(|u| {
                 let mut ui = u.borrow_mut();
                 match &mut ui.edit {
+                    Editing::Stock(_, t) => {
+                        if ch.is_ascii_digit() {
+                            if t.len() < 5 {
+                                t.push(ch);
+                            }
+                        } else if ch == '\u{8}' {
+                            t.pop();
+                        } else if ch == '\r' {
+                            done = true;
+                        }
+                    }
                     Editing::IdleW(t) => {
                         if ch.is_ascii_digit() {
                             if t.len() < 4 {
@@ -2460,6 +2849,19 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
         WM_KEYDOWN | WM_SYSKEYDOWN => {
             let vk = wp as u32;
             let editing = UI.with(|u| u.borrow().edit.clone());
+            // Esc closes the welcome or the tour
+            if vk == VK_ESCAPE as u32 && tour_step() != TOUR_OFF {
+                actions::run_act_on(Act::TourGo(TOUR_OFF));
+                redraw();
+                return 0;
+            }
+            // Esc puts a box being moved back
+            if vk == VK_ESCAPE as u32 && tab_sensors::MOVE.lock().unwrap().is_some() {
+                tab_sensors::move_end(true);
+                ReleaseCapture();
+                redraw();
+                return 0;
+            }
             // Esc closes an open list of options on Sensors
             if vk == VK_ESCAPE as u32 && editing == Editing::None && DROP_OPEN.lock().unwrap().take().is_some() {
                 redraw();
@@ -2524,7 +2926,7 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
         }
         WM_HOTKEY => {
             if wp as i32 == HOTKEY_ID {
-                settings::update(|s| s.overlay = !s.overlay);
+                settings::update(|s| { s.overlay = !s.overlay; s.used_hotkey = true; });
                 redraw();
             } else if wp as i32 == BENCH_HOTKEY {
                 crate::bench::toggle();
@@ -2620,8 +3022,11 @@ pub fn run() {
             if let Ok(t) = crate::testenv("FLFPS_TAB") {
                 ui.tab = old_tab(t.parse::<u8>().unwrap_or(0).min(APP_TAB));
             }
+            if crate::testenv("FLFPS_LOOKBIG").is_ok() {
+                LOOK_BIG.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
             if let Ok(pg) = crate::testenv("FLFPS_PAGE") {
-                APP_PAGE.store(pg.parse::<u8>().unwrap_or(0).min(9), std::sync::atomic::Ordering::Relaxed);
+                APP_PAGE.store(pg.parse::<u8>().unwrap_or(0).min(11), std::sync::atomic::Ordering::Relaxed);
             }
         });
         let inst = GetModuleHandleW(null());
@@ -2683,6 +3088,9 @@ fn num_or(v: f32, d: usize) -> String {
 }
 
 /// A change between two numbers as "+16%" (None when either is missing).
+/// The widest a description runs before wrapping (about 110 characters).
+const PARA_MAX: f64 = 760.0;
+
 fn pct(a: f32, b: f32) -> Option<f32> {
     (a.is_finite() && b.is_finite() && a > 0.0).then(|| (b / a - 1.0) * 100.0)
 }
@@ -2867,7 +3275,7 @@ fn hist_list(p: &mut P, all: &[history::Game], key: &str, v: &history::View, ed:
     let total: f32 = games.iter().map(|g| g.secs).sum();
     let since = games.iter().map(|g| g.first).min().unwrap_or(0);
     p.fill(x, y + h - 96.0, w, 1.0, LINE);
-    // what's logged, and where pictures are set (App settings, Game info)
+    // what's logged, and where pictures are set (App settings, Games)
     p.text(x + 14.0, y + h - 84.0, w - 28.0, 16.0, &format!("{} logged since {}.", history::played(total), history::short_day(since)),
            Face::Medium, 11.5, MUTED, LEFT);
     p.text(x + 14.0, y + h - 66.0, w - 28.0, 16.0, "Saved on this PC. Nothing is shared.", Face::Medium, 11.5, MUTED, LEFT);
@@ -3645,6 +4053,9 @@ fn game_tech(g: &crate::games::Game) -> crate::tech::Tech {
     if crate::tech::had_reflex(&g.key, &g.exes) {
         t.push(("Reflex".into(), String::new()));
     }
+    if crate::tech::had_xell(&g.key, &g.exes) {
+        t.push(("XeLL".into(), String::new()));
+    }
     t
 }
 
@@ -3660,8 +4071,7 @@ fn tech_card(p: &mut P, g: &crate::games::Game, x: f64, y: f64, w: f64) -> f64 {
     let um = crate::upmode::of(&exe, (!g.folder.is_empty()).then_some(g.folder.as_str()), live.is_some());
     let rows = t.len().max(1) as f64;
     let set = settings_rows(um.as_ref());
-    // the mode can't be read yet: a line asking for a report
-    let no_mode = um.as_ref().map_or(false, |u| !u.up.is_empty() && u.up != "OFF" && u.mode.is_none());
+    let no_mode = false;
     // playing now: whether V-Sync is really on, from the frames
     let sv = live.as_ref().map(crate::overlay::sync_view).filter(|v| v.on.is_some() || v.cap.is_some());
     let extra = if no_mode { 34.0 } else { 0.0 } + if sv.is_some() { 26.0 } else { 0.0 } + if sv.as_ref().map_or(false, |v| v.gsync) { 22.0 } else { 0.0 };
@@ -3680,25 +4090,19 @@ fn tech_card(p: &mut P, g: &crate::games::Game, x: f64, y: f64, w: f64) -> f64 {
         p.fill(x + 16.0, yy + 6.0, 8.0, 8.0, c);
         let full = match n.as_str() {
             "DLSS" => "DLSS Super Resolution", "DLSS FG" => "DLSS Frame Generation", "DLSS RR" => "DLSS Ray Reconstruction",
-            "FSR" => "AMD FSR", "XeSS" => "Intel XeSS", "XeSS FG" => "XeSS Frame Generation", "Reflex" => "NVIDIA Reflex", o => o,
+            "FSR" => "AMD FSR", "XeSS" => "Intel XeSS", "XeSS FG" => "XeSS Frame Generation", "Reflex" => "NVIDIA Reflex", "XeLL" => "Intel XeLL", o => o,
         };
         p.text(x + 32.0, yy, 220.0, 20.0, full, Face::Semi, 12.0, TEXT, LEFT);
-        // the mode badge on the upscaler in use
-        // (none when the mode can't be read: the row stays clean)
-        if let Some(lab) = um.as_ref().filter(|u| u.up == n.as_str() || (n == "FSR" && u.up == "FSR")).and_then(|u| u.mode_name()).map(|m| m.to_uppercase()) {
-            let bw = p.width(&lab, Face::Bold, 9.5) + 14.0;
-            p.fill(x + 236.0, yy + 1.0, bw, 18.0, c);
-            p.text(x + 236.0, yy + 1.0, bw, 18.0, &lab, Face::Bold, 9.5, 0x07090C, CENTRE);
-        }
         // on now: frame generation and Reflex can be seen in the frames
         let on = live.as_ref().map_or(false, |f| match n.as_str() {
             "Reflex" => f.lat_src == 1,
+            "XeLL" => f.lat_src == 3,
             "DLSS FG" => f.fg.is_some() && f.fg_name.as_deref().map_or(false, |m| m.contains("DLSS")),
             "XeSS FG" => f.fg.is_some() && f.fg_name.as_deref().map_or(false, |m| m.contains("XeSS")),
             "FSR" => f.fg.is_some() && f.fg_name.as_deref().map_or(false, |m| m.contains("FSR")),
             _ => false,
         });
-        let right = if on { "ON NOW".to_string() } else if n == "Reflex" { "seen in use".into() } else if v.is_empty() { "found".into() } else { format!("v{v}") };
+        let right = if on { "ON NOW".to_string() } else if n == "Reflex" || n == "XeLL" { "seen in use".into() } else if v.is_empty() { "found".into() } else { format!("v{v}") };
         p.text(x + 252.0, yy, w - 268.0, 20.0, &right, if on { Face::Bold } else { Face::Mono }, if on { 10.5 } else { 11.5 },
                if on { C_OK } else { MUTED }, RIGHT);
     }
@@ -3725,7 +4129,7 @@ fn tech_card(p: &mut P, g: &crate::games::Game, x: f64, y: f64, w: f64) -> f64 {
             ly += 26.0;
         }
         None if !crate::upmode::READ_ON.load(std::sync::atomic::Ordering::Relaxed) => {
-            p.text(x + 16.0, sy + 30.0, w - 32.0, 18.0, "Reading games' settings files is off (App settings, Backup).", Face::Medium, 11.5, MUTED, LEFT);
+            p.text(x + 16.0, sy + 30.0, w - 32.0, 18.0, "Reading games' settings files is off (App settings, Games).", Face::Medium, 11.5, MUTED, LEFT);
             ly = sy + 56.0;
         }
         None => {
@@ -3763,7 +4167,7 @@ fn tech_card(p: &mut P, g: &crate::games::Game, x: f64, y: f64, w: f64) -> f64 {
 fn report_game(game: &str) {
     let enc = |s: &str| s.bytes().map(|b| if b.is_ascii_alphanumeric() || b == b'-' { (b as char).to_string() } else { format!("%{b:02X}") }).collect::<String>();
     let title = format!("Settings recipe: {game}");
-    let body = format!("Game: {game}\n\nUpscaler and mode set in the game's menu:\n\nPaste the contents of \"{game}.txt\" from FrameLens's settings log folder below (App settings, Backup, OPEN FOLDER):\n\n");
+    let body = format!("Game: {game}\n\nWhat isn't read (frame limit, V-Sync, window mode or quality), and what it's set to in the game's menu:\n\nPaste the contents of \"{game}.txt\" from FrameLens's settings log folder below (App settings, Games, OPEN FOLDER):\n\n");
     let url = format!("https://github.com/nyessien/FrameLensFPS/issues/new?title={}&body={}", enc(&title), enc(&body));
     unsafe {
         ShellExecuteW(null_mut(), wide("open").as_ptr(), wide(&url).as_ptr(), null(), null(), SW_SHOWNORMAL);
@@ -3783,16 +4187,6 @@ fn settings_rows(um: Option<&crate::upmode::UpMode>) -> Vec<(&'static str, Strin
     let Some(u) = um else { return Vec::new() };
     let mut v: Vec<(&'static str, String)> = Vec::new();
     let onoff = |b: bool| if b { "On".to_string() } else { "Off".to_string() };
-    match u.up.as_str() {
-        "" => v.push(("Upscaler", "Not found".into())),
-        "OFF" => v.push(("Upscaler", "None (native)".into())),
-        up => v.push(("Upscaler", match u.mode_name() { Some(m) => format!("{up} {m}"), None => up.to_string() })),
-    }
-    if let (Some(s), true) = (u.share(), !u.up.is_empty() && u.up != "OFF") {
-        let (ow, oh) = u.out.unwrap_or_else(|| unsafe { (GetSystemMetrics(SM_CXSCREEN).max(1) as u32, GetSystemMetrics(SM_CYSCREEN).max(1) as u32) });
-        v.push(("Renders at", format!("{} \u{d7} {} ({:.0}%){}", (ow as f64 * s).round(), (oh as f64 * s).round(), s * 100.0,
-                                       if u.dynamic { ", dynamic" } else { "" })));
-    }
     if let Some(q) = &u.quality { v.push(("Quality", q.clone())); }
     match u.limit { Some(Some(l)) => v.push(("Frame limit", format!("{l:.0}"))), Some(None) => v.push(("Frame limit", "None".into())), None => {} }
     if let Some(b) = u.vsync { v.push(("V-Sync", onoff(b))); }
@@ -3807,7 +4201,6 @@ fn settings_rows(um: Option<&crate::upmode::UpMode>) -> Vec<(&'static str, Strin
     if let Some(b) = u.rt { v.push(("Ray tracing", onoff(b))); }
     if let Some(b) = u.pt { if b { v.push(("Path tracing", "On".into())); } }
     if let Some(b) = u.rr { v.push(("Ray Recon.", onoff(b))); }
-    if let Some(m) = &u.model { v.push(("DLSS model", m.clone())); }
     v
 }
 
@@ -3986,6 +4379,10 @@ const RUN_COLS: [u32; BENCH_MAX] = [C_RUN_A, C_RUN_B, 0xFFB74D, 0x9BE15D, 0xF48F
 /// When a seventh run was ticked (shows "6 runs at most" for a few seconds).
 static BENCH_FULL: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
 
+thread_local! {
+    // when a moved box was last drawn (drawn at most about 60 times a second)
+    static MOVE_AT: std::cell::Cell<Option<std::time::Instant>> = const { std::cell::Cell::new(None) };
+}
 /// How far each Sensors box is scrolled (in readings), when it has more
 /// readings than fit.
 static CARD_FIRST: std::sync::Mutex<[usize; 7]> = std::sync::Mutex::new([0; 7]);
@@ -4016,7 +4413,7 @@ const MEASURES: [BMeasure; 14] = [
     BMeasure { name: "Latency", short: "LATENCY", get: |r| r.lat, d: 0, up: false, unit: " ms" },
     BMeasure { name: "GPU bound", short: "GPU BOUND", get: |r| r.bound, d: 0, up: true, unit: "%" },
     BMeasure { name: "GPU power", short: "POWER", get: |r| r.power, d: 0, up: false, unit: " W" },
-    BMeasure { name: "GPU temp max", short: "TEMP", get: |r| r.gpu_t, d: 0, up: false, unit: "\u{b0}" },
+    BMeasure { name: "GPU temp max", short: "TEMP", get: |r| settings::temp32(r.gpu_t), d: 0, up: false, unit: "\u{b0}" },
     BMeasure { name: "FPS per watt", short: "FPS/W", get: |r| r.avg / r.power, d: 2, up: true, unit: "" },
     BMeasure { name: "GPU held back", short: "HELD BACK", get: |r| r.held, d: 0, up: false, unit: "%" },
     BMeasure { name: "Above refresh", short: "ABOVE HZ", get: |r| r.above, d: 0, up: false, unit: "%" },
@@ -4863,6 +5260,8 @@ mod tab_history;
 use tab_history::*;
 mod tab_games;
 use tab_games::*;
+mod tab_tune;
+use tab_tune::*;
 mod tab_bench;
 use tab_bench::*;
 mod tab_app;

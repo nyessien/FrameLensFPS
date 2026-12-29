@@ -141,8 +141,8 @@ pub(super) fn game_page(p: &mut P, st: &Settings, g: &crate::games::Game) {
             match &look {
                 crate::online::Look::Waiting => "Looking for this game on Steam's store by its name. Only the name is sent.",
                 crate::online::Look::Nothing => "Not found on Steam's store (or it couldn't be reached), and Epic, Xbox and GOG don't publish requirements FrameLens can read. Looked for again later.",
-                crate::online::Look::Rejected => "You said the Steam match wasn't this game, so none are shown. CLEAR in App settings, Backup, looks again.",
-                _ if !st.online_look => "Epic, Xbox and GOG don't publish requirements FrameLens can read. Online look up is off in App settings, Backup.",
+                crate::online::Look::Rejected => "You said the Steam match wasn't this game, so none are shown. CLEAR LOOKED UP MATCHES in App settings, Games, looks again.",
+                _ if !st.online_look => "Epic, Xbox and GOG don't publish requirements FrameLens can read. Online look up is off in App settings, Games.",
                 _ => "Epic, Xbox and GOG don't publish requirements FrameLens can read.",
             }
         };

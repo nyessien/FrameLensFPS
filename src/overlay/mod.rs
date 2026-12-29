@@ -79,6 +79,18 @@ fn win(i: usize) -> HWND {
 
 /// A group's heading: the real GPU / CPU names (full, short or plain).
 pub fn group_title(g: usize, st: &Settings) -> String {
+    let t = group_name(g, st);
+    // a tuned GPU or CPU: "OC" / "UV" after its name, when asked for
+    if st.tune_tag && (g == 1 || g == 2) {
+        let tag = crate::tuning::short(g);
+        if !tag.is_empty() {
+            return format!("{t} {tag}");
+        }
+    }
+    t
+}
+
+fn group_name(g: usize, st: &Settings) -> String {
     let hw = crate::sensors::hardware().lock().unwrap().clone();
     let (short_gpu, short_cpu) = crate::sensors::names().clone();
     match (g, st.hw_names) {
@@ -190,6 +202,14 @@ struct State {
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
 
+/// The hottest GPU temperature right now and which it is: on a tie hotspot
+/// first, then memory, then core.
+fn gpu_hottest(r: &crate::sensors::Readings) -> Option<(f64, &'static str)> {
+    [(r.gpu_hot, "HOT"), (r.gpu_mem_t, "MEM"), (r.gpu_temp, "CORE")].into_iter()
+        .filter_map(|(v, t)| v.filter(|x| x.is_finite() && *x > 0.0).map(|x| (x.round(), t)))
+        .fold(None, |best: Option<(f64, &str)>, c| match best { Some(b) if b.0 >= c.0 => Some(b), _ => Some(c) })
+}
+
 fn num(key: &str, s: &Snap) -> Option<f64> {
     let r = &s.r;
     let fs = s.fs.as_ref();
@@ -203,6 +223,7 @@ fn num(key: &str, s: &Snap) -> Option<f64> {
         "gpu_t" => r.gpu_temp,
         "gpu_hot" => r.gpu_hot,
         "gpu_mem" => r.gpu_mem_t,
+        "gpu_hi" => gpu_hottest(r).map(|x| x.0),
         "vram" => r.vram_used,
         "gpu_pwr" => r.gpu_power,
         "cpu" => r.cpu_util,
@@ -272,6 +293,18 @@ fn shown_with(key: &str, s: &Snap, st: &Settings) -> String {
         _ => String::new(),
     };
     match key {
+        // the hottest GPU temperature, with which one it is after it (see
+        // draw: \x1e), always, so 86°C is never a guess
+        "gpu_hi" => match gpu_hottest(r) {
+            Some((v, t)) => format!("{:.0}{}\x1e{t}", crate::settings::temp(v), crate::settings::deg()),
+            None => "--".into(),
+        },
+        // with frame generation, when chosen: what frame generation adds, in
+        // front of the latency ("+24 ms | 46 ms"; see draw: \x1f)
+        "lat" if st.fg_added => match (text_of(key, num(key, s)), fg_added(s)) {
+            (t, Some((ms, _))) if t != "--" => format!("+{ms:.0} ms\x1f{t}"),
+            (t, _) => t,
+        },
         // with frame generation: the time each frame is shown, then the time
         // between the game's own (real) frames
         "ft" => match fs.and_then(|f| f.rendered.filter(|r| *r > 0.0).map(|r| (f.ft, 1000.0 / r))) {
@@ -395,9 +428,109 @@ fn anim_figs(fs: Option<&crate::frames::Stats>, st: &Settings) -> Vec<(Option<f6
 /// ("16-pin V", "8-pin V").
 /// The frame generation tag: whose it is when FrameLens can tell, and how
 /// much ("DLSS FG 4×", "FSR FG 2×", "AFMF 2×"), else plain "FG 2×".
+/// The frame generation multiplier in a text like "4×", "FG 2×" or "3x".
+pub fn fg_mult(t: &str) -> Option<u32> {
+    let i = t.find(['\u{d7}', 'x', 'X'])?;
+    let d: String = t[..i].chars().rev().take_while(|c| c.is_ascii_digit()).collect::<Vec<_>>().into_iter().rev().collect();
+    d.parse::<u32>().ok().filter(|m| *m >= 2)
+}
+
+/// About how much latency frame generation adds: it holds back about one
+/// real frame to make the frames in between, plus a little per generated
+/// frame (1000 / real FPS, +2 ms at 2×, +3 at 3×, +4 at 4×).
+pub fn fg_cost(real_fps: f64, mult: u32) -> Option<f64> {
+    (real_fps > 1.0 && mult >= 2).then(|| 1000.0 / real_fps + mult as f64)
+}
+
+/// How much of the latency now comes from frame generation: (ms, measured).
+/// Measured when this game has been played for ten minutes or more without
+/// frame generation at about the same real frame rate (its latency then, from
+/// History), and only when that gives a sensible answer; else estimated from
+/// the real frame rate. Smoothed over a couple of seconds so it doesn't jump.
+fn fg_added(s: &Snap) -> Option<(f64, bool)> {
+    let f = s.fs.as_ref()?;
+    let mult = fg_mult(f.fg.as_deref()?)?;
+    let real = f.rendered.filter(|r| *r > 1.0)?;
+    let est = fg_cost(real, mult)?;
+    let lat = f.lat.filter(|l| *l > 0.0);
+    let mut out = (lat.map_or(est, |l| est.min(l)), false);
+    if let (Some(lat), Some(base)) = (lat, fg_off_latency(&f.exe, real)) {
+        // a baseline from other scenes or settings can make the difference
+        // tiny or huge: only a figure near what frame generation can add counts
+        let d = lat - base;
+        if d >= est * 0.5 && d <= est * 2.0 {
+            out = (d, true);
+        }
+    }
+    Some(smooth_fg(&f.exe, out))
+}
+
+/// The figure eased towards each new one (about two seconds), per game.
+fn smooth_fg(exe: &str, v: (f64, bool)) -> (f64, bool) {
+    static S: Mutex<Option<(String, f64, Instant)>> = Mutex::new(None);
+    let mut g = S.lock().unwrap();
+    let now = Instant::now();
+    let out = match g.as_ref() {
+        Some((e, prev, t)) if e == exe && t.elapsed() < Duration::from_secs(10) => {
+            let dt = t.elapsed().as_secs_f64();
+            let a = 1.0 - (-dt / 2.0).exp();
+            prev + (v.0 - prev) * a
+        }
+        _ => v.0,
+    };
+    *g = Some((exe.to_string(), out, now));
+    (out, v.1)
+}
+
+/// What frame generation adds to the latency now, for the Sensors tile.
+/// Where the latency now comes from: 0 none, 1 Reflex, 2 PresentMon's
+/// estimate, 3 Intel XeLL.
+pub fn lat_src_now() -> u8 {
+    let g = STATE.lock().unwrap();
+    g.as_ref().and_then(|x| x.snap.fs.as_ref().map(|f| f.lat_src)).unwrap_or(0)
+}
+
+pub fn fg_added_now() -> Option<(f64, bool)> {
+    let g = STATE.lock().unwrap();
+    fg_added(&g.as_ref()?.snap)
+}
+
+/// This game's average latency with frame generation off, from History, from
+/// minutes played at about the same real frame rate as now (within 15%), so a
+/// different scene or settings don't decide it. Looked up every half minute
+/// at most, or when the frame rate moves to another band.
+fn fg_off_latency(exe: &str, real: f64) -> Option<f64> {
+    static C: Mutex<Option<(String, i64, Instant, Option<f64>)>> = Mutex::new(None);
+    let key = crate::history::key_of(exe);
+    let band = (real / 5.0).round() as i64;
+    let mut g = C.lock().unwrap();
+    if let Some((k, b, t, v)) = g.as_ref() {
+        if *k == key && *b == band && t.elapsed() < Duration::from_secs(30) {
+            return *v;
+        }
+    }
+    let (mut a, mut n) = (0.0f64, 0.0f64);
+    for sess in crate::history::load(&key).iter() {
+        for m in &sess.mins {
+            let off = fg_mult(&m.fg).is_none();
+            let fps = if m.real.is_finite() && m.real > 0.0 { m.real } else { m.shown } as f64;
+            let near = fps > 0.0 && (fps / real - 1.0).abs() <= 0.15;
+            if off && near && !m.whole() && m.lat.is_finite() && m.lat > 0.0 && m.secs > 0.0 {
+                a += (m.lat * m.secs) as f64;
+                n += m.secs as f64;
+            }
+        }
+    }
+    // at least ten minutes like that, so one odd session doesn't decide it
+    let v = (n >= 600.0).then(|| a / n);
+    *g = Some((key, band, Instant::now(), v));
+    v
+}
+
 fn fg_text(f: &Stats) -> Option<String> {
-    // the upscaler mode from the game's settings file ("DLSS Q"), when known
-    let up = crate::upmode::of(&f.exe, None, true).and_then(|u| u.short());
+    // frame generation only, as the frames show it (the upscaler mode from
+    // settings files is no longer shown: too often wrong)
+    let up: Option<String> = None;
     let Some(m) = f.fg.clone() else { return up };
     let n = f.fg_name.as_deref().unwrap_or("");
     let maker = if n.contains("DLSS") { "DLSS" } else if n.contains("FSR") { "FSR" } else if n.contains("XeSS") { "XeSS" } else { "" };
@@ -570,7 +703,7 @@ fn text_of(key: &str, v: Option<f64>) -> String {
         "ft" => format!("{v:.1} ms"),
         "lat" => format!("{v:.0} ms"),
         "gpu" | "cpu" | "ssd_act" => format!("{v:.0}%"),
-        "gpu_t" | "gpu_hot" | "gpu_mem" | "cpu_t" | "ssd_t" | "ram_t" => format!("{v:.0}\u{b0}C"),
+        "gpu_t" | "gpu_hot" | "gpu_mem" | "gpu_hi" | "cpu_t" | "ssd_t" | "ram_t" => format!("{:.0}{}", crate::settings::temp(v), crate::settings::deg()),
         "ram_rd" | "ram_wr" => format!("{v:.1} {}", crate::sensors::ram_bw_unit()),
         "vram" | "ram" => format!("{v:.1} GB"),
         "gpu_pwr" | "cpu_pwr" | "pin16" => format!("{v:.0} W"),
@@ -629,10 +762,18 @@ fn slot_w(i: usize, text: &str, face: Face, px: i32, st: &Settings) -> i32 {
     if METRICS[i].key == "bottleneck" {
         return draw::measure(text, face, px).0;
     }
+    // session time, stutters and animation error: only as wide as the longest
+    // they've shown (held, so they never jump back), not the longest they
+    // could ever be, which left a wide empty gap after a short figure
+    if matches!(METRICS[i].key, "session" | "stutters" | "anim") {
+        return fig_w(METRICS[i].key, text, face, px);
+    }
     // the widest this figure usually gets (measured as drawn, so superscript
     // units make it snug), wider only for an unusually long figure, and then
     // held like every figure (see fig_w)
-    draw::measure(widest_of(i, st), face, px).0.max(fig_w(METRICS[i].key, text, face, px))
+    // the latency with what frame generation adds in front: room for +100 | 100
+    let fg_room = if text.contains('\x1f') { draw::measure("+100 ms\x1f100 ms", face, px).0 } else { 0 };
+    draw::measure(widest_of(i, st), face, px).0.max(fig_w(METRICS[i].key, text, face, px)).max(fg_room)
 }
 
 /// A figure's shape: every digit as 0, and a lone digit as two, so 6.9 ms
@@ -723,7 +864,7 @@ fn frac_of(key: &str, v: Option<f64>, s: &Snap) -> f32 {
         "lat" => v / 100.0,
         "gpu" | "cpu" | "ssd_act" => v / 100.0,
         "gpu_t" | "cpu_t" => v / 100.0,
-        "gpu_hot" | "gpu_mem" => v / 110.0,
+        "gpu_hot" | "gpu_mem" | "gpu_hi" => v / 110.0,
         "ssd_t" => v / hw.ssd_crit.unwrap_or(85.0),
         "vram" => v / s.r.vram_total.or(hw.gpu_vram_gb).unwrap_or(16.0),
         "ram" => v / s.r.ram_total.or(hw.ram_gb).unwrap_or(32.0),
@@ -1301,7 +1442,7 @@ fn sector_colour(key: &str, s: &Snap) -> Option<u32> {
     static SEC: Mutex<Option<(String, u64, HashMap<String, SecRec>)>> = Mutex::new(None);
     let dir = match key {
         "fps" | "low1" | "low01" => 1.0,
-        "ft" | "lat" | "gpu_t" | "cpu_t" | "gpu_hot" | "gpu_mem" | "ssd_t" => -1.0,
+        "ft" | "lat" | "gpu_t" | "cpu_t" | "gpu_hot" | "gpu_mem" | "gpu_hi" | "ssd_t" => -1.0,
         _ => return None,
     };
     let v = num(key, s)?;
@@ -1572,6 +1713,7 @@ fn tiny_name(i: usize) -> String {
         "lat" => (if LAT_STAR.with(|c| c.get()) { "LAT*" } else { "LAT" }).into(),
         "gpu_hot" => "HOT".into(),
         "gpu_mem" => "MEM".into(),
+        "gpu_hi" => "HIGHEST".into(),
         "anim" => "ANIM".into(),
         "mem_clk" => "MEM CLK".into(),
         "low1" => "1% LOW".into(),
@@ -1820,6 +1962,12 @@ fn units_changed(sup: bool) {
 fn held_w(key: usize, w: i32) -> i32 {
     HELD.with(|m| {
         let mut m = m.borrow_mut();
+        // a setting changed: take the room needed now (see fig_w)
+        thread_local! { static SEEN: std::cell::Cell<u32> = const { std::cell::Cell::new(u32::MAX) }; }
+        let edits = crate::settings::EDITS.load(std::sync::atomic::Ordering::Relaxed);
+        if SEEN.with(|c| c.replace(edits)) != edits {
+            m.clear();
+        }
         let e = m.entry(key).or_insert((w, None));
         if w >= e.0 {
             *e = (w, None);
@@ -3192,6 +3340,17 @@ fn draw_cause(st: &Settings) {
         None => crate::screen::tip_now(st).filter(|_| shown).map(|t| (format!("FPS ABOVE {} HZ", crate::screen::hz()), "tip".into(),
                          t, "Above the refresh rate: tearing or extra lag".into(), 0x4FC3F7, -1)),
     };
+    // a learning run (App settings, Hardware): a quiet note with its progress
+    let c = c.or_else(|| crate::tuning::learning().filter(|_| shown).map(|(secs, _, _)| {
+        let wait = crate::tuning::learn_wait();
+        let m = |s: f64| { let s = s.max(0.0) as i64; format!("{}:{:02}", s / 60, s % 60) };
+        ("LEARNING STOCK".into(), format!("{} / {}", m(secs), m(crate::tuning::LEARN_SECS)),
+         "Keep playing at stock".into(),
+         if wait.is_empty() { "Counts while the GPU is busy. Nothing is changed".into() }
+         else if wait.starts_with("Paused") { "Paused: tuning isn't at stock (see Hardware)".into() }
+         else { wait.split(':').next().unwrap_or("").to_string() },
+         0x7FDBFF, -2 - secs as i64 - if wait.is_empty() { 0 } else { 1_000_000 })
+    }));
     unsafe {
         let spot = if st.split { st.split_at[0] } else { st.place };
         let ow = win(spot as usize);
@@ -4367,7 +4526,7 @@ fn strip_picture(st: &Settings, s: &Snap) -> Canvas {
     let px = |v: f64| (v * k).round() as i32;
     let r = &s.r;
     let pct = |v: Option<f64>| v.map_or("--".to_string(), |v| format!("{v:.0}%"));
-    let deg = |v: Option<f64>| v.map_or("--".to_string(), |v| format!("{v:.0}\u{b0}"));
+    let deg = |v: Option<f64>| v.map_or("--".to_string(), |v| format!("{:.0}\u{b0}", crate::settings::temp(v)));
     let mut parts: Vec<(Option<u32>, &str, String)> = Vec::new();
     if st.strip_parts & 1 != 0 {
         parts.push((brand_bar(1), "GPU", format!("{} {}", pct(r.gpu_util), deg(r.gpu_temp))));
@@ -4443,8 +4602,8 @@ fn summary_picture(st: &Settings) -> Option<Canvas> {
     let cells: [(Option<u32>, &str, String, u32); 6] = [
         (None, "AVG FPS", n(c.avg, ""), 0xFFFFFF),
         (None, "1% LOW", n(c.low1, ""), 0xFFFFFF),
-        (brand_bar(1), "GPU PEAK", n(c.gpu_t, "\u{b0}C"), 0xFFFFFF),
-        (brand_bar(2), "CPU PEAK", n(c.cpu_t, "\u{b0}C"), 0xFFFFFF),
+        (brand_bar(1), "GPU PEAK", n(crate::settings::temp(c.gpu_t), crate::settings::deg()), 0xFFFFFF),
+        (brand_bar(2), "CPU PEAK", n(crate::settings::temp(c.cpu_t), crate::settings::deg()), 0xFFFFFF),
         (None, "STUTTERS", c.stut.to_string(), if c.stut > 0 { level_rgb(1, st) } else { 0xFFFFFF }),
         (None, "LATENCY", n(c.lat, " ms"), 0xFFFFFF),
     ];

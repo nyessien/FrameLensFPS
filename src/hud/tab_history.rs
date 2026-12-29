@@ -347,7 +347,7 @@ pub(super) fn hist_game(p: &mut P, key: &str, game: &history::Game, ss: &[histor
                 (num_or(sm.real, 0), C_REAL),
                 (num_or(sm.low1, 0), C_LOW),
                 (num_or(sm.stut_h, 1), if sm.stut_h > 4.0 { AMBER } else { TEXT }),
-                (if sm.gpu_t_max.is_finite() { format!("{:.0}\u{b0}", sm.gpu_t_max) } else { "\u{2013}".into() }, TEXT),
+                (if sm.gpu_t_max.is_finite() { format!("{:.0}\u{b0}", settings::temp32(sm.gpu_t_max)) } else { "\u{2013}".into() }, TEXT),
                 (if s.res.is_empty() { "\u{2013}".into() } else { s.res.replace('x', " \u{d7} ") }, TEXT),
                 (if s.driver.is_empty() { "\u{2013}".into() } else { s.driver.clone() }, TEXT),
             ];
@@ -426,7 +426,7 @@ pub(super) fn hist_game(p: &mut P, key: &str, game: &history::Game, ss: &[histor
             (num_or(s.real, 0), C_REAL),
             (num_or(s.low1, 0), C_LOW),
             (num_or(s.stut_h, 1), if s.stut_h > 4.0 { AMBER } else { TEXT }),
-            (if s.gpu_t_max.is_finite() { format!("{:.0}\u{b0}", s.gpu_t_max) } else { "\u{2013}".into() }, TEXT),
+            (if s.gpu_t_max.is_finite() { format!("{:.0}\u{b0}", settings::temp32(s.gpu_t_max)) } else { "\u{2013}".into() }, TEXT),
         ];
         for (j, (t, rgb)) in cells.iter().enumerate() {
             let (_, c2, al) = cols[j];
@@ -471,8 +471,15 @@ pub(super) fn hist_session(p: &mut P, key: &str, game: &history::Game, s: &histo
     p.stat(32.0 + 3.0 * (cw + 10.0), y, cw, "REAL MS", &num_or(sm.real_ms, 1), "avg", &format!("shown {} ms", num_or(sm.shown_ms, 1)), MUTED, TEXT);
     p.stat(32.0 + 4.0 * (cw + 10.0), y, cw, "STUTTERS", &num_or(sm.stut, 0), "in session",
            &if sm.stut.is_finite() { format!("{} an hour", num_or(sm.stut_h, 1)) } else { "counted from 1.39".into() }, MUTED, TEXT);
+    // with frame generation: about how much of the latency it added
+    let fg_ms = s.mins.iter().find_map(|m| crate::overlay::fg_mult(&m.fg))
+        .and_then(|m| if sm.real.is_finite() { crate::overlay::fg_cost(sm.real as f64, m) } else { None });
     p.stat(32.0 + 5.0 * (cw + 10.0), y, cw, "LATENCY", &num_or(sm.lat, 0), "ms avg",
-           &if sm.lat_max.is_finite() { format!("max {:.0} ms", sm.lat_max) } else { "PC latency".into() }, MUTED, TEXT);
+           &match fg_ms {
+               Some(ms) => format!("~{ms:.0} ms from FG"),
+               None if sm.lat_max.is_finite() => format!("max {:.0} ms", sm.lat_max),
+               None => "PC latency".into(),
+           }, if fg_ms.is_some() { 0xF2C14E } else { MUTED }, TEXT);
 
     // minute by minute
     let (cx, cy, cwid, chh) = (32.0, 296.0, 1060.0, 330.0);
@@ -531,7 +538,7 @@ pub(super) fn hist_session(p: &mut P, key: &str, game: &history::Game, s: &histo
         ("1% low (real, average of minutes)", sm.low1, avg.low1, true, C_LOW, ""),
         ("Stutters an hour", sm.stut_h, avg.stut_h, false, 0xB4BCC6, ""),
         ("Latency", sm.lat, avg.lat, false, 0xB4BCC6, " ms"),
-        ("GPU temperature", sm.gpu_t, avg.gpu_t, false, 0xB4BCC6, "\u{b0}"),
+        ("GPU temperature", settings::temp32(sm.gpu_t), settings::temp32(avg.gpu_t), false, 0xB4BCC6, "\u{b0}"),
     ];
     for (i, (label, a, b, up, rgb, unit)) in rows.iter().enumerate() {
         let ry = vy + 38.0 + i as f64 * 36.0;
@@ -587,9 +594,9 @@ pub(super) fn hist_session(p: &mut P, key: &str, game: &history::Game, s: &histo
         ("Set by you. Click to change it.".to_string(),
          if s.up.is_empty() { String::new() } else { format!("The game's settings file said {}.", s.up) })
     } else if !s.up.is_empty() {
-        ("Upscaler from the game's settings file, read like Notepad.".to_string(), "Click to set a preset yourself.".to_string())
+        ("Quality from the game's settings file, read like Notepad.".to_string(), "Click to set a preset yourself.".to_string())
     } else {
-        ("This game doesn't save its upscaler where FrameLens can read it,".to_string(), "so click to say which preset you used.".to_string())
+        ("No quality setting was read for this session,".to_string(), "so click to say which preset you used.".to_string())
     };
     p.text(rx + 14.0, 610.0, rw - 28.0, 16.0, &n1, Face::Medium, 11.0, FAINT, LEFT);
     p.text(rx + 14.0, 626.0, rw - 28.0, 16.0, &n2, Face::Medium, 11.0, FAINT, LEFT);
@@ -600,10 +607,13 @@ pub(super) fn hist_session(p: &mut P, key: &str, game: &history::Game, s: &histo
     let am = |a: f32, m: f32, u: &str| -> String {
         if a.is_finite() && m.is_finite() { format!("avg {a:.0}{u} \u{b7} max {m:.0}{u}") } else if m.is_finite() { format!("max {m:.0}{u}") } else { "\u{2013}".into() }
     };
-    kv(p, 702.0, "GPU temperature", &am(sm.gpu_t, sm.gpu_t_max, "\u{b0}"));
+    kv(p, 702.0, "GPU temperature", &am(settings::temp32(sm.gpu_t), settings::temp32(sm.gpu_t_max), "\u{b0}"));
     kv(p, 731.0, "GPU power", &am(sm.gpu_w, sm.gpu_w_max, " W"));
-    kv(p, 760.0, "CPU temperature", &am(sm.cpu_t, sm.cpu_t_max, "\u{b0}"));
+    kv(p, 760.0, "CPU temperature", &am(settings::temp32(sm.cpu_t), settings::temp32(sm.cpu_t_max), "\u{b0}"));
     kv(p, 789.0, "VRAM", &if sm.vram.is_finite() { format!("max {:.1} GB", sm.vram) } else { "\u{2013}".into() });
     kv(p, 818.0, "Bottleneck", &if sm.gpu_bound.is_finite() { format!("GPU bound {:.0}% of the time", sm.gpu_bound) } else { "\u{2013}".into() });
-    kv(p, 847.0, "Latency", &am(sm.lat, sm.lat_max, " ms"));
+    // and where it came from (2.57 on): measured by the game, or estimated
+    let lsrc = match s.lat_src.as_str() { "Reflex" => " \u{b7} Reflex", "XeLL" => " \u{b7} Intel XeLL", "PresentMon" => " \u{b7} estimated", "mixed" => " \u{b7} mixed sources", _ => "" };
+    let lt = am(sm.lat, sm.lat_max, " ms");
+    kv(p, 847.0, "Latency", &if lt.starts_with('\u{2013}') { lt } else { format!("{lt}{lsrc}") });
 }

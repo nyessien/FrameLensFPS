@@ -26,6 +26,10 @@ Nothing is sent anywhere: no account, no tracking.
 - Game history, per-game profiles, and alerts with limits that suit each PC
 - Graphics card power cables found by themselves (16-pin, 8-pin or 6-pin), and whole PC power from your own idle figure
 - 31 overlay styles, vertical or horizontal, on the game screen or a second screen
+- GPU TEMPS: core, hotspot, memory and the hottest right now, tagged with which one; temperatures in °C or °F
+- Hardware (beta): tells when your GPU, CPU or RAM is overclocked, undervolted or at stock, and learns your own stock in about 5 minutes of play (MSI Afterburner's settings are read too)
+- Latency from NVIDIA Reflex or Intel XeLL, and how much frame generation adds
+- Sensors boxes you can rearrange (right click and hold), a welcome tour, and a getting started checklist
 - NVIDIA, AMD and Intel graphics and CPUs; laptops with two graphics chips; handhelds
 
 ## Install

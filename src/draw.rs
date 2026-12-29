@@ -294,7 +294,27 @@ pub fn measure_as(m: Option<MeasureAs>) {
     MEASURE_AS.with(|c| c.set(m));
 }
 
+/// A figure's small tag after it ("86°C MEM"): its size and the gap before.
+fn tag_px(px: i32) -> (i32, i32) {
+    (((px as f32) * 0.62).round().max(6.0) as i32, (px / 5).max(2))
+}
+
 pub fn measure(s: &str, face: Face, px: i32) -> (i32, i32) {
+    // a figure, then a small tag naming it (see text_a): just a small gap,
+    // so it takes no more room than it needs
+    if let Some((main, tag)) = s.split_once('\x1e') {
+        let (mw, mh) = measure(main, face, px);
+        let (tp, gap) = tag_px(px);
+        let tw = measure_raw(tag, Face::Semi, tp).0;
+        return (mw + gap + tw, mh);
+    }
+    // what's added, a divider, then the figure (see text_a)
+    if let Some((add, main)) = s.split_once('\x1f') {
+        let (aw, _) = measure(add, face, px);
+        let (mw, mh) = measure(main, face, px);
+        let gap = (px / 3).max(3);
+        return (aw + gap * 2 + 1 + mw, mh);
+    }
     // superscript units are measured as they're drawn
     if SUP_UNITS.with(|c| c.get()) {
         if let Some((num, unit)) = split_unit(s) {
@@ -746,6 +766,34 @@ impl Canvas {
     pub fn text_a(&mut self, x: i32, y: i32, w: i32, h: i32, s: &str, face: Face, px: i32, rgb: u32, align: u8,
                   alpha: f32, shadow: bool) {
         if s.is_empty() || w <= 0 || h <= 0 {
+            return;
+        }
+        // a figure with a small tag naming it ("86°C MEM"): the figure as
+        // usual (units superscript or not), then the tag, small and orange
+        if let Some((main, tag)) = s.split_once('\x1e') {
+            let mw = measure(main, face, px).0;
+            let (tp, gap) = tag_px(px);
+            let tw = measure_raw(tag, Face::Semi, tp).0;
+            let total = mw + gap + tw;
+            let x0 = match align { CENTRE => x + (w - total) / 2, RIGHT => x + w - total, _ => x };
+            self.text_a(x0, y, mw + 2, h, main, face, px, rgb, LEFT, alpha, shadow);
+            self.text_a(x0 + mw + gap, y, tw + 2, h, tag, Face::Semi, tp, 0xFF8A65, LEFT, alpha, shadow);
+            return;
+        }
+        // what's added in front of a figure ("+24 ms | 46 ms"): the added part
+        // in amber, a thin divider, then the figure; both follow the units
+        // setting (superscript or normal) the same way
+        if let Some((add, main)) = s.split_once('\x1f') {
+            let aw = measure(add, face, px).0;
+            let mw = measure(main, face, px).0;
+            let gap = (px / 3).max(3);
+            let total = aw + gap * 2 + 1 + mw;
+            let x0 = match align { CENTRE => x + (w - total) / 2, RIGHT => x + w - total, _ => x };
+            self.text_a(x0, y, aw + 2, h, add, face, px, 0xF2C14E, LEFT, alpha, shadow);
+            let dh = ((px as f32) * 0.8).round() as i32;
+            let dc = self.tc(rgb, 1);
+            self.fill(x0 + aw + gap, y + (h - dh) / 2, 1, dh, dc, 0.45 * alpha);
+            self.text_a(x0 + aw + gap * 2 + 1, y, mw + 2, h, main, face, px, rgb, LEFT, alpha, shadow);
             return;
         }
         // superscript units: "7.0 ms" as 7.0 with a small raised "ms"

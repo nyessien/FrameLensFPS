@@ -45,6 +45,14 @@ pub struct Run {
     pub ping: f32,     // ms, average
     pub above: f32,    // % of the run above the screen's refresh rate
     pub causes: [u32; 6], // stutters by likely cause (clues::CAUSES)
+    // 2.57 (empty in older runs): how the hardware was tuned, and the figures
+    // that show it
+    pub tune: String,  // "STOCK", "GPU OC +250", "CPU UV, RAM 6200"...
+    pub gclk: f32,     // GPU clock, MHz, average while busy
+    pub cpw: f32,      // CPU power, W, average
+    pub cv: f32,       // CPU voltage, V, average while a core is flat out
+    pub gv: f32,       // GPU voltage, V, average while busy
+    pub lsrc: String,  // where latency came from: "Reflex", "XeLL", "PresentMon" (field 30)
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -83,6 +91,7 @@ struct Bench {
     live_calc: Option<Instant>,
     last: Option<Run>,
     prev: Option<Run>,
+    stock: Option<(f32, f32)>, // this label's stock runs: average FPS, 1% low
     note: String,
     ext: Ext,
 }
@@ -97,15 +106,21 @@ struct Ext {
     ping: (f32, f32),
     causes: [u32; 6],
     seen: i64, // the last stutter counted (its time)
+    gclk: (f32, f32),
+    cpw: (f32, f32),
+    cv: (f32, f32),
+    gv: (f32, f32),
+    lsrc: [u32; 4],
 }
 
-const EXT0: Ext = Ext { n: 0.0, held: 0.0, hot: 0.0, above: 0.0, ping: (0.0, 0.0), causes: [0; 6], seen: 0 };
+const EXT0: Ext = Ext { n: 0.0, held: 0.0, hot: 0.0, above: 0.0, ping: (0.0, 0.0), causes: [0; 6], seen: 0,
+                        gclk: (0.0, 0.0), cpw: (0.0, 0.0), cv: (0.0, 0.0), gv: (0.0, 0.0), lsrc: [0; 4] };
 
 static B: Mutex<Bench> = Mutex::new(Bench {
     phase: Phase::Idle, until: None, pid: 0, key: String::new(), exe: String::new(), title: String::new(),
     label: String::new(), len: 60, repeat_left: 0, run_no: 0, runs_total: 0, after: 0.0, started: None, start_unix: 0,
     fg: false, shown: Vec::new(), real: Vec::new(), lat: Vec::new(), power: (0.0, 0.0), bound: (0.0, 0.0),
-    gpu_t: f32::NAN, cpu_t: f32::NAN, sampled: None, live_low1: f32::NAN, live_calc: None, last: None, prev: None,
+    gpu_t: f32::NAN, cpu_t: f32::NAN, sampled: None, live_low1: f32::NAN, live_calc: None, last: None, prev: None, stock: None,
     note: String::new(), ext: EXT0,
 });
 
@@ -249,6 +264,16 @@ pub fn tick() {
                     b.ext.ping.0 += p as f32;
                     b.ext.ping.1 += 1.0;
                 }
+                let add = |acc: &mut (f32, f32), v: Option<f64>| if let Some(v) = v { acc.0 += v as f32; acc.1 += 1.0; };
+                let busy = r.gpu_util.map_or(false, |u| u >= 50.0);
+                if busy {
+                    add(&mut b.ext.gclk, r.gpu_clk);
+                    add(&mut b.ext.gv, r.gpu_v);
+                }
+                add(&mut b.ext.cpw, r.cpu_power);
+                if r.cpu_max.map_or(false, |m| m >= 90.0) {
+                    add(&mut b.ext.cv, r.cpu_v);
+                }
                 if let Some(c) = crate::clues::latest() {
                     if c.unix_ms > b.ext.seen && c.unix_ms / 1000 >= b.start_unix {
                         b.ext.seen = c.unix_ms;
@@ -261,6 +286,7 @@ pub fn tick() {
                     }
                     if let Some(l) = f.lat {
                         b.lat.push(l as f32);
+                        b.ext.lsrc[(f.lat_src as usize).min(3)] += 1;
                     }
                     if let Some(bn) = f.bottleneck {
                         b.bound.1 += 1.0;
@@ -354,13 +380,33 @@ fn finish(b: &mut Bench) {
         ping: if b.ext.ping.1 > 0.0 { b.ext.ping.0 / b.ext.ping.1 } else { f32::NAN },
         above: if b.ext.n > 0.0 && crate::screen::hz() > 0 { b.ext.above / b.ext.n * 100.0 } else { f32::NAN },
         causes: b.ext.causes,
+        tune: crate::tuning::tag(&crate::tuning::now()),
+        gclk: avg(b.ext.gclk),
+        cpw: avg(b.ext.cpw),
+        cv: avg(b.ext.cv),
+        gv: avg(b.ext.gv),
+        lsrc: {
+            // one source, or mixed when a second had a fifth of the readings
+            let n: u32 = b.ext.lsrc[1..].iter().sum();
+            let used = (1..4).filter(|&i| b.ext.lsrc[i] > 0 && b.ext.lsrc[i] * 5 >= n).count();
+            if used > 1 { "mixed".to_string() }
+            else { crate::history::src_name((1..4).max_by_key(|&i| b.ext.lsrc[i]).filter(|&i| b.ext.lsrc[i] > 0).unwrap_or(0) as u8).to_string() }
+        },
     };
-    b.prev = runs(&b.key).into_iter().filter(|r| r.label == run.label).last();
+    let old = runs(&b.key);
+    b.prev = old.iter().filter(|r| r.label == run.label).last().cloned();
+    let st: Vec<&Run> = old.iter().filter(|r| r.label == run.label && r.tune == "STOCK").collect();
+    b.stock = (!st.is_empty()).then(|| (st.iter().map(|r| r.avg).sum::<f32>() / st.len() as f32,
+                                         st.iter().map(|r| r.low1).sum::<f32>() / st.len() as f32));
     save(&run, &b.shown, &b.real);
     b.last = Some(run);
     b.phase = Phase::Results;
     b.until = Some(Instant::now() + Duration::from_secs(10));
     b.note = format!("Saved run \u{201c}{}\u{201d}", b.label);
+}
+
+fn avg(a: (f32, f32)) -> f32 {
+    if a.1 > 0.0 { a.0 / a.1 } else { f32::NAN }
 }
 
 /// Whether the GPU says why it's held back (NVIDIA cards).
@@ -377,11 +423,12 @@ fn save(r: &Run, shown: &[f32], real: &[f32]) {
     let _ = fs::create_dir_all(&d);
     let clean = |s: &str| s.replace(['|', '\n', '\r'], " ");
     let causes = r.causes.iter().map(|c| c.to_string()).collect::<Vec<_>>().join(",");
-    let line = format!("R|{}|{}|{}|{}|{:.1}|{}|{}|{}|{}|{}|{}|{:.0}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
+    let line = format!("R|{}|{}|{}|{}|{:.1}|{}|{}|{}|{}|{}|{}|{:.0}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
                        r.start, clean(&r.key), clean(&r.title), clean(&r.label), r.secs, f(r.avg, 1), f(r.real, 1), f(r.low1, 1),
                        f(r.low01, 1), f(r.p99, 2), f(r.ms, 2), r.stut, f(r.lat, 1), f(r.bound, 0), f(r.power, 0), f(r.gpu_t, 0),
                        f(r.cpu_t, 0), clean(&r.driver), if r.fg { 1 } else { 0 },
-                       f(r.held, 0), f(r.hot, 0), f(r.ping, 0), f(r.above, 0), causes);
+                       f(r.held, 0), f(r.hot, 0), f(r.ping, 0), f(r.above, 0), causes,
+                       clean(&r.tune), f(r.gclk, 0), f(r.cpw, 0), f(r.cv, 3), f(r.gv, 3), clean(&r.lsrc));
     if let Ok(mut fh) = OpenOptions::new().create(true).append(true).open(d.join(format!("{}.txt", r.key))) {
         let _ = writeln!(fh, "{line}");
     }
@@ -437,6 +484,12 @@ pub fn runs(key: &str) -> Vec<Run> {
                 }
                 c
             },
+            tune: p.get(25).map_or(String::new(), |v| v.to_string()),
+            gclk: num(p.get(26)),
+            cpw: num(p.get(27)),
+            cv: num(p.get(28)),
+            gv: num(p.get(29)),
+            lsrc: p.get(30).map_or(String::new(), |v| v.trim().to_string()),
         })
     }).collect()
 }
@@ -562,12 +615,25 @@ pub fn picture(k: f64, mon: (i32, i32, i32, i32), overlay_rect: Option<(i32, i32
                 String::new()
             };
             let mark = crate::settings::get_normal().credit_mark;
-            let (w, h) = (px(250.0), px(if mark { 146.0 } else { 126.0 }));
+            // a tuned run: what the tuning gains against this label's stock runs
+            let tuned = !r.tune.is_empty() && r.tune != "STOCK";
+            let extra = if tuned { 18.0 } else { 0.0 };
+            let (w, h) = (px(250.0), px(if mark { 146.0 } else { 126.0 } + extra));
             let mut cv = Canvas::new(w, h);
             cv.round_rect(0, 0, w, h, px(9.0) as f32, PANEL, 0.95);
             if mark {
-                cv.fill(px(10.0), px(122.0), w - px(20.0), 1, 0xFFFFFF, 0.07);
-                crate::overlay::credit_mark(&mut cv, px(14.0), px(124.0), w - px(28.0), px(18.0), k);
+                cv.fill(px(10.0), px(122.0 + extra), w - px(20.0), 1, 0xFFFFFF, 0.07);
+                crate::overlay::credit_mark(&mut cv, px(14.0), px(124.0 + extra), w - px(28.0), px(18.0), k);
+            }
+            if tuned {
+                let (t, c) = match b.stock {
+                    Some((a, l)) if a > 0.0 && l > 0.0 => {
+                        let (ga, gl) = ((r.avg / a - 1.0) * 100.0, (r.low1 / l - 1.0) * 100.0);
+                        (format!("{}: {ga:+.1}% avg, {gl:+.1}% 1% low vs stock", r.tune), if ga >= -0.5 { GREEN } else { AMBER })
+                    }
+                    _ => (format!("{}: run once at stock to see the gain", r.tune), MUTED),
+                };
+                cv.text(px(14.0), px(116.0), w - px(20.0), px(18.0), &t, Face::OMedium, px(10.5), c, 0);
             }
             cv.text(px(14.0), px(10.0), w, px(14.0), &format!("RUN SAVED \u{b7} {:.0} s", r.secs), Face::OBold, px(10.0), ACC, 0);
             cv.text(px(14.0), px(24.0), w - px(20.0), px(20.0), &r.label, Face::OBold, px(13.0), TEXT, 0);

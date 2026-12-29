@@ -42,9 +42,11 @@ struct Store {
     busy: Vec<String>,
     // exes seen running with Reflex (lower case)
     reflex: Vec<String>,
+    // exes seen running with Intel XeLL (lower case)
+    xell: Vec<String>,
 }
 
-static S: Mutex<Store> = Mutex::new(Store { loaded: false, by_dir: HashMap::new(), by_exe: HashMap::new(), busy: Vec::new(), reflex: Vec::new() });
+static S: Mutex<Store> = Mutex::new(Store { loaded: false, by_dir: HashMap::new(), by_exe: HashMap::new(), busy: Vec::new(), reflex: Vec::new(), xell: Vec::new() });
 
 fn file() -> Option<PathBuf> {
     crate::settings::path().and_then(|p| p.parent().map(|d| d.join("tech.txt")))
@@ -60,6 +62,10 @@ fn load(s: &mut Store) {
         let p: Vec<&str> = line.split('|').collect();
         if p.len() == 2 && p[0] == "reflex" {
             s.reflex = p[1].split(';').filter(|x| !x.is_empty()).map(|x| x.to_string()).collect();
+            continue;
+        }
+        if p.len() == 2 && p[0] == "xell" {
+            s.xell = p[1].split(';').filter(|x| !x.is_empty()).map(|x| x.to_string()).collect();
             continue;
         }
         if p.len() == 3 && p[0].starts_with('@') {
@@ -85,6 +91,9 @@ fn save(s: &Store) {
     }
     if !s.reflex.is_empty() {
         out += &format!("reflex|{}\n", s.reflex.join(";"));
+    }
+    if !s.xell.is_empty() {
+        out += &format!("xell|{}\n", s.xell.join(";"));
     }
     if let Some(f) = file() {
         let _ = crate::write_safe(&f, out);
@@ -264,6 +273,25 @@ pub fn note_reflex(exe: &str) {
     save(&s);
 }
 
+/// The game with this exe reports Intel XeLL latency (cheap when known).
+pub fn note_xell(exe: &str) {
+    let key = exe.to_lowercase();
+    let mut s = S.lock().unwrap();
+    load(&mut s);
+    if key.is_empty() || s.xell.contains(&key) {
+        return;
+    }
+    s.xell.push(key);
+    save(&s);
+}
+
+/// Seen running with Intel XeLL: a game by its key and its exes (as keys).
+pub fn had_xell(key: &str, exes: &[String]) -> bool {
+    let mut s = S.lock().unwrap();
+    load(&mut s);
+    s.xell.iter().map(|r| crate::history::key_of(r)).any(|k| k == key || exes.contains(&k))
+}
+
 /// Seen running with Reflex: a game by its key and its exes (as keys).
 pub fn had_reflex(key: &str, exes: &[String]) -> bool {
     let mut s = S.lock().unwrap();
@@ -286,5 +314,5 @@ pub fn of_key(key: &str) -> Option<Tech> {
 /// A maker's colour for its chip.
 pub fn colour(name: &str) -> u32 {
     if name.starts_with("DLSS") { 0x76B900 } else if name.starts_with("FSR") { 0xED1C24 }
-    else if name.starts_with("XeSS") { 0x0071C5 } else { 0x64D2FF }
+    else if name.starts_with("XeSS") || name == "XeLL" { 0x0071C5 } else { 0x64D2FF }
 }

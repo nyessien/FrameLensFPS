@@ -210,7 +210,7 @@ pub fn answer(key: &str, yes: bool) {
     crate::art::refresh(key, !yes);
 }
 
-/// Forget every match and looked up picture (App settings, Backup).
+/// Forget every match and looked up picture (App settings, Games).
 pub fn clear() {
     let keys: Vec<String> = {
         let mut st = state().lock().unwrap();

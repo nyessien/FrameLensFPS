@@ -54,6 +54,9 @@ latest = versions[0][0]
 cards = '\n'.join(card(v, b, i == 0) for i, (v, b) in enumerate(new))
 older = '\n'.join(card(v, b) for v, b in old)
 jump = ' '.join(f'<a href="#v{v}">{v}</a>' for v, _ in new)
+# (no Older versions until there are more than ten)
+older_block = (f'<details><summary>Older versions ({html.escape(old[0][0])} and earlier)</summary>\n{older}\n</details>'
+               if old else '')
 
 page = f'''<!DOCTYPE html>
 <html lang="en">
@@ -113,14 +116,12 @@ footer a{{color:var(--mute)}}
 </nav>
 <header>
 <h1>Release notes</h1>
-<p class="lead">What changed in each version of FrameLens FPS, newest first. FrameLens 2.47 and later update themselves: when a new version is out, UPDATE NOW appears in the app.</p>
+<p class="lead">What changed in each version of FrameLens FPS, newest first. FrameLens updates itself: when a new version is out, UPDATE NOW appears in the app.</p>
 <div class="jump">{jump}</div>
 </header>
 <main>
 {cards}
-<details><summary>Older versions ({html.escape(old[0][0])} and earlier)</summary>
-{older}
-</details>
+{older_block}
 </main>
 <footer>
 <span>FrameLens FPS · made by nyessien</span>

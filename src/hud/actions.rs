@@ -69,6 +69,32 @@ pub(super) fn run_act_on(act: Act) {
         Act::UpdateInstall => crate::update::install(),
         Act::UpdateRestart => crate::update::restart(),
         Act::ShowUnavail(k) => UNAVAIL_SHOW.lock().unwrap().push(k),
+        Act::TempF(f) => {
+            // your normal settings only: one unit everywhere, History and alerts too
+            settings::update(|s| s.temp_f = f);
+            settings::TEMP_F.store(f, std::sync::atomic::Ordering::Relaxed);
+        }
+        Act::TourGo(n) => {
+            if n == TOUR_OFF {
+                // closed: not again, unless "Don't show again" was unticked
+                TOUR.store(TOUR_OFF, std::sync::atomic::Ordering::Relaxed);
+                if TOUR_DONT_SHOW.load(std::sync::atomic::Ordering::Relaxed) {
+                    settings::update(|s| s.welcome_seen = true);
+                }
+            } else {
+                TOUR.store(n, std::sync::atomic::Ordering::Relaxed);
+                let t = tour_tab(n);
+                UI.with(|u| { let mut u = u.borrow_mut(); u.tab = t; u.wy = 0; });
+            }
+        }
+        Act::TourDontShow => {
+            TOUR_DONT_SHOW.fetch_xor(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        Act::SetupShow(on) => settings::update(|s| s.setup_done = !on),
+        Act::NewsClose => settings::update(|s| s.seen_version = crate::VERSION.to_string()),
+        Act::ResetOrder(c) => {
+            settings::update(|s| s.tile_order.retain(|o| o.0 != c));
+        }
         Act::GroupTick(g) => {
             // on: off, remembering what was ticked; off: back to that (or its first)
             let ms = members(g);
@@ -140,6 +166,7 @@ pub(super) fn run_act_on(act: Act) {
         Act::HwNames(v) => settings::update(|s| s.hw_names = v),
         Act::NamesSet(v) => settings::update(|s| s.names = v),
         Act::CNames(v) => settings::update(|s| s.cnames = v),
+        Act::FgAdded => settings::update(|s| s.fg_added = !s.fg_added),
         Act::FontFigures => settings::update(|s| s.font_figures = !s.font_figures),
         Act::LookBig => {
             LOOK_BIG.fetch_xor(true, std::sync::atomic::Ordering::Relaxed);
@@ -236,6 +263,7 @@ pub(super) fn run_act_on(act: Act) {
             let hw = crate::sensors::hardware().lock().unwrap().clone();
             let (w, c) = alerts::limits(i, &st, &hw);
             let v = if crit { c } else { w };
+            let v = if settings::ALERTS[i].unit == "\u{b0}C" && v > 0.0 { settings::temp(v) } else { v };
             UI.with(|u| u.borrow_mut().edit = Editing::Limit(i, crit, if v > 0.0 { format!("{v:.0}") } else { String::new() }));
         }
         Act::Notify(n) => settings::update(|s| match n {
@@ -725,6 +753,26 @@ pub(super) fn run_act_on(act: Act) {
         Act::VrrMin(v) => settings::update(|s| s.vrr_min = v),
         Act::ClkWhy => settings::update(|s| s.clk_why = !s.clk_why),
         Act::PingTo(v) => settings::update(|s| s.ping_to = v),
+        Act::EditStock(i) => {
+            let v = settings::get_normal().stock[(i as usize).min(5)];
+            UI.with(|u| u.borrow_mut().edit = Editing::Stock(i, if v > 0 { v.to_string() } else { String::new() }));
+        }
+        Act::TuneTag => settings::update(|s| s.tune_tag = !s.tune_tag),
+        Act::LearnStart => crate::tuning::learn_start(),
+        Act::LearnCancel => crate::tuning::learn_cancel(),
+        Act::LearnClear => crate::tuning::learn_clear(),
+        Act::OpenHardware => {
+            UI.with(|u| {
+                let mut u = u.borrow_mut();
+                u.wy = 0;
+                if u.tab != APP_TAB {
+                    LAST_TAB.store(u.tab, std::sync::atomic::Ordering::Relaxed);
+                    u.tab = APP_TAB;
+                }
+                u.scroll[APP_TAB as usize] = 0.0;
+            });
+            APP_PAGE.store(11, std::sync::atomic::Ordering::Relaxed);
+        }
         Act::EditIdleW => {
             let v = settings::get_normal().pc_idle_w;
             UI.with(|u| u.borrow_mut().edit = Editing::IdleW(if v > 0 { v.to_string() } else { String::new() }));

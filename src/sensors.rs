@@ -45,6 +45,8 @@ pub struct Readings {
     pub threads: Vec<f64>,       // each logical processor (thread), percent busy
     pub cpu_clk: Option<f64>,    // MHz, the fastest core right now
     pub cpu_clk_avg: Option<f64>, // MHz, the cores' average (while awake)
+    pub cpu_v: Option<f64>,      // V, the CPU cores' voltage (HWiNFO64)
+    pub gpu_v: Option<f64>,      // V, the graphics chip's voltage (HWiNFO64)
     pub sys_pwr: Option<f64>,    // the whole PC at the wall, W (estimated)
     /// Each spinning motherboard fan, in HWiNFO's order, under HWiNFO's own
     /// name (fan_name): RPM
@@ -156,6 +158,26 @@ pub struct Hardware {
     pub refresh_hz: u32,
     pub driver: String,          // NVIDIA driver version, "591.59"
 }
+
+/// How the graphics card is tuned, from its driver (read only, NVIDIA cards).
+#[derive(Clone, Default, Debug)]
+pub struct GpuTune {
+    pub read: bool,           // the driver was asked
+    pub core: Option<i32>,    // core clock offset, MHz
+    pub mem: Option<i32>,     // memory clock offset, MHz
+    pub limit_w: Option<f64>, // the power limit in force
+    pub default_w: Option<f64>, // the card's default power limit
+    pub max_clk: Option<u32>, // the highest core clock the card allows, MHz
+}
+
+pub fn gpu_tune() -> GpuTune {
+    GPU_TUNE.lock().unwrap().clone()
+}
+static GPU_TUNE: std::sync::Mutex<GpuTune> = std::sync::Mutex::new(GpuTune {
+    read: false, core: None, mem: None, limit_w: None, default_w: None, max_clk: None,
+});
+/// The memory timings HWiNFO64 reports ("30-38-38-96"), empty when it doesn't.
+pub static RAM_TIMINGS: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
 
 pub fn hardware() -> &'static std::sync::Mutex<Hardware> {
     static H: std::sync::OnceLock<std::sync::Mutex<Hardware>> = std::sync::OnceLock::new();
@@ -341,6 +363,14 @@ struct Nvml {
     fan: Option<unsafe extern "C" fn(Dev, *mut u32) -> i32>,
     reasons: Option<unsafe extern "C" fn(Dev, *mut u64) -> i32>,
     drv: Option<unsafe extern "C" fn(*mut u8, u32) -> i32>,
+    // tuning, all read only: the clock offsets set in Afterburner or the NVIDIA
+    // app, the default power limit, the highest clock the card allows
+    gpc_off: Option<unsafe extern "C" fn(Dev, *mut i32) -> i32>,
+    mem_off: Option<unsafe extern "C" fn(Dev, *mut i32) -> i32>,
+    def_limit: Option<unsafe extern "C" fn(Dev, *mut u32) -> i32>,
+    max_clk: Option<unsafe extern "C" fn(Dev, u32, *mut u32) -> i32>,
+    clk_offsets: Option<unsafe extern "C" fn(Dev, *mut u8) -> i32>,
+    cust_boost: Option<unsafe extern "C" fn(Dev, u32, *mut u32) -> i32>,
     util: unsafe extern "C" fn(Dev, *mut Util) -> i32,
     temp: unsafe extern "C" fn(Dev, u32, *mut u32) -> i32,
     mem: unsafe extern "C" fn(Dev, *mut Mem) -> i32,
@@ -403,6 +433,12 @@ impl Nvml {
                 reasons: f("nvmlDeviceGetCurrentClocksEventReasons").or_else(|| f("nvmlDeviceGetCurrentClocksThrottleReasons"))
                     .map(|p| std::mem::transmute::<_, unsafe extern "C" fn(Dev, *mut u64) -> i32>(p)),
                 drv: f("nvmlSystemGetDriverVersion").map(|p| std::mem::transmute::<_, unsafe extern "C" fn(*mut u8, u32) -> i32>(p)),
+                gpc_off: f("nvmlDeviceGetGpcClkVfOffset").map(|p| std::mem::transmute::<_, unsafe extern "C" fn(Dev, *mut i32) -> i32>(p)),
+                mem_off: f("nvmlDeviceGetMemClkVfOffset").map(|p| std::mem::transmute::<_, unsafe extern "C" fn(Dev, *mut i32) -> i32>(p)),
+                def_limit: opt("nvmlDeviceGetPowerManagementDefaultLimit"),
+                max_clk: f("nvmlDeviceGetMaxClockInfo").map(|p| std::mem::transmute::<_, unsafe extern "C" fn(Dev, u32, *mut u32) -> i32>(p)),
+                clk_offsets: f("nvmlDeviceGetClockOffsets").map(|p| std::mem::transmute::<_, unsafe extern "C" fn(Dev, *mut u8) -> i32>(p)),
+                cust_boost: f("nvmlDeviceGetMaxCustomerBoostClock").map(|p| std::mem::transmute::<_, unsafe extern "C" fn(Dev, u32, *mut u32) -> i32>(p)),
                 util: std::mem::transmute(f("nvmlDeviceGetUtilizationRates")?),
                 temp: std::mem::transmute(f("nvmlDeviceGetTemperature")?),
                 mem: std::mem::transmute(f("nvmlDeviceGetMemoryInfo")?),
@@ -416,6 +452,94 @@ impl Nvml {
             }
             Some(Nvml { dev, ..n })
         }
+    }
+
+    /// How the card is tuned, as the driver reports it (read only).
+    fn tune(&self) -> GpuTune {
+        let mut t = GpuTune::default();
+        let mut diag = Vec::new();
+        unsafe {
+            let mut v = 0i32;
+            if let Some(g) = self.gpc_off {
+                let r = g(self.dev, &mut v);
+                diag.push(format!("vf core {r}:{v}"));
+                if r == 0 && v.abs() < 3000 {
+                    t.core = Some(v);
+                }
+            } else {
+                diag.push("vf core missing".into());
+            }
+            if let Some(g) = self.mem_off {
+                let r = g(self.dev, &mut v);
+                diag.push(format!("vf mem {r}:{v}"));
+                if r == 0 && v.abs() < 10000 {
+                    t.mem = Some(v);
+                }
+            }
+            // the newer way (nvmlClockOffset_v1: version, type, P-state, offset, min, max)
+            if let Some(g) = self.clk_offsets {
+                for (ty, core) in [(0u32, true), (2u32, false)] {
+                    let mut b = [0u8; 24];
+                    b[..4].copy_from_slice(&(24u32 | (1 << 24)).to_le_bytes());
+                    b[4..8].copy_from_slice(&ty.to_le_bytes());
+                    let r = g(self.dev, b.as_mut_ptr());
+                    let off = i32::from_le_bytes(b[12..16].try_into().unwrap());
+                    diag.push(format!("offsets {} {r}:{off}", if core { "core" } else { "mem" }));
+                    if r == 0 && off != 0 && off.abs() < 10000 {
+                        if core { t.core = Some(off) } else { t.mem = Some(off) }
+                    }
+                }
+            } else {
+                diag.push("offsets missing".into());
+            }
+            // the NVIDIA app's and Afterburner's own table (P-states 2.0)
+            let (ps, pd) = crate::nvdrs::pstate_offsets();
+            diag.push(pd);
+            if let Some((c, m)) = ps {
+                if c != 0 && t.core.unwrap_or(0) == 0 {
+                    t.core = Some(c);
+                }
+                if m != 0 && t.mem.unwrap_or(0) == 0 {
+                    t.mem = Some(m);
+                }
+                t.core.get_or_insert(c);
+                t.mem.get_or_insert(m);
+            }
+            let mut mw = 0u32;
+            if let Some(l) = self.limit {
+                if l(self.dev, &mut mw) == 0 && mw > 0 {
+                    t.limit_w = Some(mw as f64 / 1000.0);
+                }
+            }
+            if let Some(l) = self.def_limit {
+                if l(self.dev, &mut mw) == 0 && mw > 0 {
+                    t.default_w = Some(mw as f64 / 1000.0);
+                }
+            }
+            let mut mhz = 0u32;
+            if let Some(m) = self.max_clk {
+                if m(self.dev, 0, &mut mhz) == 0 && mhz > 0 {
+                    t.max_clk = Some(mhz);
+                }
+            }
+            diag.push(format!("max clock {:?}", t.max_clk));
+            if let Some(cb) = self.cust_boost {
+                let mut c = 0u32;
+                let r = cb(self.dev, 0, &mut c);
+                diag.push(format!("customer boost {r}:{c}"));
+            }
+            diag.push(format!("limit {:?} default {:?}", t.limit_w, t.default_w));
+        }
+        // what the driver said, in debug.txt, whenever it changes
+        static LAST: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+        let d = diag.join(" | ");
+        let mut l = LAST.lock().unwrap();
+        if *l != d {
+            crate::log(&format!("gpu tuning read: {d}"));
+            *l = d;
+        }
+        t.read = true;
+        t
     }
 
     fn read(&self, r: &mut Readings) {
@@ -679,6 +803,9 @@ struct Offs {
     // memory controller's read and write bandwidth
     ram_t: Vec<usize>,
     ram_rd: Option<usize>,
+    cpu_v: Option<usize>,
+    gpu_v: Option<usize>,
+    tim: [Option<usize>; 4],      // tCAS, tRCD, tRP, tRAS
     ram_wr: Option<usize>,
 }
 
@@ -761,6 +888,7 @@ fn hwinfo_scan(s: &Shm) -> Offs {
                     }
                     (6, "gpu clock" | "gpu core clock" | "gpu gfx clock") => { o.gpu_clk.get_or_insert(v); }
                     (6, "gpu memory clock") => { o.mem_clk.get_or_insert(v); }
+                    (2, "gpu core voltage" | "gpu core voltage (vddc)" | "gpu voltage" | "gpu core (vddcr_gfx) voltage") => { o.gpu_v.get_or_insert(v); }
                     (7 | 8, l) if l.starts_with("gpu fan") => { o.gpu_fan.get_or_insert(v); }
                     _ => {}
                 }
@@ -780,6 +908,18 @@ fn hwinfo_scan(s: &Shm) -> Offs {
                     *RAM_BW_UNIT.lock().unwrap() = unit;
                 } else if label.contains("write") && o.ram_wr.is_none() {
                     o.ram_wr = Some(b + 284);
+                }
+            }
+            // the CPU cores' voltage (the reading HWiNFO names for the cores),
+            // and the memory timings
+            if kind == 2 && !is_gpu && o.cpu_v.is_none()
+                && ["core voltage (svi3 tfn)", "cpu core voltage (svi2 tfn)", "vddcr_cpu voltage (svi3 tfn)", "cpu core voltage",
+                    "core vids (avg)", "vcore", "cpu vcore", "core voltage"].contains(&label.as_str()) {
+                o.cpu_v = Some(b + 284);
+            }
+            if let Some(k) = ["tcas", "trcd", "trp", "tras"].iter().position(|t| *t == label) {
+                if !is_gpu {
+                    o.tim[k].get_or_insert(b + 284);
                 }
             }
             // the CPU's clocks: each core ("Core 3 Clock (perf #2/2)") and their
@@ -964,6 +1104,7 @@ fn temp_in(v: f64, unit: &str) -> Option<f64> {
 pub struct Sampler {
     nvml: Option<Nvml>,
     nvml_tried: Option<Instant>,
+    tuned: Option<Instant>,
     card: String, // the graphics card the readings were last described for
     adl: Option<crate::amd::Adl>,
     adl_tried: Option<Instant>,
@@ -1076,7 +1217,7 @@ impl Sampler {
     }
 
     pub fn new() -> Sampler {
-        Sampler { nvml: None, nvml_tried: None, card: String::new(), adl: None, adl_tried: None, hw: None, ab: None, gz: None, drive: None, drive_tried: false, cores_prev: Vec::new(), threads_now: Vec::new(), disk: None, disk_t: None, logged: None, scanned: None, cpu_prev: None }
+        Sampler { nvml: None, nvml_tried: None, tuned: None, card: String::new(), adl: None, adl_tried: None, hw: None, ab: None, gz: None, drive: None, drive_tried: false, cores_prev: Vec::new(), threads_now: Vec::new(), disk: None, disk_t: None, logged: None, scanned: None, cpu_prev: None }
     }
 
     pub fn read(&mut self) -> Readings {
@@ -1097,6 +1238,10 @@ impl Sampler {
         let use_nvml = make == "NVIDIA" || make.is_empty();
         if let (Some(n), true) = (&self.nvml, use_nvml) {
             n.read(&mut rn);
+            if self.tuned.map_or(true, |t| t.elapsed() > Duration::from_secs(10)) {
+                self.tuned = Some(Instant::now());
+                *GPU_TUNE.lock().unwrap() = n.tune();
+            }
         }
         // the card changed (the game moved to the other GPU of a laptop):
         // its name, memory and driver for the headings
@@ -1235,6 +1380,10 @@ impl Sampler {
             let bw = |o: Option<usize>| o.map(|v| s.f64(v)).filter(|v| v.is_finite() && *v >= 0.0 && *v < 100000.0);
             rh.ram_read = bw(o.ram_rd);
             rh.ram_write = bw(o.ram_wr);
+            rh.cpu_v = rd(o.cpu_v).filter(|v| *v > 0.4 && *v < 2.0);
+            rh.gpu_v = rd(o.gpu_v).filter(|v| *v > 0.4 && *v < 2.0);
+            let t: Vec<u32> = o.tim.iter().filter_map(|x| rd(*x)).map(|v| v.round() as u32).filter(|v| *v > 0 && *v < 400).collect();
+            *RAM_TIMINGS.lock().unwrap() = if t.len() == 4 { t.iter().map(|v| v.to_string()).collect::<Vec<_>>().join("-") } else { String::new() };
         }
         let mut rg = Readings::default();
         if let Some((s, g)) = &self.gz {
@@ -1330,6 +1479,8 @@ impl Sampler {
         take!("cpu_clk", cpu_clk);
         take!("", cpu_clk_avg);
         take!("ram_t", ram_temp);
+        take!("", cpu_v);
+        take!("", gpu_v);
         take!("ram_rd", ram_read);
         take!("ram_wr", ram_write);
         r.vram_total = rn.vram_total.or(rw.vram_total);
@@ -1532,6 +1683,11 @@ fn cpu_name() -> Option<String> {
 
 /// (GPU name, CPU name), worked out once
 pub fn names() -> &'static (String, String) {
+    // testing only: the demo PC's names (see FLFPS_DEMO)
+    if crate::testenv("FLFPS_DEMO").is_ok() {
+        static D: std::sync::OnceLock<(String, String)> = std::sync::OnceLock::new();
+        return D.get_or_init(|| ("RTX 5080".into(), "Ryzen 7 9800X3D".into()));
+    }
     // looked up once, and again when the readings move to another graphics
     // card (a laptop game on its other GPU); the old pair is kept, it's tiny
     static N: std::sync::Mutex<Option<(String, &'static (String, String))>> = std::sync::Mutex::new(None);

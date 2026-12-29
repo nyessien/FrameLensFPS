@@ -111,13 +111,13 @@ pub(super) fn tab_bench(p: &mut P, st: &Settings, ed: &Editing) {
     };
     p.fill(cx, cy, cw, ch, 0x0B0F14);
     p.border(cx, cy, cw, ch, LINE);
-    let view = st.bench_view.clamp(0, 2);
-    let title = ["FRAME TIMES, MS", "COMPARE AS BARS", "COMPARE AS NUMBERS"][view as usize];
+    let view = st.bench_view.clamp(0, 3);
+    let title = ["FRAME TIMES, MS", "COMPARE AS BARS", "COMPARE AS NUMBERS", "BY TUNING, AGAINST STOCK"][view as usize];
     p.text(cx + 14.0, cy + 8.0, 300.0, 22.0, title, Face::Semi, 10.5, FAINT, LEFT);
     {
         let mut vx = cx + cw - 12.0;
-        for (i, l) in ["NUMBERS", "BARS", "FRAME TIMES"].iter().enumerate() {
-            let v = 2 - i as i32;
+        for (i, l) in ["TUNING", "NUMBERS", "BARS", "FRAME TIMES"].iter().enumerate() {
+            let v = 3 - i as i32;
             let bw = p.width(l, Face::Semi, 10.0) + 14.0;
             vx -= bw;
             p.button(vx, cy + 8.0, bw, 22.0, l, view == v, 10.0, Act::BenchView(v));
@@ -127,7 +127,9 @@ pub(super) fn tab_bench(p: &mut P, st: &Settings, ed: &Editing) {
         let (l, bw) = if big { ("CLOSE (ESC)", 96.0) } else { ("EXPAND", 70.0) };
         p.button(vx - 60.0 - bw, cy + 8.0, bw, 22.0, l, big, 10.0, Act::BenchBig);
     }
-    if sel.is_empty() {
+    if view == 3 && !runs.is_empty() {
+        bench_tuning(p, &runs, sel.first().copied(), cx, cy, cw, ch);
+    } else if sel.is_empty() {
         p.text(cx + 20.0, cy + ch / 2.0 - 20.0, cw - 40.0, 40.0, "No runs for this game yet: start one with START RUN or Ctrl + Shift + B while playing.",
                Face::Medium, 13.0, FAINT, CENTRE);
     } else if view == 0 {
@@ -245,7 +247,9 @@ pub(super) fn tab_bench(p: &mut P, st: &Settings, ed: &Editing) {
             bench_group_bars(p, &sel, cx, cy, cw, ch, &col);
         } else {
         let vals: Vec<f32> = sel.iter().map(|r| (m.get)(r)).collect();
-        let best = m.best(&vals);
+        // latency from different sources (Reflex, XeLL, estimated): no best
+        let mixed = m.short == "LATENCY" && sel.iter().any(|r| !lat_comparable(sel[0], r));
+        let best = if mixed { None } else { m.best(&vals) };
         let top = vals.iter().filter(|v| v.is_finite()).fold(0.0f32, |a, b| a.max(*b)).max(1e-3) * 1.08;
         let (nx, nw) = (cx + 14.0, 180.0);
         let (bx0, bmax) = (nx + nw + 8.0, cw - nw - 150.0);
@@ -259,8 +263,13 @@ pub(super) fn tab_bench(p: &mut P, st: &Settings, ed: &Editing) {
             let w = if v.is_finite() { (v / top).clamp(0.0, 1.0) as f64 * bmax } else { 0.0 };
             p.fill(bx0, y + slot / 2.0 - 9.0, w.max(2.0), 18.0, col(i));
             let mut lab = m.fmt(v);
-            if i > 0 {
-                // this run against the base: + means higher
+            if m.short == "LATENCY" && v.is_finite() {
+                // where it came from (2.57 on): measured by the game or estimated
+                match r.lsrc.as_str() { "Reflex" => lab += " Reflex", "XeLL" => lab += " XeLL", "PresentMon" => lab += " est.", "mixed" => lab += " mixed", _ => {} }
+            }
+            if i > 0 && (m.short != "LATENCY" || lat_comparable(sel[0], r)) {
+                // this run against the base: + means higher (latency only
+                // from the same source: measured and estimated differ)
                 if let Some(c) = pct(vals[0], v) {
                     lab = format!("{lab}  {}{c:.0}%", if c > 0.0 { "+" } else { "" });
                 }
@@ -274,7 +283,7 @@ pub(super) fn tab_bench(p: &mut P, st: &Settings, ed: &Editing) {
             }
         }
         let note = format!("{} \u{b7} {} is better{}", m.name, if !m.judged() { "neither" } else if m.up { "higher" } else { "lower" },
-                           if sel.len() > 1 { " \u{b7} % against the base run" } else { "" });
+                           if mixed { " \u{b7} measured (Reflex, XeLL) and estimated latency aren't compared" } else if sel.len() > 1 { " \u{b7} % against the base run" } else { "" });
         p.text(cx + 14.0, cy + ch - 22.0, cw - 28.0, 16.0, &note, Face::Medium, 10.5, FAINT, LEFT);
         }
     } else {
@@ -296,14 +305,17 @@ pub(super) fn tab_bench(p: &mut P, st: &Settings, ed: &Editing) {
             p.fill(lx, y + rh - 1.0, cw - 28.0, 1.0, LINE3);
             p.text(lx, y, lw, rh, m.name, Face::Medium, 11.0, MUTED, LEFT);
             let vals: Vec<f32> = sel.iter().map(|r| (m.get)(r)).collect();
-            let best = m.best(&vals);
+            let mixed = m.short == "LATENCY" && sel.iter().any(|r| !lat_comparable(sel[0], r));
+            let best = if mixed { None } else { m.best(&vals) };
             for (i, v) in vals.iter().enumerate() {
                 let x = lx + lw + i as f64 * colw;
                 if best == Some(i) {
                     p.fill_a(x + 2.0, y + 1.0, colw - 4.0, rh - 3.0, 0x7EE787, 0.10);
                 }
                 p.text(x + 6.0, y, colw - 10.0, rh, &m.fmt(*v), Face::Mono, 11.5, col(i), LEFT);
-                if i > 0 {
+                if i > 0 && m.short == "LATENCY" && !lat_comparable(sel[0], sel[i]) && v.is_finite() {
+                    p.text(x + 4.0, y, colw - 10.0, rh, "other source", Face::Mono, 9.0, MUTED, RIGHT);
+                } else if i > 0 {
                     // this run against the base: + means higher
                     if let Some(c) = pct(vals[0], *v) {
                         let good = (c >= 0.0) == m.up;
@@ -323,8 +335,8 @@ pub(super) fn tab_bench(p: &mut P, st: &Settings, ed: &Editing) {
     let th = 29.0 + RUN_ROWS as f64 * 32.0;
     p.fill(tx, ty, tw, th, 0x0B0F14);
     p.border(tx, ty, tw, th, LINE);
-    let cols: [(&str, f64, u8); 8] = [("RUN", 40.0, LEFT), ("LABEL", 166.0, LEFT), ("AVG", 400.0, RIGHT), ("1% LOW", 466.0, RIGHT),
-        ("0.1%", 524.0, RIGHT), ("MS", 576.0, RIGHT), ("STUTTERS", 680.0, RIGHT), ("", 760.0, RIGHT)];
+    let cols: [(&str, f64, u8); 9] = [("RUN", 40.0, LEFT), ("LABEL", 166.0, LEFT), ("AVG", 400.0, RIGHT), ("1% LOW", 466.0, RIGHT),
+        ("0.1%", 524.0, RIGHT), ("MS", 576.0, RIGHT), ("STUTTERS", 680.0, RIGHT), ("TUNING", 710.0, LEFT), ("", 760.0, RIGHT)];
     for (l, x, al) in cols {
         let (xx, ww) = if al == RIGHT { (tx + x - 100.0, 100.0) } else { (tx + x, 150.0) };
         p.text(xx, ty, ww, 28.0, l, Face::Semi, 10.5, FAINT, al);
@@ -357,11 +369,12 @@ pub(super) fn tab_bench(p: &mut P, st: &Settings, ed: &Editing) {
             (num_or(r.low01, 0), RED),
             (num_or(r.ms, 1), TEXT),
             (num_or(r.stut, 0), TEXT),
+            (if r.tune.is_empty() { "\u{2013}".to_string() } else { r.tune.clone() }, if r.tune == "STOCK" || r.tune.is_empty() { FAINT } else { 0xFF8A65 }),
         ];
         for (j, (t, c)) in cells.iter().enumerate() {
             let (_, x, al) = cols[j];
-            let (xx, ww) = if al == RIGHT { (tx + x - 100.0, 100.0) } else { (tx + x, if j == 0 { 120.0 } else { 160.0 }) };
-            p.text(xx, ry, ww, 32.0, t, if al == RIGHT { Face::Mono } else { Face::Medium }, 12.5, *c, al);
+            let (xx, ww) = if al == RIGHT { (tx + x - 100.0, 100.0) } else { (tx + x, if j == 0 { 120.0 } else if j == 7 { tw - 72.0 - x - 10.0 } else { 160.0 }) };
+            p.text(xx, ry, ww, 32.0, t, if al == RIGHT { Face::Mono } else { Face::Medium }, if j == 7 { 11.5 } else { 12.5 }, *c, al);
         }
         p.button(tx + tw - 72.0, ry + 6.0, 54.0, 20.0, "DELETE", false, 9.5, Act::BenchDelete(r.start));
         p.fill(tx, ry + 32.0, tw, 1.0, LINE3);
@@ -423,4 +436,121 @@ pub(super) fn tab_bench(p: &mut P, st: &Settings, ed: &Editing) {
         };
         p.text(vx + 16.0, vy + vh - 26.0, vw - 32.0, 18.0, &dl, Face::Medium, 11.5, if drivers.len() > 1 { AMBER } else { FAINT }, LEFT);
     }
+}
+
+/// The TUNING view: this game's runs with the same settings label, grouped by
+/// how the hardware was tuned, each group against the STOCK runs.
+fn bench_tuning(p: &mut P, runs: &[crate::bench::Run], base: Option<&crate::bench::Run>, cx: f64, cy: f64, cw: f64, ch: f64) {
+    let label = base.map(|r| r.label.clone()).or_else(|| runs.last().map(|r| r.label.clone())).unwrap_or_default();
+    let mine: Vec<&crate::bench::Run> = runs.iter().filter(|r| r.label == label).collect();
+    let mut groups: Vec<(String, Vec<&crate::bench::Run>)> = Vec::new();
+    let mut untagged = 0;
+    for r in &mine {
+        if r.tune.is_empty() {
+            untagged += 1;
+            continue;
+        }
+        match groups.iter_mut().find(|g| g.0 == r.tune) {
+            Some(g) => g.1.push(r),
+            None => groups.push((r.tune.clone(), vec![r])),
+        }
+    }
+    // STOCK first, the rest by when they were first run
+    groups.sort_by_key(|g| if g.0 == "STOCK" { 0 } else { 1 });
+    let sub = format!("{} \u{b7} runs of the same settings, grouped by how the hardware was tuned",
+                      if label.is_empty() { "No label".to_string() } else { label.clone() });
+    p.text(cx + 14.0, cy + 36.0, cw - 28.0, 20.0, &sub, Face::Medium, 12.0, MUTED, LEFT);
+    if groups.is_empty() {
+        let t = if untagged > 0 { "These runs are from before FrameLens kept how the hardware was tuned. New runs keep it." }
+                else { "No runs with this label yet." };
+        p.text(cx + 20.0, cy + ch / 2.0 - 20.0, cw - 40.0, 40.0, t, Face::Medium, 13.0, FAINT, CENTRE);
+        return;
+    }
+    let mean = |g: &[&crate::bench::Run], f: &dyn Fn(&crate::bench::Run) -> f32| -> f32 {
+        let v: Vec<f32> = g.iter().map(|r| f(r)).filter(|v| v.is_finite()).collect();
+        if v.is_empty() { f32::NAN } else { v.iter().sum::<f32>() / v.len() as f32 }
+    };
+    // (heading, figure, decimals, higher is better (None: not judged), as a difference not %)
+    type Get = fn(&crate::bench::Run) -> f32;
+    let cols: [(&str, Get, usize, Option<bool>, bool); 7] = [
+        ("AVG FPS", |r| r.avg, 1, Some(true), false),
+        ("1% LOW", |r| r.low1, 1, Some(true), false),
+        ("GPU POWER", |r| r.power, 0, Some(false), false),
+        ("GPU TEMP", |r| crate::settings::temp32(r.gpu_t), 0, Some(false), true),
+        ("FPS/W", |r| if r.power.is_finite() && r.power > 0.0 { r.avg / r.power } else { f32::NAN }, 3, Some(true), false),
+        ("GPU CLOCK", |r| r.gclk, 0, None, false),
+        ("CPU V", |r| r.cv, 3, None, true),
+    ];
+    let stock = groups.iter().find(|g| g.0 == "STOCK").map(|g| g.1.clone());
+    let (lx, hy) = (cx + 14.0, cy + 64.0);
+    let (w_runs, w_tune) = (64.0, 170.0);
+    let colw = ((cw - 28.0 - w_runs - w_tune) / cols.len() as f64).floor();
+    p.text(lx, hy, w_runs, 20.0, "RUNS", Face::Semi, 10.5, FAINT, LEFT);
+    p.text(lx + w_runs, hy, w_tune, 20.0, "TUNING", Face::Semi, 10.5, FAINT, LEFT);
+    for (j, c) in cols.iter().enumerate() {
+        p.text(lx + w_runs + w_tune + j as f64 * colw, hy, colw - 8.0, 20.0, c.0, Face::Semi, 10.5, FAINT, RIGHT);
+    }
+    p.fill(lx, hy + 24.0, cw - 28.0, 1.0, LINE);
+    let rh = ((ch - 64.0 - 30.0 - 46.0) / groups.len().max(1) as f64).min(48.0).floor();
+    for (k, (tune, g)) in groups.iter().enumerate().take(8) {
+        let y = hy + 28.0 + k as f64 * rh;
+        let is_stock = tune == "STOCK";
+        p.text(lx, y, w_runs, rh, &format!("{} run{}", g.len(), if g.len() == 1 { "" } else { "s" }), Face::Medium, 12.0, MUTED, LEFT);
+        let tc = if is_stock { 0x8B98A5 } else if tune.contains("UV") && !tune.contains("OC") { 0x4FC3F7 } else { 0xFF8A65 };
+        let tw = (p.width(tune, Face::Bold, 10.5) + 14.0).min(w_tune - 10.0);
+        p.border(lx + w_runs, y + rh / 2.0 - 10.0, tw, 20.0, tc);
+        p.text(lx + w_runs, y + rh / 2.0 - 10.0, tw, 20.0, tune, Face::Bold, 10.5, tc, CENTRE);
+        for (j, c) in cols.iter().enumerate() {
+            let x = lx + w_runs + w_tune + j as f64 * colw;
+            let v = mean(g, &|r: &crate::bench::Run| (c.1)(r));
+            let txt = if v.is_finite() { format!("{v:.*}", c.2) } else { "\u{2013}".into() };
+            let vw = colw - 8.0;
+            // against stock: green better, red worse, grey within run-to-run noise
+            let mut diff = String::new();
+            let mut dc = MUTED;
+            if let (false, Some(sg), true) = (is_stock, stock.as_ref(), v.is_finite()) {
+                let s = mean(sg, &|r: &crate::bench::Run| (c.1)(r));
+                if s.is_finite() && s != 0.0 {
+                    if c.4 {
+                        let d = v - s;
+                        let same = if c.2 == 0 { d.abs() < 0.5 } else { d.abs() < 0.005 };
+                        diff = if same { "\u{b1}0".into() } else if c.2 == 0 { format!("{d:+.0}") } else { format!("{d:+.2}") };
+                        if let Some(up) = c.3 {
+                            dc = if d.abs() < 0.5 { MUTED } else if (d > 0.0) == up { 0x7EE787 } else { RED };
+                        }
+                    } else {
+                        let pc = (v / s - 1.0) * 100.0;
+                        diff = if pc.abs() < 0.05 { "\u{b1}0%".into() } else { format!("{pc:+.1}%") };
+                        if let Some(up) = c.3 {
+                            dc = if pc.abs() < 1.0 { MUTED } else if (pc > 0.0) == up { 0x7EE787 } else { RED };
+                        }
+                    }
+                }
+            }
+            if diff.is_empty() {
+                p.text(x, y, vw, rh, &txt, Face::Mono, 13.0, TEXT, RIGHT);
+            } else {
+                // the figure, and under it the change against stock
+                p.text(x, y + rh / 2.0 - 19.0, vw, 22.0, &txt, Face::Mono, 13.0, TEXT, RIGHT);
+                p.text(x, y + rh / 2.0 + 2.0, vw, 16.0, &diff, Face::Mono, 10.5, dc, RIGHT);
+            }
+        }
+        p.fill(lx, y + rh - 1.0, cw - 28.0, 1.0, LINE3);
+    }
+    let foot = if stock.is_none() {
+        "Run once at stock to see what your tuning gains: every figure is compared with this label's STOCK runs."
+    } else {
+        "Green is better, red is worse, grey is within run-to-run noise (under 1%). Every figure is against this label's STOCK runs."
+    };
+    p.text(cx + 14.0, cy + ch - 44.0, cw - 28.0, 16.0, foot, Face::Medium, 11.0, FAINT, LEFT);
+    let note = if untagged > 0 { format!("{untagged} older run{} kept no tuning and {} left out. ", if untagged == 1 { "" } else { "s" }, if untagged == 1 { "is" } else { "are" }) } else { String::new() };
+    p.text(cx + 14.0, cy + ch - 24.0, cw - 28.0, 16.0,
+           &format!("{note}Tuning comes from App settings, Hardware: driver or Afterburner offsets, clocks against your stock, RAM speed."),
+           Face::Medium, 10.5, FAINT, LEFT);
+}
+
+/// Two runs' latency can be compared: from the same source, or either from
+/// before 2.57 (unknown). Reflex, XeLL and PresentMon's estimate differ.
+fn lat_comparable(a: &crate::bench::Run, b: &crate::bench::Run) -> bool {
+    a.lsrc.is_empty() || b.lsrc.is_empty() || (a.lsrc == b.lsrc && a.lsrc != "mixed")
 }

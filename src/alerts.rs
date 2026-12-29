@@ -235,6 +235,7 @@ pub fn value(key: &str, r: &Readings, fs: Option<&Stats>) -> Option<(f64, String
     let text = match key {
         "spike" => format!("{v:.0} ms"),
         "pin16" => format!("{v:.2} V"),
+        _ if unit == "\u{b0}C" => format!("{:.0}{}", crate::settings::temp(v), crate::settings::deg()),
         _ => format!("{v:.0}{unit}"),
     };
     Some((v, text))
@@ -340,8 +341,8 @@ pub fn check(st: &Settings, r: &Readings, fs: Option<&Stats>, hw: &Hardware, gam
                     let lim = if lv == 2 { c } else { w };
                     let body = format!("{} at {}{}.", if lv == 2 { "Critical" } else { "Warning" },
                                        if a.key == "spike" && lv == 1 { format!("{lim:.0}\u{d7} the usual frame time") }
-                                       else { format!("{lim:.0}") },
-                                       if a.key == "spike" && lv == 1 { String::new() } else { a.unit.to_string() });
+                                       else if a.unit == "\u{b0}C" { format!("{:.0}", crate::settings::temp(lim)) } else { format!("{lim:.0}") },
+                                       if a.key == "spike" && lv == 1 { String::new() } else { crate::settings::unit_shown(a.unit).to_string() });
                     crate::hud::notify(&format!("{}: {}", p.title, text), &body, lv == 2);
                 }
                 if st.notify_sound {

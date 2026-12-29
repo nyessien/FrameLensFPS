@@ -221,7 +221,7 @@ dialog img{display:block;max-width:96vw;max-height:94vh;border-radius:10px;curso
 <h3>Why it happened</h3>
 <p>When a game closes, a card shows the session's average FPS, 1% low, peak temperatures, stutters, latency and the worst alert, with the likely cause of the stutters. It also goes into your game's history.</p>
 </div>
-<button type="button" class="pic" data-src="feat/summary.jpg"><img src="feat/summary.jpg" alt="The summary card shown after a game closes" loading="lazy" width="767" height="173"></button>
+<button type="button" class="pic" data-src="feat/summary.png"><img src="feat/summary.png" alt="The summary card shown after a game closes" loading="lazy" width="734" height="190"></button>
 </article>
 </section>
 
@@ -236,7 +236,7 @@ dialog img{display:block;max-width:96vw;max-height:94vh;border-radius:10px;curso
 <div class="card"><button type="button" class="pic" data-src="feat/quiet.jpg"><img src="feat/quiet.jpg" alt="The small FPS figure of quiet mode" loading="lazy" style="object-fit:contain"></button><div class="tx"><h3>Quiet while you play</h3><p>The full overlay, a small FPS figure, or nothing until something goes wrong. Hold Ctrl + Alt + Q to peek at everything.</p></div></div>
 <div class="card"><button type="button" class="pic" data-src="feat/screen.jpg"><img src="feat/screen.jpg" alt="The frame cap tip" loading="lazy" style="object-fit:contain"></button><div class="tx"><h3>Frame cap tip</h3><p>FrameLens reads your refresh rate and G-Sync or FreeSync range, and suggests a cap when a game runs above it.</p></div></div>
 <div class="card"><div style="height:180px;border-radius:10px;background:#0C0F14;display:flex;flex-direction:column;justify-content:center;gap:14px;padding:0 22px;font:600 12px/1.2 Inter,sans-serif;letter-spacing:.06em;color:#8B929B" role="img" aria-label="The Your PC at idle setting in FrameLens, with 110 W typed in"><span style="color:#E6EDF3;font-size:15px;letter-spacing:0">System power</span><span style="display:flex;align-items:center;gap:12px">YOUR PC AT IDLE<span style="border:1px solid #2A323C;padding:7px 12px;color:#C6F432;font-family:Consolas,monospace;font-size:13px;letter-spacing:0">110 W</span><span style="border:1px solid #2A323C;color:#E6EDF3;padding:7px 10px">AUTO</span></span></div><div class="tx"><h3>Your PC's own power</h3><p>Add your PC's idle watts from a wall meter, and PC power becomes your own total. Power cables are found by themselves: 16-pin, 8-pin or 6-pin.</p></div></div>
-<div class="card wide"><button type="button" class="pic" data-src="feat/styles.jpg?v=256"><img src="feat/styles.jpg?v=256" alt="Overlay styles: Glass, Comic and Kente" loading="lazy"></button><div class="tx"><h3>31 overlay styles</h3><p>Clean, glass, space, fun, racing and textile looks, as one slim line across the screen with names above the figures, or one panel down the side, in your colour and font. Shown here: Glass, Comic and Kente.</p></div></div>
+<div class="card wide"><button type="button" class="pic" data-src="feat/styles.png?v=100"><img src="feat/styles.png?v=100" alt="Three overlay styles side by side, including Comic" loading="lazy"></button><div class="tx"><h3>31 overlay styles</h3><p>Clean, glass, space, fun, racing and textile looks, as one slim line across the screen with names above the figures, or one panel down the side, in your colour and font. Shown here: Comic and two more.</p></div></div>
 </div>
 </section>
 
@@ -325,7 +325,7 @@ dialog img{display:block;max-width:96vw;max-height:94vh;border-radius:10px;curso
 
 <section style="border-top:1px solid var(--line)">
 <div class="story" style="border-top:0;padding:0">
-<button type="button" class="pic" data-src="shots/benchmark.jpg" style="max-width:none"><img src="shots/benchmark.jpg" alt="The Benchmark tab comparing saved runs" loading="lazy"></button>
+<button type="button" class="pic" data-src="shots/benchmark.png" style="max-width:none"><img src="shots/benchmark.png" alt="The Benchmark tab comparing saved runs" loading="lazy"></button>
 <div class="tx">
 <p class="kick">Benchmarks</p>
 <h2 style="font-size:clamp(32px,3.6vw,44px)">Change one setting. Run it again.</h2>
@@ -426,17 +426,22 @@ const hw=[
 ];
 document.getElementById('hwrows').innerHTML=hw.map(r=>`<tr>${r.map(c=>`<td>${c}</td>`).join('')}</tr>`).join('');
 const shots=[
- ["sensors","Sensors","tick the readings you want; fans named as your sensor tool shows them"],
- ["look","Look","31 styles, colours, font, size and a live preview"],
+ ["sensors","Sensors","tick the readings you want; GPU temps in one card, boxes you can move"],
+ ["look","Look","31 styles, colours, font, size, °C or °F and a live preview"],
  ["place","Place","where each section goes, vertical or side by side, which screen"],
+ ["dashboard","Dashboard","big live readings on a second screen"],
  ["history","History","every session of a game, with driver and Windows updates marked"],
  ["games","Games","your games, play time and a settings profile for each"],
+ ["benchmark","Benchmark","runs side by side, with a tuning view of your card's settings"],
  ["alerts","Alerts","limits that suit your PC, marked auto"],
  ["quiet","When it shows","what shows while you play, and on the desktop, side by side"],
- ["screen","Your screen","refresh rate, VRR range and the frame cap tip"]
+ ["screen","Your screen","refresh rate, VRR range and the frame cap tip"],
+ ["sources","Sources","where each reading comes from, all read only"],
+ ["hardware","Hardware","stock or overclocked, learned from your own card and CPU"],
+ ["about","About","version, the tour and the getting started checklist"]
 ];
 const strip=document.getElementById('strip');
-strip.innerHTML=shots.map(([f,t,d])=>`<figure><button type="button" class="pic" data-src="shots/${f}.jpg"><img src="shots/${f}.jpg" alt="The ${t} screen: ${d}" loading="lazy"></button><figcaption><b>${t}</b> · ${d}</figcaption></figure>`).join('');
+strip.innerHTML=shots.map(([f,t,d])=>`<figure><button type="button" class="pic" data-src="shots/${f}.png"><img src="shots/${f}.png" alt="The ${t} screen: ${d}" loading="lazy"></button><figcaption><b>${t}</b> · ${d}</figcaption></figure>`).join('');
 const reduce=matchMedia('(prefers-reduced-motion: reduce)').matches;
 const step=d=>{const f=strip.querySelector('figure');strip.scrollBy({left:d*((f?f.offsetWidth:600)+18),behavior:reduce?'auto':'smooth'})};
 document.getElementById('gprev').addEventListener('click',()=>step(-1));

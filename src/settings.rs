@@ -242,7 +242,10 @@ pub struct Settings {
     pub cb_safe: bool,    // colour-blind friendly: blue, yellow and orange instead of green, amber and red
     pub lat_from: i32,    // latency from: 0 AUTO (Reflex, else PresentMon), 1 REFLEX only, 2 PRESENTMON only
     pub anim_real: bool,  // animation error: the worst of the last second (the game's own frames)
-    pub anim_avg: bool,   // animation error: the average over the last second
+    pub anim_avg: bool,
+    /// the style group last picked on the Look tab (-1: none yet, so the
+    /// group of the style in use)
+    pub style_group: i32,   // animation error: the average over the last second
     /// Average FPS, 1% low and 0.1% low over the whole session (else the last 30 s)
     pub avg_ses: bool,
     pub low1_ses: bool,
@@ -300,6 +303,7 @@ pub struct Settings {
     pub summary_secs: i32,  // how long it shows, seconds
     pub summary_skip: bool, // not for sessions under 2 minutes
     pub peek_key: (u32, u32), // hold to see the full overlay; (0, 0) = none
+    pub reset_key: (u32, u32), // starts Average FPS and the lows again; (0, 0) = none
     pub units_sup: bool,      // units as small raised text (7.0 with a raised "ms")
     pub temp_f: bool,         // temperatures shown in °F (kept and compared in °C)
     pub font_figures: bool,   // themed styles: readings and names in the overlay font
@@ -428,11 +432,11 @@ impl Default for Settings {
             && (m.key != "battery" || crate::sensors::has_battery())).collect();
         let limits = ALERTS.iter().map(|a| Limit { on: a.on, warn: a.warn, crit: a.crit }).collect();
         Settings {
-            on, ft_number: true, lat_from: 0, cb_safe: false, anim_real: true, anim_avg: false, avg_ses: false, low1_ses: false, low01_ses: false, ftg_on: true, outline: false, ftg_slot: 1, stutter_mode: 2, stutter_sens: 1, stutter_flash: 0, stutter_sound: false, stutter_why: true, cpu_threads: false, thr_panel: false, thr_spot: 3, thr_across: false, game_art: 2, bench_len: 60, bench_view: 0, bench_metric: -1, fg_tag: true, real_fps: true, edge_lines: 0, horizontal: false, names: true, compact: false, cnames: 2, fg_added: false, lat_tag: false, mix: true,
+            on, ft_number: true, lat_from: 0, cb_safe: false, anim_real: true, anim_avg: false, style_group: -1, avg_ses: false, low1_ses: false, low01_ses: false, ftg_on: true, outline: false, ftg_slot: 1, stutter_mode: 2, stutter_sens: 1, stutter_flash: 0, stutter_sound: false, stutter_why: true, cpu_threads: false, thr_panel: false, thr_spot: 3, thr_across: false, game_art: 2, bench_len: 60, bench_view: 0, bench_metric: -1, fg_tag: true, real_fps: true, edge_lines: 0, horizontal: false, names: true, compact: false, cnames: 2, fg_added: false, lat_tag: false, mix: true,
             style_all: 1, style_sec: [4, 3, 2, 1, 1, 1], background: 0, tint: 55, hud_colours: false, scale: 130,
             game_name: true, hw_names: 1, place: 0, patch_notes: true, split: false, split_at: [1, 0, 0, 2, 2, 5], gap: 20, nudge_x: 0, nudge_y: 0, only_in_game: false,
             game_mode: 0, quiet_alerts: 2, quiet_drops: true, quiet_hold: true, desk_mode: 0, strip_parts: 7,
-            desk_summary: false, summary_secs: 60, summary_skip: true, peek_key: (0x0002 | 0x0001, 0x51), units_sup: false, temp_f: false, font_figures: false,
+            desk_summary: false, summary_secs: 60, summary_skip: true, peek_key: (0x0002 | 0x0001, 0x51), reset_key: (0, 0), units_sup: false, temp_f: false, font_figures: false,
             clk_why: true, ping_to: 0, ping_online: true, vrr_tip: true, credit_mark: true, hide_na: true, win_size: 1, hist_keep: 0, pace_on: false, pace_mins: 2, pace_spot: 6, pace_size: 1, vrr_min: 0, dash: true, set_log: false, set_seen: false, online_look: true, read_settings: true, nv_vsync: true, update_check: true, update_skip: String::new(),
             dash_on: METRICS.iter().map(|m| matches!(m.key, "fps" | "ft" | "low1" | "lat" | "gpu" | "gpu_t" | "gpu_hot" | "vram" | "gpu_pwr"
                 | "cpu" | "cpu_t" | "cpu_pwr" | "ram" | "sys_pwr" | "ping")).collect(),
@@ -493,6 +497,7 @@ impl Settings {
                 "cb_safe" => s.cb_safe = b,
                 "lat_from" => s.lat_from = n.unwrap_or(0).clamp(0, 2),
                 "anim_avg" => s.anim_avg = b,
+                "style_group" => s.style_group = n.unwrap_or(-1),
                 "avg_ses" => s.avg_ses = b,
                 "low1_ses" => s.low1_ses = b,
                 "low01_ses" => s.low01_ses = b,
@@ -610,6 +615,11 @@ impl Settings {
                 "show_on" => s.show_on = n.unwrap_or(0).clamp(0, 1),
                 "show_mon" => s.show_mon = n.unwrap_or(1).clamp(0, 8),
                 "show_size" => s.show_size = n.unwrap_or(1).clamp(0, 2),
+                "reset_key" => {
+                    if let Some((m, k)) = v.split_once(',') {
+                        s.reset_key = (m.trim().parse().unwrap_or(0), k.trim().parse().unwrap_or(0));
+                    }
+                }
                 "peek_key" => {
                     if let Some((m, k)) = v.split_once(',') {
                         s.peek_key = (m.trim().parse().unwrap_or(0), k.trim().parse().unwrap_or(0));
@@ -761,6 +771,7 @@ impl Settings {
         put("cb_safe", b(self.cb_safe).into());
         put("lat_from", self.lat_from.to_string());
         put("anim_avg", b(self.anim_avg).into());
+        put("style_group", self.style_group.to_string());
         put("avg_ses", b(self.avg_ses).into());
         put("low1_ses", b(self.low1_ses).into());
         put("low01_ses", b(self.low01_ses).into());
@@ -869,6 +880,7 @@ impl Settings {
         put("show_mon", self.show_mon.to_string());
         put("show_size", self.show_size.to_string());
         put("peek_key", format!("{},{}", self.peek_key.0, self.peek_key.1));
+        put("reset_key", format!("{},{}", self.reset_key.0, self.reset_key.1));
         put("hotkey", format!("{},{}", self.hotkey.0, self.hotkey.1));
         put("overlay", b(self.overlay).into());
         put("notify_popup", b(self.notify_popup).into());

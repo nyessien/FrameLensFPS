@@ -51,16 +51,35 @@ footer a{color:var(--mute)}
 <a href="index.html#install">Install</a>
 <a href="index.html#faq">FAQ</a>
 <a href="https://github.com/nyessien/FrameLensFPS">GitHub</a>
-<a class="btn" href="https://github.com/nyessien/FrameLensFPS/releases/latest/download/FrameLensFPSSetup.exe">Download 1.0.1</a>
+<a class="btn" href="https://github.com/nyessien/FrameLensFPS/releases/latest/download/FrameLensFPSSetup.exe">Download 1.0.3</a>
 </div>
 </nav>
 <header>
 <h1>Release notes</h1>
 <p class="lead">What changed in each version of FrameLens FPS, newest first. FrameLens updates itself: when a new version is out, UPDATE NOW appears in the app.</p>
-<div class="jump"><a href="#v1.0.1">1.0.1</a> <a href="#v1.0">1.0</a></div>
+<div class="jump"><a href="#v1.0.3">1.0.3</a> <a href="#v1.0.1">1.0.1</a> <a href="#v1.0">1.0</a></div>
 </header>
 <main>
-<article class="ver" id="v1.0.1"><h2>1.0.1<span class="tag">Latest</span></h2>
+<article class="ver" id="v1.0.3"><h2>1.0.3<span class="tag">Latest</span></h2>
+<p>New ways to start fresh, lows counted the same way as FrameView and CapFrameX, an FAQ on the website in 27 languages, a bug report form, and a careful check of the app&#x27;s maths. Read only like everything else in FrameLens: it never opens or touches a game.</p>
+<p>1% and 0.1% lows</p>
+<ul><li>The lows are now the average of the slowest 1% and 0.1% of frames, the way FrameView and CapFrameX count &quot;1% low&quot;. Before, they were the percentile (P1), which reads a little higher, so expect your lows to show lower than in 1.0.1. Your games haven&#x27;t changed, only the counting.</li><li>Live (30 S), SESSION, History and Benchmark all work the lows out in exactly the same way now.</li><li>SESSION lows stay accurate to a fraction of a frame per second at any frame rate, and long freezes count in full (they were treated as 200 ms at most).</li><li>History lows count every frame on screen, so with frame generation on they match what you saw live.</li><li>Each session saves its own true lows, used by the Now playing card, the summary and History.</li></ul>
+<p>Reset figures (Sensors, Frame timing)</p>
+<ul><li>A RESET FIGURES button starts Average FPS, 1% low and 0.1% low again from that moment, for looking at one part of a game. Each box shows &quot;since 14:37&quot;.</li><li>The × beside the time goes back to the whole session straight away. Nothing is lost: the whole session keeps counting alongside.</li><li>An optional hotkey (none set) in App settings, Hotkeys. The overlay shows &quot;Frame figures reset&quot; for two seconds.</li><li>History, the summary card and the session time always cover the whole session.</li></ul>
+<p>Reset numbers (History and Benchmark)</p>
+<ul><li>RESET NUMBERS clears a game&#x27;s recorded figures, or every game&#x27;s, so it can start fresh.</li><li>History keeps every session and your time in each game. Benchmark keeps the time spent benchmarking, and the stock comparison starts again from the next stock run.</li><li>It says what goes and what stays first, and UNDO brings everything back for a minute afterwards.</li></ul>
+<p>Older records</p>
+<ul><li>Sessions and runs recorded before 1.0.3 are kept exactly as they were. Their lows (and Benchmark&#x27;s stutters) were counted the older way, so History marks them &quot;older count&quot; and Benchmark shows them faint.</li><li>The stock and previous run comparisons only use runs counted the same way.</li></ul>
+<p>Help</p>
+<ul><li>App settings, About FrameLens has two new buttons:</li><li>FAQ opens the questions page in the language Windows uses.</li><li>REPORT A BUG opens a short form in your browser with your version, Windows and hardware filled in. Nothing is sent unless you press Submit, and no account is needed.</li><li>The FAQ is on the FrameLens website, in English and 26 other languages. The app itself is still in English.</li></ul>
+<p>Now playing card (Sensors)</p>
+<ul><li>While a game runs: this session&#x27;s average FPS and 1% low.</li><li>After it closes: the last game, when, how long, and its average and 1% low.</li><li>What&#x27;s new no longer sits on the Sensors tab.</li></ul>
+<p>Look and overlay</p>
+<ul><li>The style group you pick in the Look tab stays picked when you come back.</li><li>The CPU thread panel follows your overlay style, side by side too.</li><li>Overlay number colours follow the figure each box shows (30 S or SESSION).</li></ul>
+<p>Fixes</p>
+<ul><li>The Games tab could close the app when a game&#x27;s requirements were written in Japanese, Chinese or Korean. Fixed.</li><li>History times now use the clock change in force on each date, so they won&#x27;t move by an hour when the clocks change.</li><li>Benchmark stutters are counted the same way as the live counter, so a loading section no longer changes the count. Long runs add up frame times more precisely, and every stutter&#x27;s cause is counted.</li><li>&quot;i3&quot; to &quot;i9&quot; in a game&#x27;s requirements only count as an Intel CPU when they stand as their own word.</li><li>The before and after patch comparison in History uses each session&#x27;s own lows.</li><li>Unused code removed.</li></ul>
+</article>
+<article class="ver" id="v1.0.1"><h2>1.0.1</h2>
 <p>Average FPS, AMD Anti-Lag and direct Intel Arc readings, read only like everything else in FrameLens: it never opens or touches a game.</p>
 <p>Average FPS</p>
 <ul><li>A new Average FPS reading, on the Sensors tab, the overlay (AVG) and the Dashboard. Off until you tick it.</li><li>Choose 30 S (the last 30 seconds, the same frames as the lows) or SESSION (since the game started, the same figure as the summary card).</li><li>The 1% and 0.1% lows get the same two buttons. A small SES after a figure means it covers the whole session.</li><li>A new alert, Average FPS drops below (off to start with), using the 30 second average.</li></ul>

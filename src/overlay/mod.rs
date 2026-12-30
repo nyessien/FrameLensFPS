@@ -217,9 +217,10 @@ fn num(key: &str, s: &Snap) -> Option<f64> {
         "fps" => fs.map(|f| f.fps),
         "ft" => fs.map(|f| f.ft),
         // the last 30 seconds, or the whole session when chosen
-        "avg" => fs.and_then(|f| if crate::settings::ses_of("avg") { f.session_avg } else { f.avg }),
-        "low1" => fs.and_then(|f| if crate::settings::ses_of("low1") { f.session_low1 } else { f.low1 }),
-        "low01" => fs.and_then(|f| if crate::settings::ses_of("low01") { f.session_low01 } else { f.low01 }),
+        // (since RESET FIGURES, when pressed)
+        "avg" => fs.and_then(|f| if crate::settings::ses_of("avg") { f.shown_avg } else { f.avg }),
+        "low1" => fs.and_then(|f| if crate::settings::ses_of("low1") { f.shown_low1 } else { f.low1 }),
+        "low01" => fs.and_then(|f| if crate::settings::ses_of("low01") { f.shown_low01 } else { f.low01 }),
         "lat" => fs.and_then(|f| f.lat),
         "gpu" => r.gpu_util,
         "gpu_t" => r.gpu_temp,
@@ -1786,8 +1787,9 @@ fn popup_block(c: &Ctx, p: &Popup) -> Block {
     FIG_G.with(|v| v.set(100));
     let pad = c.px(9.0);
     let mut ops = Vec::new();
-    let cl = if p.level == 2 { RED } else { AMBER };
-    let cap = format!("{}{}", if p.level == 2 { "CRITICAL" } else { "WARNING" },
+    // level 0: a note from FrameLens itself (lime), not an alert
+    let cl = match p.level { 0 => 0xC6F432, 2 => RED, _ => AMBER };
+    let cap = format!("{}{}", match p.level { 0 => "FRAMELENS", 2 => "CRITICAL", _ => "WARNING" },
                       if p.hidden { " \u{b7} NOT ON YOUR OVERLAY" } else { "" });
     let x = pad + c.px(4.0);
     let (cw, _) = draw::measure(&cap, Face::OBold, c.px(10.0));
@@ -1797,7 +1799,7 @@ fn popup_block(c: &Ctx, p: &Popup) -> Block {
     ops.push(text_op(x, pad + c.px(14.0), tw, c.px(20.0), &p.title, Face::OBold, c.px(14.0), 0xE6EDF3, LEFT));
     ops.push(text_op(x + tw + c.px(8.0), pad + c.px(14.0), vw, c.px(20.0), &p.value, Face::OMono, c.px(14.0), cl, LEFT));
     Block { w: (x + tw + c.px(8.0) + vw).max(x + cw) + pad, h: c.px(34.0) + 2 * pad, ops,
-            panel: if p.level == 2 { 3 } else { 4 }, edge: cl, lvl: 0, aux: (0, 0) }
+            panel: match p.level { 0 => 1, 2 => 3, _ => 4 }, edge: cl, lvl: 0, aux: (0, 0) }
 }
 
 // Everything the overlay shows, as one picture.
@@ -2211,6 +2213,9 @@ fn compose_sel(st0: &Settings, s: &Snap, graph: Option<&Graph>, hist: &HashMap<&
 }
 
 thread_local! {
+    /// Making the CPU thread panel on its own (its own window): only that
+    /// panel, in the overlay's style.
+    static THR_ONLY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Where each panel and pop-up sits in the last picture made (x, y, w, h).
     static SHAPES: std::cell::RefCell<Vec<(i32, i32, i32, i32)>> = std::cell::RefCell::new(Vec::new());
     /// The panels with a glass pane behind them in the last picture made: the
@@ -2235,6 +2240,16 @@ fn compose_sel_at(st0: &Settings, s: &Snap, graph: Option<&Graph>, hist: &HashMa
     let _ = compact;
     let c = Ctx { k, st, s, graph, hist };
     let mut blocks: Vec<Block> = Vec::new();
+    // the CPU thread panel on its own: just that panel, in the style's panel
+    let thr_only = THR_ONLY.with(|v| v.get());
+    let pick: &dyn Fn(usize) -> bool = if thr_only { &|_| false } else { pick };
+    if thr_only {
+        // its own panel in the style's look (as the CPU section's would be)
+        let mut b = threads_block(&c, 0);
+        b.panel = theme_of_style(st.style_all).map_or(panel_of(st.style_all), |t| theme_panel(t, 2));
+        b.edge = if b.panel == 1 { st.accent() } else { 0 };
+        blocks.push(b);
+    }
     // where the frame time graph's panels and the game's name sit in the list
     let mut ftg_idx: Vec<usize> = Vec::new();
     let mut title_idx: Option<usize> = None;
@@ -2627,17 +2642,23 @@ fn threads_block_at(c: &Ctx, min_w: i32) -> Block {
     let title_h = c.px(18.0);
     // one column, all the way down; two only when one wouldn't fit the screen
     let scr_h = target_h(&settings::get()).max(480);
-    let cols = if THR_TWO.with(|v| v.get()) || n as i32 * row_h > scr_h * 55 / 100 { 2 } else { 1 };
-    let rows = if n == 0 { 0 } else { (n + cols - 1) / cols };
     let col_gap = c.px(16.0);
+    let cols = if THR_ONLY.with(|v| v.get()) && st.thr_across && n > 0 {
+        // on its own and across: as many columns as fit the screen
+        let scr_w = unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetSystemMetrics(0) }.max(640);
+        (((scr_w as f64 * 0.94) as i32 - 2 * pad + col_gap) / (item_w + col_gap)).max(1).min(n as i32) as usize
+    } else if THR_TWO.with(|v| v.get()) || n as i32 * row_h > scr_h * 55 / 100 { 2 } else { 1 };
+    let rows = if n == 0 { 0 } else { (n + cols - 1) / cols };
     let content = cols as i32 * item_w + (cols as i32 - 1) * col_gap;
     let w = (2 * pad + content).max(min_w);
     // the column sits in the middle of the panel
     let x0 = (w - content) / 2;
     let mut ops = vec![text_op(pad + c.px(4.0), pad, w - 2 * pad, title_h,
                                if n == 0 { "CPU THREADS \u{b7} WAITING" } else { "CPU THREADS" }, Face::OBold, head_px, HEAD, LEFT)];
+    let across = THR_ONLY.with(|v| v.get()) && st.thr_across;
     for (i, (clk, use_)) in th.iter().enumerate() {
-        let (col, r) = (i / rows.max(1), i % rows.max(1));
+        // across: fill each row left to right; down: each column top to bottom
+        let (col, r) = if across { (i % cols, i / cols) } else { (i / rows.max(1), i % rows.max(1)) };
         let x = x0 + col as i32 * (item_w + col_gap);
         let y = pad + title_h + r as i32 * row_h;
         ops.push(text_op(x, y, lab_w, row_h, &name(i), Face::OMedium, lab_px, DIM, LEFT));
@@ -3312,6 +3333,12 @@ fn take_snap(st: &Settings) -> Snap {
         pops.push(Popup { level: 2, title: "FPS drops below \u{b7} DEATH STRANDING DIRECTOR'S CUT".into(), value: "24".into(), hidden: false });
         pops.push(Popup { level: 2, title: "Latency \u{b7} DEATH STRANDING DIRECTOR'S CUT".into(), value: "113 ms".into(), hidden: true });
     }
+    // a short note for two seconds after RESET FIGURES
+    let reset = crate::frames::RESET_NOTE.load(Ordering::Relaxed);
+    let now_s = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    if reset > 0 && now_s.saturating_sub(reset) < 2 {
+        pops.push(Popup { level: 0, title: "Frame figures reset".into(), value: String::new(), hidden: false });
+    }
     Snap { r, fs, status, game, pops, levels, hw, at: Some(Instant::now()) }
 }
 
@@ -3501,7 +3528,7 @@ fn pace_k(st: &Settings) -> f64 {
 
 /// The CPU thread panel: every logical processor's clock and use, from
 /// Windows, in its own window at its own spot, one under another or across.
-fn draw_threads(st: &Settings, show: bool) {
+fn draw_threads(st: &Settings, show: bool, snap: &Snap, hist: &HashMap<&'static str, VecDeque<f32>>) {
     static LAST: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
     let h = THREADS_WIN.load(Ordering::Relaxed) as HWND;
     if h.is_null() {
@@ -3516,15 +3543,32 @@ fn draw_threads(st: &Settings, show: bool) {
             LAST.lock().unwrap().clear();
             return;
         }
-        // redraw only when something on it changed
-        let sig = format!("{:?}|{}|{}|{}|{}|{}", th.iter().map(|(c, u)| (c.round() as i64, u.round() as i64)).collect::<Vec<_>>(),
-                          st.thr_spot, st.thr_across, st.scale, st.gap, st.nudge_x * 10000 + st.nudge_y);
+        // redraw only when something on it changed (the style included)
+        let sig = format!("{:?}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}", th.iter().map(|(c, u)| (c.round() as i64, u.round() as i64)).collect::<Vec<_>>(),
+                          st.thr_spot, st.thr_across, st.scale, st.gap, st.nudge_x * 10000 + st.nudge_y,
+                          st.style_of(2), st.accent(), st.background, st.horizontal, st.combined_now());
         {
             let mut l = LAST.lock().unwrap();
             if *l == sig && IsWindowVisible(h) != 0 {
                 return;
             }
             *l = sig;
+        }
+        // in the overlay's own style (the CPU section's, when mixing by section)
+        let mut sc = st.clone();
+        sc.style_all = st.style_of(2);
+        sc.mix = false;
+        THR_ONLY.with(|v| v.set(true));
+        let made = compose_sel(&sc, snap, None, hist, &|_| false, false, false, st.thr_spot.clamp(0, 8));
+        THR_ONLY.with(|v| v.set(false));
+        if let Some(cv) = made {
+            let (x, y) = place_xy(st, st.thr_spot.clamp(0, 8), cv.w, cv.h);
+            draw::present_layered(h, &cv, x, y);
+            if IsWindowVisible(h) == 0 {
+                ShowWindow(h, SW_SHOWNOACTIVATE);
+            }
+            SetWindowPos(h, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            return;
         }
         let k = ov_k(st);
         let px = |v: f64| (v * k).round() as i32;
@@ -3730,7 +3774,7 @@ fn refresh_here(force: bool) {
     let show = view == View::Full;
     FULL_NOW.store(show, Ordering::Relaxed);
     draw_cause(&st);
-    draw_threads(&st, show && !st.combined_now());
+    draw_threads(&st, show && !st.combined_now(), &state.snap, &state.hist);
     if stale || force {
         pace_sample(&state.snap);
     }

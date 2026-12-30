@@ -53,6 +53,9 @@ pub struct Run {
     pub cv: f32,       // CPU voltage, V, average while a core is flat out
     pub gv: f32,       // GPU voltage, V, average while busy
     pub lsrc: String,  // where latency came from: "Reflex", "XeLL", "PresentMon" (field 30)
+    // 1.0.3 (field 31 "2"): lows counted as everywhere else, stutters judged
+    // the way the live counter judges them. Older runs' stutters can differ.
+    pub v2: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -274,9 +277,10 @@ pub fn tick() {
                 if r.cpu_max.map_or(false, |m| m >= 90.0) {
                     add(&mut b.ext.cv, r.cpu_v);
                 }
-                if let Some(c) = crate::clues::latest() {
-                    if c.unix_ms > b.ext.seen && c.unix_ms / 1000 >= b.start_unix {
-                        b.ext.seen = c.unix_ms;
+                // every stutter since the last look (two in one second count as two)
+                for c in crate::clues::since(b.ext.seen) {
+                    b.ext.seen = c.unix_ms;
+                    if c.unix_ms / 1000 >= b.start_unix {
                         b.ext.causes[(c.cause as usize).min(5)] += 1;
                     }
                 }
@@ -299,8 +303,8 @@ pub fn tick() {
             if b.live_calc.map_or(true, |t| t.elapsed() >= Duration::from_millis(500)) && b.shown.len() > 20 {
                 b.live_calc = Some(now);
                 let mut v = b.shown.clone();
-                v.sort_by(|x, y| x.partial_cmp(y).unwrap_or(std::cmp::Ordering::Equal));
-                b.live_low1 = 1000.0 / pct(&v, 0.99);
+                v.sort_by(|x, y| x.total_cmp(y));
+                b.live_low1 = crate::frames::low_sorted(&v, 1.0);
             }
             if b.until.map_or(false, |u| now >= u) {
                 finish(&mut b);
@@ -318,11 +322,39 @@ pub fn tick() {
     }
 }
 
-fn pct(sorted: &[f32], q: f64) -> f32 {
-    if sorted.is_empty() {
-        return f32::NAN;
+/// Stutters in a run, judged the way the live counter judges them: a frame on
+/// screen well over the average of the two seconds before it (at least 20
+/// frames in), at the Alerts sensitivity; a run of slow frames is one stutter.
+pub fn stutters(shown: &[f32]) -> f32 {
+    let cfg = crate::frames::STUT_CFG.load(std::sync::atomic::Ordering::Relaxed);
+    let (mult, add) = match cfg % 16 { 0 => (3.0f32, 15.0f32), 2 => (1.5, 6.0), _ => (2.0, 10.0) };
+    let mut recent: std::collections::VecDeque<f32> = std::collections::VecDeque::new();
+    let (mut sum, mut span) = (0.0f64, 0.0f64);
+    let (mut stut, mut prev) = (0.0f32, false);
+    for &v in shown {
+        if !(v.is_finite() && v > 0.0) {
+            continue;
+        }
+        if recent.len() >= 20 {
+            let avg = (sum / recent.len() as f64) as f32;
+            let hit = v > (avg * mult).max(avg + add);
+            if hit && !prev {
+                stut += 1.0;
+            }
+            prev = hit;
+        }
+        recent.push_back(v);
+        sum += v as f64;
+        span += v as f64;
+        // the two seconds before the next frame
+        while span > 2000.0 {
+            match recent.pop_front() {
+                Some(o) => { sum -= o as f64; span -= o as f64; }
+                None => break,
+            }
+        }
     }
-    sorted[(((sorted.len() - 1) as f64) * q).round() as usize]
+    stut
 }
 
 fn finish(b: &mut Bench) {
@@ -333,27 +365,13 @@ fn finish(b: &mut Bench) {
         b.phase = Phase::Idle;
         return;
     }
-    s.sort_by(|x, y| x.partial_cmp(y).unwrap_or(std::cmp::Ordering::Equal));
-    let sum: f32 = b.shown.iter().sum();
-    let ms = sum / b.shown.len() as f32;
-    // stutters: gaps between frames on screen well over the usual (with frame
-    // generation too, as a real hitch always leaves a gap); a run of slow
-    // frames is one stutter, the same way the live counter judges them
-    let med = pct(&s, 0.5);
-    // the same sensitivity as the live warning (Alerts: gentle, normal, strict)
-    let cfg = crate::frames::STUT_CFG.load(std::sync::atomic::Ordering::Relaxed);
-    let (mult, add) = match cfg % 16 { 0 => (3.0, 15.0), 2 => (1.5, 6.0), _ => (2.0, 10.0) };
-    let lim = (med * mult).max(med + add);
-    let mut stut = 0.0f32;
-    let mut prev = false;
-    for &v in &b.shown {
-        let hit = v > lim;
-        if hit && !prev {
-            stut += 1.0;
-        }
-        prev = hit;
-    }
-    let real_avg = if b.real.is_empty() { f32::NAN } else { 1000.0 * b.real.len() as f32 / b.real.iter().sum::<f32>() };
+    s.sort_by(|x, y| x.total_cmp(y));
+    // added up in double precision: a long run is hundreds of thousands of frames
+    let sum: f64 = b.shown.iter().map(|v| *v as f64).sum();
+    let ms = (sum / b.shown.len() as f64) as f32;
+    let stut = stutters(&b.shown);
+    let real_sum: f64 = b.real.iter().map(|v| *v as f64).sum();
+    let real_avg = if b.real.is_empty() || real_sum <= 0.0 { f32::NAN } else { (1000.0 * b.real.len() as f64 / real_sum) as f32 };
     let hw = crate::sensors::hardware().lock().unwrap().clone();
     let run = Run {
         start: b.start_unix,
@@ -363,9 +381,9 @@ fn finish(b: &mut Bench) {
         secs,
         avg: 1000.0 / ms,
         real: real_avg,
-        low1: 1000.0 / pct(&s, 0.99),
-        low01: 1000.0 / pct(&s, 0.999),
-        p99: pct(&s, 0.99),
+        low1: crate::frames::low_sorted(&s, 1.0),
+        low01: crate::frames::low_sorted(&s, 0.1),
+        p99: s[s.len() - crate::frames::low_k(s.len(), 1.0)],
         ms,
         stut,
         lat: if b.lat.is_empty() { f32::NAN } else { b.lat.iter().sum::<f32>() / b.lat.len() as f32 },
@@ -392,10 +410,12 @@ fn finish(b: &mut Bench) {
             if used > 1 { "mixed".to_string() }
             else { crate::history::src_name((1..4).max_by_key(|&i| b.ext.lsrc[i]).filter(|&i| b.ext.lsrc[i] > 0).unwrap_or(0) as u8).to_string() }
         },
+        v2: true,
     };
     let old = runs(&b.key);
-    b.prev = old.iter().filter(|r| r.label == run.label).last().cloned();
-    let st: Vec<&Run> = old.iter().filter(|r| r.label == run.label && r.tune == "STOCK").collect();
+    b.prev = old.iter().filter(|r| r.label == run.label && r.v2).last().cloned();
+    // stock runs counted the same way only (1.0.3 on)
+    let st: Vec<&Run> = old.iter().filter(|r| r.label == run.label && r.tune == "STOCK" && r.v2).collect();
     b.stock = (!st.is_empty()).then(|| (st.iter().map(|r| r.avg).sum::<f32>() / st.len() as f32,
                                          st.iter().map(|r| r.low1).sum::<f32>() / st.len() as f32));
     save(&run, &b.shown, &b.real);
@@ -423,12 +443,12 @@ fn save(r: &Run, shown: &[f32], real: &[f32]) {
     let _ = fs::create_dir_all(&d);
     let clean = |s: &str| s.replace(['|', '\n', '\r'], " ");
     let causes = r.causes.iter().map(|c| c.to_string()).collect::<Vec<_>>().join(",");
-    let line = format!("R|{}|{}|{}|{}|{:.1}|{}|{}|{}|{}|{}|{}|{:.0}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
+    let line = format!("R|{}|{}|{}|{}|{:.1}|{}|{}|{}|{}|{}|{}|{:.0}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
                        r.start, clean(&r.key), clean(&r.title), clean(&r.label), r.secs, f(r.avg, 1), f(r.real, 1), f(r.low1, 1),
                        f(r.low01, 1), f(r.p99, 2), f(r.ms, 2), r.stut, f(r.lat, 1), f(r.bound, 0), f(r.power, 0), f(r.gpu_t, 0),
                        f(r.cpu_t, 0), clean(&r.driver), if r.fg { 1 } else { 0 },
                        f(r.held, 0), f(r.hot, 0), f(r.ping, 0), f(r.above, 0), causes,
-                       clean(&r.tune), f(r.gclk, 0), f(r.cpw, 0), f(r.cv, 3), f(r.gv, 3), clean(&r.lsrc));
+                       clean(&r.tune), f(r.gclk, 0), f(r.cpw, 0), f(r.cv, 3), f(r.gv, 3), clean(&r.lsrc), if r.v2 { "2" } else { "" });
     if let Ok(mut fh) = OpenOptions::new().create(true).append(true).open(d.join(format!("{}.txt", r.key))) {
         let _ = writeln!(fh, "{line}");
     }
@@ -490,8 +510,24 @@ pub fn runs(key: &str) -> Vec<Run> {
             cv: num(p.get(28)),
             gv: num(p.get(29)),
             lsrc: p.get(30).map_or(String::new(), |v| v.trim().to_string()),
+            v2: p.get(31).map_or(false, |v| v.trim() == "2"),
         })
     }).collect()
+}
+
+/// What RESET NUMBERS kept of a game's cleared runs: (seconds, runs, title,
+/// last run). None when nothing was cleared.
+pub fn cleared(key: &str) -> Option<(f64, u64, String, i64)> {
+    let t = fs::read_to_string(dir()?.join(format!("{key}.txt"))).ok()?;
+    let l = t.lines().filter(|l| l.starts_with("T|")).last()?;
+    let p: Vec<&str> = l.split('|').collect();
+    Some((p.get(1)?.parse().ok()?, p.get(2).and_then(|v| v.parse().ok()).unwrap_or(0),
+          p.get(3).map_or(String::new(), |v| v.to_string()), p.get(4).and_then(|v| v.parse().ok()).unwrap_or(0)))
+}
+
+/// All the time spent benchmarking a game, cleared runs included (seconds).
+pub fn total_secs(key: &str) -> f64 {
+    cleared(key).map_or(0.0, |c| c.0) + runs(key).iter().map(|r| r.secs as f64).filter(|s| s.is_finite()).sum::<f64>()
 }
 
 /// Games with saved runs: (key, title, runs), newest first.
@@ -505,6 +541,9 @@ pub fn games() -> Vec<(String, String, usize, i64)> {
                     let r = runs(k);
                     if let Some(l) = r.last() {
                         out.push((k.to_string(), l.title.clone(), r.len(), l.start));
+                    } else if let Some(t) = cleared(k) {
+                        // its runs cleared (RESET NUMBERS): still listed, with its time
+                        out.push((k.to_string(), t.2, 0, t.3));
                     }
                 }
             }
@@ -653,5 +692,23 @@ pub fn picture(k: f64, mon: (i32, i32, i32, i32), overlay_rect: Option<(i32, i32
             let _ = overlay_rect;
             Some((cv, centre_x(w), mt + gap))
         }
+    }
+}
+
+#[cfg(test)]
+mod stutter_tests {
+    #[test]
+    fn stutters_like_the_live_counter() {
+        // steady 7 ms with two hitches of 60 ms (one is two frames long): 2 stutters
+        let mut v = vec![7.0f32; 500];
+        v[300] = 60.0;
+        v[400] = 60.0;
+        v[401] = 60.0;
+        assert_eq!(super::stutters(&v), 2.0);
+        // a loading part, then play: judged against the two seconds before, not
+        // the whole run's middle frame
+        let mut w = vec![40.0f32; 200];
+        w.extend(vec![7.0f32; 600]);
+        assert_eq!(super::stutters(&w), 0.0);
     }
 }

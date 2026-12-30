@@ -69,6 +69,18 @@ pub fn take() -> Vec<Cause> {
     std::mem::take(&mut *found().lock().unwrap())
 }
 
+/// The last few dozen stutters with their causes, oldest first, for anything
+/// that looks now and then (a benchmark run) without taking them from History.
+fn recent() -> &'static Mutex<VecDeque<Cause>> {
+    static R: OnceLock<Mutex<VecDeque<Cause>>> = OnceLock::new();
+    R.get_or_init(|| Mutex::new(VecDeque::new()))
+}
+
+/// Stutters given a cause after a time (Unix ms), oldest first.
+pub fn since(unix_ms: i64) -> Vec<Cause> {
+    recent().lock().unwrap().iter().filter(|c| c.unix_ms > unix_ms).cloned().collect()
+}
+
 /// The latest stutter with its cause (for the note beside the overlay).
 pub fn latest() -> Option<Cause> {
     last().lock().unwrap().clone()
@@ -121,6 +133,13 @@ fn run() {
             let mut f = found().lock().unwrap();
             if f.len() < 500 {
                 f.push(c.clone());
+            }
+            {
+                let mut r = recent().lock().unwrap();
+                if r.len() >= 64 {
+                    r.pop_front();
+                }
+                r.push_back(c.clone());
             }
             *last().lock().unwrap() = Some(c);
         }

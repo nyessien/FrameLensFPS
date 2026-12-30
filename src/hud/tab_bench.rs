@@ -21,15 +21,28 @@ pub(super) fn tab_bench(p: &mut P, st: &Settings, ed: &Editing) {
         p.game_backdrop(348.0, 104.0, 1220.0, 68.0, k);
     }
     p.text(348.0, 112.0, 560.0, 34.0, &title, Face::Bold, 25.0, TEXT, LEFT);
-    let sub = format!("{} run{} saved \u{b7} every frame kept \u{b7} Ctrl + Shift + B starts and stops a run", runs.len(), if runs.len() == 1 { "" } else { "s" });
-    p.text(348.0, 146.0, 560.0, 18.0, &sub, Face::Medium, 12.5, MUTED, LEFT);
+    // the time spent benchmarking, cleared runs included
+    let total = key.as_deref().map_or(0.0, crate::bench::total_secs);
+    let sub = if total > 0.0 && key.as_deref().and_then(crate::bench::cleared).is_some() {
+        format!("{} run{} saved \u{b7} {} benchmarked in all \u{b7} Ctrl + Shift + B starts and stops a run", runs.len(),
+                if runs.len() == 1 { "" } else { "s" }, history::played(total as f32))
+    } else {
+        format!("{} run{} saved \u{b7} every frame kept \u{b7} Ctrl + Shift + B starts and stops a run", runs.len(), if runs.len() == 1 { "" } else { "s" })
+    };
+    let nn = crate::numbers::armed(crate::numbers::BENCH) || crate::numbers::done_line(crate::numbers::BENCH).is_some();
+    p.text(348.0, 146.0, if nn { 1220.0 - 790.0 } else { 560.0 }, 18.0, &sub, Face::Medium, 12.5, MUTED, LEFT);
     // start, stop, three runs, the folder
     let mut bx = 1568.0;
     let running = phase != crate::bench::Phase::Idle;
+    // while choosing this game or all for RESET NUMBERS, picture and folder make room
+    let choosing = crate::bench::Phase::Idle == phase && crate::numbers::armed(crate::numbers::BENCH);
     for (lab, act, on) in [("SAVE PICTURE", Act::BenchImage, false),
                            ("OPEN FOLDER", Act::BenchFolder, false),
                            ("RUN 3 TIMES", Act::BenchStart(3), false),
                            (if running { "STOP" } else { "START RUN" }, if running { Act::BenchStop } else { Act::BenchStart(1) }, true)] {
+        if choosing && matches!(lab, "SAVE PICTURE" | "OPEN FOLDER") {
+            continue;
+        }
         let bw = p.width(lab, Face::Semi, 11.5) + 24.0;
         bx -= bw;
         // what can't be done right now is greyed, with the reason on a click
@@ -47,8 +60,13 @@ pub(super) fn tab_bench(p: &mut P, st: &Settings, ed: &Editing) {
         }
         bx -= 6.0;
     }
+    // RESET NUMBERS (not while a run records)
+    let numbers_note = if running { false } else {
+        numbers_controls(p, crate::numbers::BENCH, key.as_deref(), bx, 116.0, 30.0, 150.0, 1568.0);
+        crate::numbers::armed(crate::numbers::BENCH) || crate::numbers::done_line(crate::numbers::BENCH).is_some()
+    };
     let note = crate::bench::note();
-    if !note.is_empty() {
+    if !note.is_empty() && !numbers_note {
         p.text(900.0, 150.0, 668.0, 16.0, &note, Face::Medium, 11.5, 0x7EE787, RIGHT);
     }
     // the run's settings, on one row: how long, and this game's label
@@ -342,7 +360,10 @@ pub(super) fn tab_bench(p: &mut P, st: &Settings, ed: &Editing) {
         p.text(xx, ty, ww, 28.0, l, Face::Semi, 10.5, FAINT, al);
     }
     let full = BENCH_FULL.lock().unwrap().map_or(false, |t| t.elapsed().as_secs_f64() < 4.0);
-    let hint = if full { "6 runs at most: untick one first".to_string() } else { format!("{} of {} ticked", picks.len(), BENCH_MAX) };
+    // runs from before 1.0.3 show their lows and stutters faint: counted another way
+    let hint = if full { "6 runs at most: untick one first".to_string() }
+        else if runs.iter().any(|r| !r.v2) { format!("{} of {} \u{b7} faint: older count", picks.len(), BENCH_MAX) }
+        else { format!("{} of {} ticked", picks.len(), BENCH_MAX) };
     p.text(tx + 230.0, ty, 150.0, 28.0, &hint, Face::Medium, 10.5, if full { AMBER } else { FAINT }, LEFT);
     p.fill(tx, ty + 28.0, tw, 1.0, LINE);
     // four at a time; the wheel scrolls (ticked runs stay ticked out of view)
@@ -365,10 +386,11 @@ pub(super) fn tab_bench(p: &mut P, st: &Settings, ed: &Editing) {
             (format!("{} {}", history::short_day(r.start), history::clock(r.start)), TEXT),
             (r.label.clone(), TEXT),
             (num_or(r.avg, 0), 0x7EE787),
-            (num_or(r.low1, 0), AMBER),
-            (num_or(r.low01, 0), RED),
+            (num_or(r.low1, 0), if r.v2 { AMBER } else { FAINT }),
+            (num_or(r.low01, 0), if r.v2 { RED } else { FAINT }),
             (num_or(r.ms, 1), TEXT),
-            (num_or(r.stut, 0), TEXT),
+            // counted before 1.0.3: judged another way, so marked
+            (num_or(r.stut, 0), if r.v2 { TEXT } else { FAINT }),
             (if r.tune.is_empty() { "\u{2013}".to_string() } else { r.tune.clone() }, if r.tune == "STOCK" || r.tune.is_empty() { FAINT } else { 0xFF8A65 }),
         ];
         for (j, (t, c)) in cells.iter().enumerate() {

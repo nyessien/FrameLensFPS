@@ -20,9 +20,6 @@ pub struct Net {
     pub ping: Option<f64>,
     pub jitter: Option<f64>,
     pub loss: Option<f64>,
-    /// Where the pings go, in words ("game server 185.40.64.69").
-    #[allow(dead_code)]
-    pub to: String,
     /// The game looks connected online (best guess from its connections).
     pub online: bool,
 }
@@ -212,7 +209,7 @@ fn run() {
             }
             target = Some(pick);
         }
-        let Some((addr, label)) = target.clone() else {
+        let Some((addr, _)) = target.clone() else {
             looked = None;
             std::thread::sleep(Duration::from_millis(500));
             continue;
@@ -236,7 +233,7 @@ fn run() {
         let jit: Vec<f64> = ok.iter().rev().take(20).cloned().collect();
         let jitter = (jit.len() >= 3).then(|| jit.windows(2).map(|w| (w[0] - w[1]).abs()).sum::<f64>() / (jit.len() - 1) as f64);
         let loss = (rtts.len() >= 10).then(|| rtts.iter().filter(|v| v.is_none()).count() as f64 / rtts.len() as f64 * 100.0);
-        *NOW.lock().unwrap() = Some(Net { ping: ping_ms, jitter, loss, to: label, online });
+        *NOW.lock().unwrap() = Some(Net { ping: ping_ms, jitter, loss, online });
         // twice a second
         let spent = t0.elapsed();
         if spent < Duration::from_millis(500) {

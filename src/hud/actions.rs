@@ -17,7 +17,6 @@ pub(super) fn run_act_on(act: Act) {
         }
         Act::Tab(t) => {
             UI.with(|u| u.borrow_mut().wy = 0);
-            *LOOK_GROUP.lock().unwrap() = None;
             BENCH_BIG.store(false, std::sync::atomic::Ordering::Relaxed);
             LOOK_BIG.store(false, std::sync::atomic::Ordering::Relaxed);
             // the old Alerts and Sources tabs are App settings pages now
@@ -164,7 +163,7 @@ pub(super) fn run_act_on(act: Act) {
         Act::RealFps => settings::update(|s| s.real_fps = !s.real_fps),
         Act::EdgeLines(m) => settings::update(|s| s.edge_lines = m),
         Act::Mix(b) => settings::update(|s| s.mix = b),
-        Act::StyleGroup(i) => *LOOK_GROUP.lock().unwrap() = Some(i),
+        Act::StyleGroup(i) => settings::update(|s| s.style_group = i as i32),
         Act::StyleAll(v) => settings::update(|s| {
             s.style_all = v;
             s.mix = false;
@@ -251,6 +250,18 @@ pub(super) fn run_act_on(act: Act) {
         Act::StripPart(b) => settings::update(|s| s.strip_parts ^= b),
         Act::DeskSummary => settings::update(|s| s.desk_summary = !s.desk_summary),
         Act::SummarySkip => settings::update(|s| s.summary_skip = !s.summary_skip),
+        Act::ResetFigures => {
+            crate::frames::reset_figures();
+            crate::overlay::refresh(true);
+        }
+        Act::ClearReset => {
+            crate::frames::clear_reset();
+            crate::overlay::refresh(true);
+        }
+        Act::EditReset => {
+            HK_NOTE.lock().unwrap().clear();
+            UI.with(|u| u.borrow_mut().edit = Editing::ResetKey)
+        }
         Act::EditPeek => {
             HK_NOTE.lock().unwrap().clear();
             UI.with(|u| u.borrow_mut().edit = Editing::PeekKey)
@@ -602,6 +613,8 @@ pub(super) fn run_act_on(act: Act) {
         }
         Act::SetLogReport => report_game(&crate::upmode::last_log().map(|g| g.0).unwrap_or_else(|| "a game".into())),
         Act::ReportGame(g) => report_game(&g),
+        Act::ReportBug => report_bug(),
+        Act::OpenFaq => open_faq(),
         Act::SetSeen => settings::update(|s| s.set_seen = true),
         Act::OnlineYes(k) => crate::online::answer(&k, true),
         Act::OnlineNo(k) => crate::online::answer(&k, false),
@@ -860,6 +873,14 @@ pub(super) fn run_act_on(act: Act) {
                 }
             }
         }
+        Act::NumArm(w) => crate::numbers::arm(w),
+        Act::NumReset(w, k) => {
+            crate::numbers::reset(w, k.as_deref());
+            if w == crate::numbers::HIST {
+                history::view().lock().unwrap().sess = None;
+            }
+        }
+        Act::NumUndo(w) => crate::numbers::undo(w),
         Act::HistDelete => {
             let key = current_hist_key();
             let mut v = history::view().lock().unwrap();

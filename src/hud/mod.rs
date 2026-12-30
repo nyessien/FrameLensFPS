@@ -79,6 +79,7 @@ const WM_TRAY: u32 = WM_APP + 1;
 const HOTKEY_ID: i32 = 1;
 const BENCH_HOTKEY: i32 = 2;
 const PEEK_HOTKEY: i32 = 4;
+const RESET_HOTKEY: i32 = 6;
 const PEEK_TIMER: usize = 12;
 const ANIM_TIMER: usize = 14;
 const TIMER_ID: usize = 3;
@@ -244,10 +245,15 @@ enum Act {
     UpdateCheck,       // looking for a newer FrameLens on or off
     UpdateGet,         // open the download page for the newer version
     UpdateLater,       // not this version
-    ReportGame(String), // a GitHub issue for a game's settings recipe
+    ReportGame(String),
+    ReportBug,
+    OpenFaq, // a GitHub issue for a game's settings recipe
     HistPreset(String, i64),
     HistExport,
     HistDelete,
+    NumArm(u8),                    // RESET NUMBERS: first click (History or Benchmark)
+    NumReset(u8, Option<String>),  // this game's (key) or every game's
+    NumUndo(u8),
     PatchNotes,
     ProfDelete(String),
     ApplyOpen(Option<String>), // open the game list (with this game ticked)
@@ -303,6 +309,9 @@ enum Act {
     ShowUnavail(&'static str),
     /// a group's tick on Sensors: all of its readings on or off
     GroupTick(&'static str),
+    ResetFigures,
+    EditReset,
+    ClearReset,              // back to the whole session after a reset               // Hotkeys: choose the reset figures key            // the Frame card: Average FPS and the lows start again from now
     ResetOrder(&'static str), // Sensors: a card's boxes back in their own order
     TempF(bool),             // temperatures in °F (else °C)
     TourGo(u8),              // the welcome (0), a tour step (1 to 7), or closed (TOUR_OFF)
@@ -328,6 +337,7 @@ enum Editing {
     Limit(usize, bool, String),
     Hotkey,
     PeekKey,
+    ResetKey,
     Ignore(String),
     Label(String),
     BenchSearch(String),
@@ -676,6 +686,10 @@ struct Now {
 
 /// The game running now: its name and exe (empty when none).
 fn now_playing() -> Now {
+    // testing: FLFPS_NO_GAME=1 shows the card as with no game running
+    if crate::testenv("FLFPS_NO_GAME").is_ok() {
+        return Now { game: String::new(), exe: String::new() };
+    }
     let (fs, _, _) = crate::frames::current(0.0);
     match fs {
         Some(f) => Now { game: crate::game_title(f.pid, &f.exe), exe: f.exe.clone() },
@@ -945,7 +959,6 @@ fn readable(px: f64) -> f64 {
 }
 
 /// The Look tab's open group of styles (None: the group of the style in use).
-static LOOK_GROUP: std::sync::Mutex<Option<usize>> = std::sync::Mutex::new(None);
 
 
 fn mini_style(p: &mut P, x: f64, y: f64, w: f64, h: f64, s: usize) {
@@ -1199,6 +1212,8 @@ const WHATS_NEW: [&str; 3] = [
 
 /// Getting started (a new install, until done or closed) or What's new (after
 /// an update, once), at the right of the now playing card. True when shown.
+const NEWS_ON_SENSORS: bool = false;
+
 fn first_steps(p: &mut P, x: f64, y: f64, w: f64) -> bool {
     let st = settings::get_normal();
     let hk = hotkey_text(st.hotkey);
@@ -1232,7 +1247,9 @@ fn first_steps(p: &mut P, x: f64, y: f64, w: f64) -> bool {
         }
         return true;
     }
-    if st.welcome_seen && st.seen_version != crate::VERSION && !WHATS_NEW.is_empty() {
+    // What's new is off the Sensors tab for now (its new place is still to be
+    // decided); the list and the code stay for then
+    if NEWS_ON_SENSORS && st.welcome_seen && st.seen_version != crate::VERSION && !WHATS_NEW.is_empty() {
         p.text(x, y, w - 24.0, 14.0, &format!("WHAT'S NEW IN {}", crate::VERSION), Face::Bold, 10.0, lime(), LEFT);
         p.text(x + w - 18.0, y - 3.0, 18.0, 18.0, "\u{d7}", Face::Bold, 15.0, MUTED, CENTRE);
         p.hit(x + w - 22.0, y - 4.0, 24.0, 20.0, Act::NewsClose);
@@ -2375,6 +2392,35 @@ fn run_act(act: Act) {
 
 
 /// The game the History tab is showing.
+/// RESET NUMBERS in a tab's header: the button, then THIS GAME / ALL GAMES
+/// once armed. Buttons go leftwards from bx; returns where they end. What
+/// goes and stays (or the done line with UNDO) is written right-aligned on
+/// the line at note_y, ending at right.
+fn numbers_controls(p: &mut P, which: u8, key: Option<&str>, mut bx: f64, y: f64, h: f64, note_y: f64, right: f64) -> f64 {
+    let armed = crate::numbers::armed(which);
+    let lab = if armed { "CANCEL" } else { "RESET NUMBERS" };
+    let bw = p.width(lab, Face::Semi, 11.5) + 22.0;
+    bx -= bw;
+    p.button(bx, y, bw, h, lab, false, 11.5, Act::NumArm(which));
+    if armed {
+        for (l, k) in [("ALL GAMES", None), ("THIS GAME", key.map(|k| k.to_string()))] {
+            if l == "THIS GAME" && k.is_none() {
+                continue;
+            }
+            let w = p.width(l, Face::Semi, 11.5) + 22.0;
+            bx -= w + 4.0;
+            p.button(bx, y, w, h, l, false, 11.5, Act::NumReset(which, k));
+            p.border(bx, y, w, h, AMBER);
+        }
+        p.text(right - 760.0, note_y, 760.0, 16.0, crate::numbers::explain(which), Face::Medium, 11.5, AMBER, RIGHT);
+    } else if let Some(t) = crate::numbers::done_line(which) {
+        let uw = p.width("UNDO", Face::Semi, 10.5) + 18.0;
+        p.button(right - uw, note_y - 2.0, uw, 20.0, "UNDO", false, 10.5, Act::NumUndo(which));
+        p.text(right - uw - 708.0, note_y, 700.0, 16.0, &t, Face::Medium, 11.5, C_OK, RIGHT);
+    }
+    bx
+}
+
 fn current_hist_key() -> Option<String> {
     let games = history::games();
     let v = history::view().lock().unwrap().game.clone();
@@ -2382,20 +2428,23 @@ fn current_hist_key() -> Option<String> {
 }
 
 /// Keys another app already holds: show / hide, peek, benchmark.
-static HK_TAKEN: [std::sync::atomic::AtomicBool; 3] = [const { std::sync::atomic::AtomicBool::new(false) }; 3];
+static HK_TAKEN: [std::sync::atomic::AtomicBool; 4] = [const { std::sync::atomic::AtomicBool::new(false) }; 4];
 /// Why the key just pressed wasn't taken (shown beside the key while choosing).
 static HK_NOTE: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
 
 /// Why a key can't be a hotkey: a lone key (Windows would take it from the
 /// game), or one already used by another FrameLens key.
-fn hotkey_refused(key: (u32, u32), peek: bool) -> Option<&'static str> {
+fn hotkey_refused(key: (u32, u32), which: u8) -> Option<&'static str> {
     let st = settings::get_normal();
     let fkey = (0x70..=0x87).contains(&key.1);
-    let other = if peek { st.hotkey } else { st.peek_key };
+    // the other FrameLens keys (0 show / hide, 1 peek, 2 reset figures)
+    let others = [(0u8, st.hotkey, "That's the show / hide key"), (1, st.peek_key, "That's the peek key"),
+                  (2, st.reset_key, "That's the reset figures key")];
+    let clash = others.iter().find(|(w, k, _)| *w != which && k.1 != 0 && *k == key);
     if key.0 == 0 && !fkey {
         Some("Add Ctrl, Shift or Alt: a single key would stop working in games")
-    } else if other.1 != 0 && key == other {
-        Some(if peek { "That's the show / hide key" } else { "That's the peek key" })
+    } else if let Some((_, _, why)) = clash {
+        Some(why)
     } else if key == (0x0002 | 0x0004, 0x42) {
         Some("Ctrl + Shift + B starts and stops benchmarks")
     } else {
@@ -2427,6 +2476,9 @@ fn register_hotkey(h: HWND) {
     if lone(st.peek_key) {
         st.peek_key = (0, 0);
     }
+    if lone(st.reset_key) {
+        st.reset_key = (0, 0);
+    }
     unsafe {
         UnregisterHotKey(h, HOTKEY_ID);
         taken(0, st.hotkey.1 != 0 && RegisterHotKey(h, HOTKEY_ID, st.hotkey.0 | 0x4000, st.hotkey.1) == 0);
@@ -2436,7 +2488,10 @@ fn register_hotkey(h: HWND) {
         // Ctrl + Shift + B starts and stops a benchmark run
         UnregisterHotKey(h, BENCH_HOTKEY);
         taken(2, RegisterHotKey(h, BENCH_HOTKEY, MOD_CONTROL | MOD_SHIFT | 0x4000, 0x42) == 0);
-        for (i, n) in ["show / hide", "peek", "benchmark"].iter().enumerate() {
+        // the reset figures key (none to start with)
+        UnregisterHotKey(h, RESET_HOTKEY);
+        taken(3, st.reset_key.1 != 0 && RegisterHotKey(h, RESET_HOTKEY, st.reset_key.0 | 0x4000, st.reset_key.1) == 0);
+        for (i, n) in ["show / hide", "peek", "benchmark", "reset figures"].iter().enumerate() {
             if HK_TAKEN[i].load(std::sync::atomic::Ordering::Relaxed) {
                 crate::log(&format!("the {n} key is taken by another app"));
             }
@@ -2885,14 +2940,15 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 return 0;
             }
             match editing {
-                Editing::Hotkey | Editing::PeekKey => {
-                    let peek = editing == Editing::PeekKey;
+                Editing::Hotkey | Editing::PeekKey | Editing::ResetKey => {
+                    let which: u8 = match editing { Editing::PeekKey => 1, Editing::ResetKey => 2, _ => 0 };
+                    let set = |s: &mut settings::Settings, k: (u32, u32)| match which { 1 => s.peek_key = k, 2 => s.reset_key = k, _ => s.hotkey = k };
                     if vk == VK_ESCAPE as u32 {
                         HK_NOTE.lock().unwrap().clear();
                         UI.with(|u| u.borrow_mut().edit = Editing::None);
                     } else if vk == VK_BACK as u32 {
                         HK_NOTE.lock().unwrap().clear();
-                        settings::update(|s| if peek { s.peek_key = (0, 0) } else { s.hotkey = (0, 0) });
+                        settings::update(|s| set(s, (0, 0)));
                         UI.with(|u| u.borrow_mut().edit = Editing::None);
                         register_hotkey(h);
                     } else if ![VK_CONTROL, VK_SHIFT, VK_MENU, VK_LWIN, VK_RWIN, VK_LCONTROL, VK_RCONTROL, VK_LSHIFT,
@@ -2911,12 +2967,12 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                         if down(VK_LWIN) || down(VK_RWIN) {
                             m |= 0x0008;
                         }
-                        if let Some(why) = hotkey_refused((m, vk), peek) {
+                        if let Some(why) = hotkey_refused((m, vk), which) {
                             // keep choosing, and say why
                             *HK_NOTE.lock().unwrap() = why.to_string();
                         } else {
                             HK_NOTE.lock().unwrap().clear();
-                            settings::update(|s| if peek { s.peek_key = (m, vk) } else { s.hotkey = (m, vk) });
+                            settings::update(|s| set(s, (m, vk)));
                             UI.with(|u| u.borrow_mut().edit = Editing::None);
                             register_hotkey(h);
                         }
@@ -2938,6 +2994,10 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
         WM_HOTKEY => {
             if wp as i32 == HOTKEY_ID {
                 settings::update(|s| { s.overlay = !s.overlay; s.used_hotkey = true; });
+                redraw();
+            } else if wp as i32 == RESET_HOTKEY {
+                crate::frames::reset_figures();
+                crate::overlay::refresh(true);
                 redraw();
             } else if wp as i32 == BENCH_HOTKEY {
                 crate::bench::toggle();
@@ -3307,9 +3367,9 @@ struct Change {
 }
 
 fn before_after(sel: &[&history::Sess], i: usize) -> String {
-    let before: Vec<history::Minute> = sel[i.saturating_sub(3)..i].iter().flat_map(|s| s.mins.iter().cloned()).collect();
-    let after: Vec<history::Minute> = sel[i..(i + 3).min(sel.len())].iter().flat_map(|s| s.mins.iter().cloned()).collect();
-    let (sb, sa) = (history::sum(&before), history::sum(&after));
+    // three sessions each side, each with its own lows, weighted by length
+    let side = |r: &[&history::Sess]| history::merge(r.iter().map(|s| s.sum()).collect::<Vec<_>>().iter());
+    let (sb, sa) = (side(&sel[i.saturating_sub(3)..i]), side(&sel[i..(i + 3).min(sel.len())]));
     // stutters only when both sides were counted the 1.39 way
     let st = if sb.stut_h.is_finite() && sa.stut_h.is_finite() {
         format!(", stutters {} \u{2192} {} an hour", num_or(sb.stut_h, 1), num_or(sa.stut_h, 1))
@@ -4208,6 +4268,60 @@ fn report_game(game: &str) {
     }
 }
 
+/// The bug report form (Google Forms), filled in with what FrameLens knows
+/// about this PC so the person doesn't have to look it up. It opens in the
+/// browser; nothing is sent unless they press Submit there.
+const BUG_FORM: &str = "https://docs.google.com/forms/d/e/1FAIpQLSd3lvsl8_toFToMR9cJ_uJhUn8JCZzhT57xHeXQfsajP9XPvw/viewform";
+const FAQ_PAGE: &str = "https://nyessien.github.io/FrameLensFPS/faq.html";
+
+fn open_link(url: &str) {
+    unsafe {
+        ShellExecuteW(null_mut(), wide("open").as_ptr(), wide(url).as_ptr(), null(), null(), SW_SHOWNORMAL);
+    }
+}
+
+pub(super) fn report_bug() {
+    let enc = |s: &str| s.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-._".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect::<String>();
+    let hw = crate::sensors::hardware().lock().unwrap().clone();
+    let os = crate::patches::os_build();
+    // builds from 22000 are Windows 11
+    let build: u32 = os.split(|c: char| !c.is_ascii_digit()).next().and_then(|b| b.parse().ok()).unwrap_or(0);
+    let windows = match build {
+        0 => "Windows".to_string(),
+        b if b >= 22000 => format!("Windows 11, build {os}"),
+        _ => format!("Windows 10, build {os}"),
+    };
+    let parts = [hw.gpu_full.trim(), hw.cpu_full.trim()].iter().filter(|s| !s.is_empty()).cloned().collect::<Vec<_>>().join(" / ");
+    let url = format!("{BUG_FORM}?usp=pp_url&entry.32497456={}&entry.1028162957={}&entry.1109840724={}",
+                      enc(crate::VERSION), enc(&windows), enc(&parts));
+    open_link(&url);
+}
+
+/// The FAQ in the language Windows is shown in (the page falls back to the
+/// browser's languages, then English, for one it doesn't have).
+pub(super) fn open_faq() {
+    let id = unsafe { windows_sys::Win32::Globalization::GetUserDefaultUILanguage() };
+    match faq_lang(id) {
+        Some(l) => open_link(&format!("{FAQ_PAGE}?lang={l}")),
+        None => open_link(FAQ_PAGE),
+    }
+}
+
+/// A Windows language ID as the FAQ's language code: its primary language
+/// (the low 10 bits) and, for Chinese, the region (the high 6 bits).
+pub(super) fn faq_lang(id: u16) -> Option<&'static str> {
+    let (pri, sub) = (id & 0x3FF, id >> 10);
+    Some(match pri {
+        0x09 => "en", 0x0A => "es", 0x16 => "pt", 0x0C => "fr", 0x07 => "de", 0x10 => "it", 0x13 => "nl",
+        0x15 => "pl", 0x05 => "cs", 0x18 => "ro", 0x1D => "sv", 0x06 => "da", 0x14 => "nb", 0x19 => "ru",
+        0x22 => "uk", 0x1F => "tr", 0x08 => "el", 0x11 => "ja", 0x12 => "ko", 0x21 => "id", 0x2A => "vi",
+        0x36 => "af", 0x41 => "sw", 0x01 => "ar", 0x39 => "hi",
+        // Taiwan, Hong Kong and Macao: Traditional; China and Singapore: Simplified
+        0x04 => if matches!(sub, 0x01 | 0x03 | 0x05) { "zh-TW" } else { "zh-CN" },
+        _ => return None,
+    })
+}
+
 /// A small purple BETA tag.
 fn beta(p: &mut P, x: f64, y: f64) -> f64 {
     let w = p.width("BETA", Face::Bold, 9.0) + 12.0;
@@ -4700,7 +4814,9 @@ fn bench_games_cached(games: &[(String, String, usize, i64)]) -> Vec<(String, St
     static C: std::sync::Mutex<Option<(std::time::Instant, Vec<(String, String, usize, i64, f32)>)>> = std::sync::Mutex::new(None);
     let mut c = C.lock().unwrap();
     if let Some((at, v)) = c.as_ref() {
-        if at.elapsed() < std::time::Duration::from_secs(3) && v.len() == games.len() {
+        // the same games with the same run counts (a reset or a new run shows at once)
+        let same = v.len() == games.len() && v.iter().zip(games).all(|(a, b)| a.0 == b.0 && a.2 == b.2);
+        if at.elapsed() < std::time::Duration::from_secs(3) && same {
             return v.clone();
         }
     }

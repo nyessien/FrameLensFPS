@@ -125,7 +125,7 @@ pub(super) fn tab_app(p: &mut P, st: &Settings, ed: &Editing) {
         }
         let hk = if editing { "press keys\u{2026}".to_string() } else { hotkey_text(key) };
         // beside the box: why a key was refused, or that another app holds it
-        let which = if matches!(act, Act::EditPeek) { 1 } else { 0 };
+        let which = match act { Act::EditPeek => 1, Act::EditReset => 3, _ => 0 };
         let note = HK_NOTE.lock().unwrap().clone();
         if editing && !note.is_empty() {
             p.text(x + w - 736.0, y + 14.0, 488.0, 30.0, &note, Face::Semi, 12.0, 0xFFB74D, RIGHT);
@@ -577,6 +577,8 @@ pub(super) fn tab_app(p: &mut P, st: &Settings, ed: &Editing) {
             y += 70.0;
             key_box(p, y, "Peek at the full overlay (hold)", st.peek_key, *ed == Editing::PeekKey, Act::EditPeek, "");
             y += 70.0;
+            key_box(p, y, "Reset frame figures (Average FPS and the lows)", st.reset_key, *ed == Editing::ResetKey, Act::EditReset, "");
+            y += 70.0;
             card(p, y, 58.0);
             p.text(x + 16.0, y + 12.0, 500.0, 34.0, "Start / stop a benchmark", Face::Semi, 14.0, TEXT, LEFT);
             p.text(x + w - 236.0, y + 14.0, 220.0, 30.0, "Ctrl + Shift + B (fixed)", Face::Mono, 13.0, MUTED, LEFT);
@@ -675,6 +677,11 @@ pub(super) fn tab_app(p: &mut P, st: &Settings, ed: &Editing) {
             p.text(x + 16.0, y, 260.0, 58.0, "Getting started", Face::Bold, 15.5, TEXT, LEFT);
             p.button(x + 220.0, y + 14.0, 160.0, 30.0, "SHOW THE TOUR", false, 10.5, Act::TourGo(0));
             p.button(x + 386.0, y + 14.0, 200.0, 30.0, "SHOW TIPS AGAIN", false, 10.5, Act::TipsShow);
+            // questions answered, and a problem to report: both open in the browser
+            p.button(x + 616.0, y + 14.0, 90.0, 30.0, "FAQ", false, 10.5, Act::OpenFaq);
+            p.button(x + 712.0, y + 14.0, 150.0, 30.0, "REPORT A BUG", false, 10.5, Act::ReportBug);
+            p.text(x + 876.0, y, w - 892.0, 58.0, "Both open in your browser. Nothing is sent unless you press Submit.",
+                   Face::Medium, 11.0, FAINT, LEFT);
             // what FrameLens itself uses, live
             let y = y + 72.0;
             card(p, y, 318.0);
@@ -737,7 +744,7 @@ fn reset_card(p: &mut P, x: f64, y: f64, w: f64) {
     let undo = crate::polish::can_undo();
     let rows: [(&str, &str, Act, bool, &str, &str, &str); 3] = [
         ("Show tips again", "SHOW TIPS", Act::TipsShow, false,
-         "Tips you've already seen: the welcome tour, the getting started checklist, the \"right click\" note on boxes and What's new.",
+         "Tips you've already seen: the welcome tour, the getting started checklist and the \"right click\" note on boxes.",
          "Everything else. Nothing you've set changes.",
          "Tips are back"),
         ("Clear saved lookups", "CLEAR LOOKUPS", Act::LookupsClear, false,

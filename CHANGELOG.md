@@ -126,3 +126,55 @@ Small fixes
 - Windows' file properties now show "FrameLens FPS" as the description (it said Rust test).
 - Tags on the Games tab are sized for their capital letters, so REFLEX and ANTI-LAG 2 no longer sit tight against their borders.
 ```
+
+## 1.0.3
+
+```text
+New ways to start fresh, lows counted the same way as FrameView and CapFrameX, an FAQ on the website in 27 languages, a bug report form, and a careful check of the app's maths. Read only like everything else in FrameLens: it never opens or touches a game.
+
+1% and 0.1% lows
+- The lows are now the average of the slowest 1% and 0.1% of frames, the way FrameView and CapFrameX count "1% low". Before, they were the percentile (P1), which reads a little higher, so expect your lows to show lower than in 1.0.1. Your games haven't changed, only the counting.
+- Live (30 S), SESSION, History and Benchmark all work the lows out in exactly the same way now.
+- SESSION lows stay accurate to a fraction of a frame per second at any frame rate, and long freezes count in full (they were treated as 200 ms at most).
+- History lows count every frame on screen, so with frame generation on they match what you saw live.
+- Each session saves its own true lows, used by the Now playing card, the summary and History.
+
+Reset figures (Sensors, Frame timing)
+- A RESET FIGURES button starts Average FPS, 1% low and 0.1% low again from that moment, for looking at one part of a game. Each box shows "since 14:37".
+- The × beside the time goes back to the whole session straight away. Nothing is lost: the whole session keeps counting alongside.
+- An optional hotkey (none set) in App settings, Hotkeys. The overlay shows "Frame figures reset" for two seconds.
+- History, the summary card and the session time always cover the whole session.
+
+Reset numbers (History and Benchmark)
+- RESET NUMBERS clears a game's recorded figures, or every game's, so it can start fresh.
+- History keeps every session and your time in each game. Benchmark keeps the time spent benchmarking, and the stock comparison starts again from the next stock run.
+- It says what goes and what stays first, and UNDO brings everything back for a minute afterwards.
+
+Older records
+- Sessions and runs recorded before 1.0.3 are kept exactly as they were. Their lows (and Benchmark's stutters) were counted the older way, so History marks them "older count" and Benchmark shows them faint.
+- The stock and previous run comparisons only use runs counted the same way.
+
+Help
+- App settings, About FrameLens has two new buttons:
+  - FAQ opens the questions page in the language Windows uses.
+  - REPORT A BUG opens a short form in your browser with your version, Windows and hardware filled in. Nothing is sent unless you press Submit, and no account is needed.
+- The FAQ is on the FrameLens website, in English and 26 other languages. The app itself is still in English.
+
+Now playing card (Sensors)
+- While a game runs: this session's average FPS and 1% low.
+- After it closes: the last game, when, how long, and its average and 1% low.
+- What's new no longer sits on the Sensors tab.
+
+Look and overlay
+- The style group you pick in the Look tab stays picked when you come back.
+- The CPU thread panel follows your overlay style, side by side too.
+- Overlay number colours follow the figure each box shows (30 S or SESSION).
+
+Fixes
+- The Games tab could close the app when a game's requirements were written in Japanese, Chinese or Korean. Fixed.
+- History times now use the clock change in force on each date, so they won't move by an hour when the clocks change.
+- Benchmark stutters are counted the same way as the live counter, so a loading section no longer changes the count. Long runs add up frame times more precisely, and every stutter's cause is counted.
+- "i3" to "i9" in a game's requirements only count as an Intel CPU when they stand as their own word.
+- The before and after patch comparison in History uses each session's own lows.
+- Unused code removed.
+```

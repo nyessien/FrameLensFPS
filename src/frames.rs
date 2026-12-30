@@ -91,44 +91,150 @@ pub fn graph_now() -> f64 {
     t - g.1
 }
 
+/// How many of n frames make up the slowest pct% (at least one). Every low in
+/// the app (live, SESSION, History, Benchmark) counts it the same way.
+pub fn low_k(n: usize, pct: f64) -> usize {
+    ((n as f64 * pct / 100.0).round() as usize).clamp(1, n.max(1))
+}
+
+// The 1% and 0.1% lows (1.0.3 on) are the average of the slowest 1% / 0.1%
+// of frames, as FPS: the same as FrameView and CapFrameX call "1% low"
+// (their P1, the percentile, was used before and reads a little higher).
+
+/// The pct% low (FPS) of frame times sorted fastest first: the average of the
+/// slowest k of them.
+pub fn low_sorted(sorted: &[f32], pct: f64) -> f32 {
+    if sorted.is_empty() {
+        return f32::NAN;
+    }
+    let k = low_k(sorted.len(), pct);
+    let sum: f64 = sorted[sorted.len() - k..].iter().map(|v| *v as f64).sum();
+    if sum > 0.0 { (1000.0 * k as f64 / sum) as f32 } else { f32::NAN }
+}
+
+/// Frame times counted into steps of 0.1% of their size, from 0.1 ms to 5 s,
+/// so a long game's lows come out within a fraction of an FPS at any frame
+/// rate without keeping every frame.
+#[derive(Clone)]
+pub struct Hist {
+    pub frames: u64,
+    bins: Vec<u32>,
+}
+
+const HIST_STEP: f64 = 1000.0; // steps per e-fold: 0.1% apart
+const HIST_MIN: f64 = 0.1;     // ms
+const HIST_MAX: f64 = 5000.0;  // ms
+
+impl Hist {
+    pub fn new() -> Hist {
+        let n = ((HIST_MAX / HIST_MIN).ln() * HIST_STEP).ceil() as usize + 1;
+        Hist { frames: 0, bins: vec![0; n] }
+    }
+    pub fn add(&mut self, ms: f32) {
+        if !(ms.is_finite() && ms > 0.0) {
+            return;
+        }
+        let v = (ms as f64).clamp(HIST_MIN, HIST_MAX);
+        let b = ((v / HIST_MIN).ln() * HIST_STEP).round() as usize;
+        let last = self.bins.len() - 1;
+        self.bins[b.min(last)] += 1;
+        self.frames += 1;
+    }
+    /// Add another count's frames to this one.
+    pub fn merge(&mut self, o: &Hist) {
+        for (a, b) in self.bins.iter_mut().zip(&o.bins) {
+            *a += *b;
+        }
+        self.frames += o.frames;
+    }
+    /// The pct% low (FPS), once there are at least `min` frames.
+    pub fn low(&self, pct: f64, min: u64) -> Option<f64> {
+        if self.frames < min.max(1) {
+            return None;
+        }
+        // the slowest `want` frames, from the top step down: their average
+        let want = low_k(self.frames as usize, pct) as u64;
+        let (mut n, mut sum) = (0u64, 0.0f64);
+        for b in (0..self.bins.len()).rev() {
+            let c = self.bins[b] as u64;
+            if c == 0 {
+                continue;
+            }
+            let take = c.min(want - n);
+            sum += take as f64 * HIST_MIN * (b as f64 / HIST_STEP).exp();
+            n += take;
+            if n >= want {
+                return (sum > 0.0).then(|| 1000.0 * n as f64 / sum);
+            }
+        }
+        None
+    }
+}
+
 /// The whole time a game has been running: play time, average FPS and the
-/// 1% low, from a histogram of shown frame times (0.1 ms steps to 200 ms).
+/// lows, from the shown frame times.
 pub struct Session {
     start: Instant,
     frames: u64,
     total_ms: f64,
-    hist: Vec<u32>,
+    hist: Hist,
+}
+
+/// The frame figures started again (RESET FIGURES): a second count from that
+/// moment, for the readings on screen. The session's own count (History, the
+/// summary card) carries on untouched.
+struct View {
+    ses: Session,
+    n: u64,   // frames since
+    at: i64,  // when (Unix seconds)
+}
+
+/// When the figures were last reset (Unix seconds), for the overlay's short note.
+pub static RESET_NOTE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Start Average FPS, 1% low and 0.1% low again from now (every app drawing
+/// frames). Nothing happens, and no note shows, when nothing is drawing.
+pub fn reset_figures() {
+    let mut s = shared().lock().unwrap();
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+    let mut any = false;
+    for p in s.procs.values_mut() {
+        if p.last.elapsed() <= Duration::from_millis(1500) {
+            p.view = Some(View { ses: Session::new(), n: 0, at: now });
+            any = true;
+        }
+    }
+    if any {
+        RESET_NOTE.store(now as u64, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// Back to the whole session (the × on RESET): the session's own count never
+/// stopped, so this only drops the second one.
+pub fn clear_reset() {
+    let mut s = shared().lock().unwrap();
+    for p in s.procs.values_mut() {
+        p.view = None;
+    }
 }
 
 impl Session {
     fn new() -> Session {
-        Session { start: Instant::now(), frames: 0, total_ms: 0.0, hist: vec![0; 2001] }
+        Session { start: Instant::now(), frames: 0, total_ms: 0.0, hist: Hist::new() }
     }
     fn add(&mut self, ms: f32) {
+        if !(ms.is_finite() && ms > 0.0) {
+            return;
+        }
         self.frames += 1;
         self.total_ms += ms as f64;
-        self.hist[((ms * 10.0) as usize).min(2000)] += 1;
+        self.hist.add(ms);
     }
     fn low1(&self) -> Option<f64> {
-        self.low_pct(1.0, 100)
+        self.hist.low(1.0, 100)
     }
     fn low01(&self) -> Option<f64> {
-        self.low_pct(0.1, 1000)
-    }
-    /// The p% low over the whole session, once it has enough frames.
-    fn low_pct(&self, p: f64, min: u64) -> Option<f64> {
-        if self.frames < min {
-            return None;
-        }
-        let want = (self.frames as f64 * p / 100.0).max(1.0) as u64;
-        let mut n = 0u64;
-        for b in (0..self.hist.len()).rev() {
-            n += self.hist[b] as u64;
-            if n >= want {
-                return Some(1000.0 / ((b as f64 + 0.5) / 10.0));
-            }
-        }
-        None
+        self.hist.low(0.1, 1000)
     }
 }
 
@@ -194,6 +300,7 @@ pub struct Proc {
     fg: FgTracker,
     fg_kind: Option<String>, // from PresentMon's frame type, e.g. "afmf"
     session: Session,
+    view: Option<View>,
     stut: Stutter,
     diag: Diag,
 }
@@ -229,10 +336,8 @@ pub static STUT_SEQ: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32
 
 #[derive(Default)]
 struct Stutter {
-    acc: f32,                    // ms since the last real frame, with frame generation
     recent: VecDeque<(f64, f32)>, // (time, real frame ms), the last 2 seconds
     sum: f64,                    // their total (double precision: added and taken off for hours on end)
-    first: Option<f64>,
     prev_hit: bool,
     gaps: bool,                  // judging gaps on screen (frame generation on)
     gen_at: f64,                 // when a generated frame was last seen
@@ -279,17 +384,9 @@ fn stutter_check(p: &mut Proc, pid: u32, f: &Frame, t: f64) {
         st.gaps = gaps;
         st.recent.clear();
         st.sum = 0.0;
-        st.acc = 0.0;
         st.prev_hit = false;
     }
-    let real = if gaps {
-        if f.disp.is_finite() && f.disp > 0.0 { f.disp } else { f.ms }
-    } else {
-        let r = st.acc + f.ms;
-        st.acc = 0.0;
-        r
-    };
-    let first = *st.first.get_or_insert(t);
+    let real = if gaps && f.disp.is_finite() && f.disp > 0.0 { f.disp } else { f.ms };
     while let Some(&(ot, ov)) = st.recent.front() {
         if ot < t - 2.0 {
             st.recent.pop_front();
@@ -300,7 +397,6 @@ fn stutter_check(p: &mut Proc, pid: u32, f: &Frame, t: f64) {
     }
     let (mult, add) = match cfg % 16 { 0 => (3.0, 15.0), 2 => (1.5, 6.0), _ => (2.0, 10.0) };
     // every stutter counts: starting, loading, menus and play alike
-    let _ = first;
     if st.recent.len() >= 20 {
         let avg = (st.sum / st.recent.len() as f64) as f32;
         {
@@ -356,13 +452,23 @@ pub fn push(pid: u32, app: &str, mut f: Frame, type_text: &str) {
         fg: FgTracker::default(),
         fg_kind: None,
         session: Session::new(),
+        view: None,
         stut: Stutter::default(),
         diag: Diag::default(),
     });
     if f.disp.is_finite() && f.disp > 0.0 {
         p.session.add(f.disp);
+        if let Some(v) = p.view.as_mut() {
+            v.ses.add(f.disp);
+        }
     } else if f.kind != 2 {
         p.session.add(f.ms);
+        if let Some(v) = p.view.as_mut() {
+            v.ses.add(f.ms);
+        }
+    }
+    if let Some(v) = p.view.as_mut() {
+        v.n += 1;
     }
     let end = if f.pm.is_finite() {
         // PresentMon's clock moved onto ours: the smallest gap seen is the
@@ -470,7 +576,12 @@ pub struct Stats {
     pub session_s: u64,         // play time, seconds
     pub session_avg: Option<f64>,
     pub session_low1: Option<f64>,
-    pub session_low01: Option<f64>,
+    /// The session figures as shown: since a reset (RESET FIGURES), else the
+    /// same as the session's; and when that reset was (Unix seconds)
+    pub shown_avg: Option<f64>,
+    pub shown_low1: Option<f64>,
+    pub shown_low01: Option<f64>,
+    pub reset_at: Option<i64>,
     /// the average FPS over the last 30 seconds (the same frames as the lows)
     pub avg: Option<f64>,
     pub fg: Option<String>,     // "4×", "3×", "2×": the multiplier in use now
@@ -539,10 +650,12 @@ fn low(frames: &[f32], pct: f64) -> Option<f64> {
     if n < 10 {
         return None;
     }
-    let k = ((n as f64 * pct / 100.0).round() as usize).clamp(1, n);
+    // the average of the slowest k (put at the front, in any order)
+    let k = low_k(n, pct);
     let mut v = frames.to_vec();
-    let (_, kth, _) = v.select_nth_unstable_by(k - 1, |a, b| b.partial_cmp(a).unwrap_or(std::cmp::Ordering::Equal));
-    (*kth > 0.0).then(|| 1000.0 / *kth as f64)
+    v.select_nth_unstable_by(k - 1, |a, b| b.total_cmp(a));
+    let sum: f64 = v[..k].iter().map(|x| *x as f64).sum();
+    (sum > 0.0).then(|| 1000.0 * k as f64 / sum)
 }
 
 /// Is frame i one the game rendered itself?
@@ -648,10 +761,14 @@ fn analyse(p: &mut Proc, pid: u32) -> Option<Stats> {
             break;
         }
     }
-    // lows: the last 30 seconds of shown frames
+    // lows: the last 30 seconds of shown frames (only since a reset)
     let mut win = Vec::new();
     let mut t = 0.0f64;
-    for f in fr.iter().rev() {
+    let since_n = p.view.as_ref().map(|v| v.n as usize);
+    for (i, f) in fr.iter().rev().enumerate() {
+        if since_n.map_or(false, |n| i >= n) {
+            break;
+        }
         let v = shown_ms(f);
         if f.disp.is_finite() || f.kind != 2 {
             win.push(v);
@@ -841,7 +958,10 @@ fn analyse(p: &mut Proc, pid: u32) -> Option<Stats> {
         session_s: ses.start.elapsed().as_secs(),
         session_avg: (ses.total_ms > 0.0 && ses.frames > 30).then(|| ses.frames as f64 * 1000.0 / ses.total_ms),
         session_low1: ses.low1(),
-        session_low01: ses.low01(),
+        shown_avg: { let s = p.view.as_ref().map_or(ses, |v| &v.ses); (s.total_ms > 0.0 && s.frames > 30).then(|| s.frames as f64 * 1000.0 / s.total_ms) },
+        shown_low1: p.view.as_ref().map_or(ses, |v| &v.ses).low1(),
+        shown_low01: p.view.as_ref().map_or(ses, |v| &v.ses).low01(),
+        reset_at: p.view.as_ref().map(|v| v.at),
         avg: {
             let sum: f64 = win.iter().map(|v| *v as f64).sum();
             (win.len() >= 30 && sum > 0.0).then(|| win.len() as f64 * 1000.0 / sum)
@@ -1058,4 +1178,55 @@ pub fn current(span: f64) -> (Option<Stats>, Option<Graph>, String) {
     let st = analyse(p, pid);
     let g = (span > 0.0).then(|| graph_of(p, span));
     (st, g, status)
+}
+
+#[cfg(test)]
+mod low_tests {
+    use super::*;
+
+    #[test]
+    fn lows_are_the_average_of_the_slowest() {
+        // 990 frames at 5 ms, 10 at 20 ms: the slowest 1% (10 frames) average 20 ms
+        let mut v: Vec<f32> = vec![5.0; 990];
+        v.extend(vec![20.0; 10]);
+        assert!((low(&v, 1.0).unwrap() - 50.0).abs() < 1e-6);
+        // the slowest 0.1% is one frame: 20 ms
+        assert!((low(&v, 0.1).unwrap() - 50.0).abs() < 1e-6);
+        let mut s = v.clone();
+        s.sort_by(|a, b| a.total_cmp(b));
+        assert!((low_sorted(&s, 1.0) - 50.0).abs() < 1e-4);
+        // 1980 at 5 ms and 20 slow ones of 10 and 30 ms: the slowest 1% average 20 ms
+        let mut w: Vec<f32> = vec![5.0; 1980];
+        w.extend(vec![10.0; 10]);
+        w.extend(vec![30.0; 10]);
+        assert!((low(&w, 1.0).unwrap() - 50.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn session_matches_exact_within_a_tenth_of_a_percent() {
+        let mut h = Hist::new();
+        let mut v = Vec::new();
+        // 500 FPS with some hitches, and a 600 ms freeze (no 200 ms cap)
+        for i in 0..20000u32 {
+            let ms = 2.0 + (i % 7) as f32 * 0.013 + if i % 250 == 0 { 9.0 } else { 0.0 };
+            h.add(ms);
+            v.push(ms);
+        }
+        h.add(600.0);
+        v.push(600.0);
+        for pct in [1.0, 0.1] {
+            let exact = low(&v, pct).unwrap();
+            let hist = h.low(pct, 1).unwrap();
+            assert!((hist / exact - 1.0).abs() < 0.001, "{pct}: {hist} vs {exact}");
+        }
+        // the freeze alone is the 0.01% low: 1000 / 600
+        assert!((h.low(0.001, 1).unwrap() - 1000.0 / 600.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn k_is_shared() {
+        assert_eq!(low_k(150, 1.0), 2);
+        assert_eq!(low_k(10, 0.1), 1);
+        assert_eq!(low_k(0, 1.0), 1);
+    }
 }

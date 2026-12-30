@@ -13,7 +13,7 @@ use crate::settings::{Settings, ALERTS};
 
 #[derive(Clone)]
 pub struct Popup {
-    pub level: u8, // 1 warning, 2 critical
+    pub level: u8, // 0 a note from FrameLens (lime), 1 warning, 2 critical
     pub title: String,
     pub value: String,
     pub hidden: bool, // not on the overlay
@@ -207,9 +207,10 @@ pub fn value(key: &str, r: &Readings, fs: Option<&Stats>) -> Option<(f64, String
         "spike" => fs.map(|s| s.spike),
         "lat" => fs.and_then(|s| s.lat),
         "anim" => fs.and_then(|s| s.anim_pct),
-        "low1" => fs.and_then(|s| s.low1),
-        // the last 30 seconds, so one bad second doesn't set it off
-        "avg" => fs.and_then(|s| s.avg),
+        // the one its box shows: the last 30 seconds (so one bad second doesn't
+        // set it off), or SESSION, so the number's colour always fits the number
+        "low1" => fs.and_then(|s| if crate::settings::ses_of("low1") { s.shown_low1 } else { s.low1 }),
+        "avg" => fs.and_then(|s| if crate::settings::ses_of("avg") { s.shown_avg } else { s.avg }),
         "gpu_t" => r.gpu_temp,
         "gpu_hot" => r.gpu_hot,
         "gpu_mem" => r.gpu_mem_t,

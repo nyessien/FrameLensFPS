@@ -60,6 +60,12 @@ Test builds add `--features testhooks`, which turns on the `FLFPS_` test switche
 
 Each release carries three files: `FrameLensFPS.zip`, `FrameLensFPSSetup.exe` (built with NSIS from `installer/FrameLensFPS.nsi`) and `FrameLensFPS.sha256`, the zip's SHA-256. The app's one-click update only installs a zip that matches that checksum. Put `PresentMon-2.6.1-x64.exe` from [PresentMon's releases](https://github.com/GameTechDev/PresentMon/releases) next to it.
 
+## Questions and bug reports
+
+- **Questions:** the [FAQ](https://nyessien.github.io/FrameLensFPS/faq.html), in 27 languages.
+- **Found a bug?** Use the [bug report form](https://docs.google.com/forms/d/e/1FAIpQLSd3lvsl8_toFToMR9cJ_uJhUn8JCZzhT57xHeXQfsajP9XPvw/viewform). You don't need an account. In the app, App settings > About > REPORT A BUG opens it with your version, Windows and hardware filled in.
+- **Ideas for features:** open an issue here on GitHub.
+
 ## Using FrameLens in a video?
 
 You're welcome to, free, in any video, sponsored or not. A mention or a link to this page in the description helps the project grow. Result cards carry a small FrameLens mark; it can be turned off in App settings, Overlay.

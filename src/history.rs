@@ -5,7 +5,7 @@
 // Each line is one record, fields split by '|':
 //   S|start|title|exe|gpu|cpu|ram GB|driver|resolution|fg|game version|
 //     steam build|launcher|exe version|windows build|steam app  a session starts
-//   M|time|seconds|shown fps|real fps|real 1% low|real 0.1% low|real ms|
+//   M|time|seconds|shown fps|real fps|1% low|0.1% low|real ms|
 //     shown ms|stutters|latency|gpu temp max|gpu power|cpu temp max|vram GB|
 //     gpu bound %|fg|(1.39: loading hitches, counted in too)    one minute
 //     (stutters: every hitch the live stutter detector saw, from 1.39.
@@ -17,6 +17,16 @@
 //   U|start|quality                                             from the game's settings file ("Epic"; older versions also noted the upscaler)
 //   N|time|patch 1/0|title|link                                 Steam news
 //   Z|time ms|frame ms|cause|what FrameLens saw                 one stutter
+//   Q|start|1% low|0.1% low                                     the session's own lows (1.0.3),
+//                                                               over every frame on screen; written
+//                                                               again each minute, the last one counts.
+//                                                               From 1.0.3 the M lows are of frames on
+//                                                               screen too (before: the game's own
+//                                                               frames only, lower with frame generation).
+//                                                               A session with a Q line is counted the
+//                                                               1.0.3 way: lows are the average of the
+//                                                               slowest 1% / 0.1% of frames (before: the
+//                                                               percentile, a little higher).
 //   A session older than the minute-detail setting keeps one M line for the
 //   whole session (seconds over 60), with four maxima after the loading field:
 //   latency, gpu temp, gpu power, cpu temp. Older FrameLens reads it as one
@@ -97,6 +107,9 @@ pub struct Sess {
     pub lowlat: String,
     pub mins: Vec<Minute>,
     pub stutters: Vec<StutterRec>,
+    /// The session's own 1% and 0.1% lows (1.0.3 on). None: an older
+    /// session, whose lows are the average of its minutes'.
+    pub lows: Option<(f32, f32)>,
 }
 
 /// One stutter in a session, with its likely cause.
@@ -200,7 +213,18 @@ pub fn sum(ms: &[Minute]) -> Sum {
 
 impl Sess {
     pub fn sum(&self) -> Sum {
-        sum(&self.mins)
+        let mut s = sum(&self.mins);
+        if let Some((a, b)) = self.lows {
+            s.low1 = a;
+            s.low01 = b;
+        }
+        s
+    }
+    /// Counted before 1.0.3: its lows were the percentile (and, with frame
+    /// generation on, of the game's own frames only), so they don't line up
+    /// with newer sessions'.
+    pub fn older_count(&self) -> bool {
+        self.lows.is_none() && self.mins.iter().any(|m| m.low1.is_finite())
     }
     pub fn end(&self) -> i64 {
         self.mins.last().map_or(self.start, |m| m.t)
@@ -284,6 +308,9 @@ struct Live {
     acc: Acc,
     stutters: Vec<String>, // Z lines waiting for the session's first line
     stut_n: usize,         // stutters this minute
+    hist: crate::frames::Hist, // every frame on screen this session, for its lows
+    gen: u32,                  // RESET NUMBERS count it started under
+    before: Option<crate::frames::Hist>, // its frames from before a reset, for UNDO
     lat_src: u8,           // latency source last written (L line)
 }
 
@@ -296,18 +323,21 @@ fn fmt(v: f32, d: usize) -> String {
     if v.is_finite() { format!("{v:.d$}") } else { String::new() }
 }
 
-/// The frame time at a fraction of the way up the sorted list (slow end).
-fn pct_ms(sorted: &[f32], q: f64) -> f32 {
-    if sorted.is_empty() {
-        return f32::NAN;
+/// The session's own lows so far (a Q line), once its first line is written.
+fn write_lows(l: &Live) {
+    if !l.header {
+        return;
     }
-    let i = ((sorted.len() as f64 - 1.0) * q).round() as usize;
-    sorted[i.min(sorted.len() - 1)]
+    if let Some(a) = l.hist.low(1.0, 100) {
+        let b = l.hist.low(0.1, 1000).map_or(f32::NAN, |v| v as f32);
+        append(&l.key, &format!("Q|{}|{}|{}", l.start, fmt(a as f32, 1), fmt(b, 1)));
+    }
 }
 
 fn flush(l: &mut Live) {
     let a = std::mem::take(&mut l.acc);
     if a.secs < 20.0 || a.real.is_empty() || a.shown.is_empty() {
+        write_lows(l);
         return;
     }
     if !l.header {
@@ -348,11 +378,12 @@ fn flush(l: &mut Live) {
     let sum_r: f32 = a.real.iter().sum();
     let shown_ms = sum_s / a.shown.len() as f32;
     let real_ms = sum_r / a.real.len() as f32;
-    let mut sr = a.real.clone();
-    sr.sort_by(|x, y| x.partial_cmp(y).unwrap_or(std::cmp::Ordering::Equal));
+    // the lows: every frame on screen, as the live figures count them
+    let mut ss = a.shown.clone();
+    ss.sort_by(|x, y| x.total_cmp(y));
     let stut = std::mem::take(&mut l.stut_n);
-    let low1 = 1000.0 / pct_ms(&sr, 0.99);
-    let low01 = 1000.0 / pct_ms(&sr, 0.999);
+    let low1 = crate::frames::low_sorted(&ss, 1.0);
+    let low01 = crate::frames::low_sorted(&ss, 0.1);
     let lat = if a.lat.is_empty() { f32::NAN } else { a.lat.iter().sum::<f32>() / a.lat.len() as f32 };
     let gpu_w = if a.gpu_w.1 > 0.0 { a.gpu_w.0 / a.gpu_w.1 } else { f32::NAN };
     let bound = if a.bound.1 > 0.0 { a.bound.0 / a.bound.1 * 100.0 } else { f32::NAN };
@@ -370,6 +401,7 @@ fn flush(l: &mut Live) {
     for z in std::mem::take(&mut l.stutters) {
         append(&l.key, &z);
     }
+    write_lows(l);
 }
 
 /// Fetch the game's Steam news (at most every 6 hours a game) and keep any
@@ -464,6 +496,9 @@ pub fn run() {
                 stutters: Vec::new(),
                 stut_n: 0,
                 lat_src: 0,
+                hist: crate::frames::Hist::new(),
+                gen: crate::numbers::GEN.load(std::sync::atomic::Ordering::Relaxed),
+                before: None,
             });
             l.seen = Instant::now();
             l.pid = f.pid;
@@ -478,6 +513,25 @@ pub fn run() {
                 let r = crate::readings().lock().unwrap().clone();
                 let a = &mut l.acc;
                 a.secs += 1.0;
+                // this game's numbers reset: its session's lows start again (the
+                // frames so far kept aside); put back: those frames rejoin
+                let g = crate::numbers::GEN.load(std::sync::atomic::Ordering::Relaxed);
+                if g != l.gen {
+                    l.gen = g;
+                    match crate::numbers::change_for(&l.key) {
+                        Some(false) => l.before = Some(std::mem::replace(&mut l.hist, crate::frames::Hist::new())),
+                        Some(true) => {
+                            if let Some(b) = l.before.take() {
+                                l.hist.merge(&b);
+                            }
+                        }
+                        None => {}
+                    }
+                }
+                for v in &sh {
+                    l.hist.add(*v);
+                }
+                let a = &mut l.acc;
                 a.shown.extend(sh);
                 a.real.extend(re);
                 if let Some(v) = f.lat {
@@ -646,6 +700,15 @@ fn parse_into(text: &str, out: &mut Vec<Sess>, notes: &mut Vec<crate::patches::N
                     s.lowlat = p[2].trim().to_string();
                 }
             }
+            Some("Q") if p.len() >= 4 => {
+                let st: i64 = p[1].parse().unwrap_or(0);
+                if let Some(s) = out.iter_mut().rev().find(|s| s.start == st) {
+                    let a = num(Some(p[2]));
+                    if a.is_finite() {
+                        s.lows = Some((a, num(Some(p[3]))));
+                    }
+                }
+            }
             Some("U") if p.len() >= 3 => {
                 presets.insert(-p[1].parse::<i64>().unwrap_or(0), p[2].trim().to_string());
             }
@@ -810,6 +873,16 @@ pub fn set_preset(key: &str, start: i64, preset: &str) {
     append(key, &format!("P|{start}|{preset}"));
 }
 
+/// Read a game's file afresh next time (it was rewritten).
+pub fn forget(key: &str) {
+    let mut c = cache().lock().unwrap();
+    c.games = None;
+    c.raw.remove(key);
+    c.files.remove(key);
+    c.rows.remove(key);
+    c.days.remove(key);
+}
+
 pub fn delete(key: &str) {
     if let Some(p) = file_of(key) {
         let _ = fs::remove_file(p);
@@ -859,15 +932,27 @@ fn trim_old() {
         let (ss, _) = parse(&text);
         let old: HashMap<i64, String> = ss.iter().filter(|s| s.end() < cut && s.mins.len() > 1)
             .map(|s| (s.start, whole_line(s))).collect();
-        if old.is_empty() {
+        // a session's lows are written each minute: only the last one counts
+        let mut last_q: HashMap<&str, usize> = HashMap::new();
+        let mut qs = 0usize;
+        for (i, line) in text.lines().enumerate() {
+            if line.starts_with("Q|") {
+                last_q.insert(line.split('|').nth(1).unwrap_or(""), i);
+                qs += 1;
+            }
+        }
+        if old.is_empty() && qs <= last_q.len() {
             continue;
         }
         // the same file, the old sessions' minute lines swapped for one line each
         let mut out = String::with_capacity(text.len() / 2);
         let mut cur: Option<i64> = None;
         let mut done = false;
-        for line in text.lines() {
+        for (i, line) in text.lines().enumerate() {
             let first = line.split('|').next().unwrap_or("");
+            if first == "Q" && last_q.get(line.split('|').nth(1).unwrap_or("")) != Some(&i) {
+                continue;
+            }
             if first == "S" {
                 cur = line.split('|').nth(1).and_then(|v| v.parse().ok());
                 done = false;
@@ -885,7 +970,9 @@ fn trim_old() {
             out.push('\n');
         }
         if crate::write_safe(&e.path(), out).is_ok() {
-            crate::log(&format!("history: {} old session{} of {key} kept as one line each", old.len(), if old.len() == 1 { "" } else { "s" }));
+            if !old.is_empty() {
+                crate::log(&format!("history: {} old session{} of {key} kept as one line each", old.len(), if old.len() == 1 { "" } else { "s" }));
+            }
             let mut c = cache().lock().unwrap();
             c.raw.remove(key);
             c.games = None;
@@ -900,7 +987,7 @@ pub fn export(key: &str) -> Option<PathBuf> {
     let title = ss.last().map(|s| s.title.clone()).unwrap_or_else(|| key.to_string());
     let safe: String = title.chars().map(|c| if c.is_alphanumeric() || c == ' ' || c == '-' { c } else { ' ' }).collect();
     let p = dir()?.join(format!("{} history.csv", safe.split_whitespace().collect::<Vec<_>>().join(" ")));
-    let mut out = String::from("session start,minute end,seconds,shown fps,real fps,real 1% low,real 0.1% low,real ms,shown ms,stutters,latency ms,gpu temp max,gpu power w,cpu temp max,vram gb,gpu bound %,frame generation,gpu,cpu,ram gb,driver,resolution,preset,game version,windows build\n");
+    let mut out = String::from("session start,minute end,seconds,shown fps,real fps,1% low,0.1% low,real ms,shown ms,stutters,latency ms,gpu temp max,gpu power w,cpu temp max,vram gb,gpu bound %,frame generation,gpu,cpu,ram gb,driver,resolution,preset,game version,windows build\n");
     // a quote inside a quoted field is written twice, as spreadsheets expect
     let cell = |t: &str| t.replace('"', "\"\"");
     for s in ss.iter() {
@@ -1065,11 +1152,14 @@ pub fn local(t: i64) -> (i32, u32, u32, u32, u32, u32) {
     use windows_sys::Win32::Foundation::{FILETIME, SYSTEMTIME};
     let v = ((t + 11_644_473_600) as u64) * 10_000_000;
     let ft = FILETIME { dwLowDateTime: v as u32, dwHighDateTime: (v >> 32) as u32 };
-    let mut lf = FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 };
+    // the clock change in force on that date (summer or winter time), not today's
+    let mut utc: SYSTEMTIME = unsafe { std::mem::zeroed() };
     let mut st: SYSTEMTIME = unsafe { std::mem::zeroed() };
     unsafe {
-        windows_sys::Win32::Storage::FileSystem::FileTimeToLocalFileTime(&ft, &mut lf);
-        windows_sys::Win32::System::Time::FileTimeToSystemTime(&lf, &mut st);
+        windows_sys::Win32::System::Time::FileTimeToSystemTime(&ft, &mut utc);
+        if windows_sys::Win32::System::Time::SystemTimeToTzSpecificLocalTime(std::ptr::null(), &utc, &mut st) == 0 {
+            st = utc;
+        }
     }
     (st.wYear as i32, st.wMonth as u32, st.wDay as u32, st.wDayOfWeek as u32, st.wHour as u32, st.wMinute as u32)
 }

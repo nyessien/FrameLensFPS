@@ -58,11 +58,13 @@ pub(super) fn hist_game(p: &mut P, key: &str, game: &history::Game, ss: &[histor
     } else {
         String::new()
     };
-    p.text(x0, 146.0, 900.0, 18.0,
+    // shorter while RESET NUMBERS has its line on the right
+    let nn = crate::numbers::armed(crate::numbers::HIST) || crate::numbers::done_line(crate::numbers::HIST).is_some();
+    p.text(x0, 146.0, if nn { w0 - 790.0 } else { 900.0 }, 18.0,
            &format!("First played {} {} \u{b7} {} days played \u{b7} last played {}{eras}",
                     history::day_text(game.first), history::local(game.first).0, dd.days.len(), history::ago(game.last).to_lowercase()),
            Face::Medium, 12.5, MUTED, LEFT);
-    // patch notes, export, delete
+    // patch notes, export, reset numbers, delete
     let mut bx = x0 + w0;
     let del = if v.del { "CLICK AGAIN TO DELETE" } else { "DELETE GAME" };
     let bw = p.width(del, Face::Semi, 11.5) + 22.0;
@@ -71,18 +73,23 @@ pub(super) fn hist_game(p: &mut P, key: &str, game: &history::Game, ss: &[histor
     if v.del {
         p.border(bx, 116.0, bw, 26.0, RED);
     }
-    let bw = p.width("EXPORT CSV", Face::Semi, 11.5) + 22.0;
-    bx -= bw + 4.0;
-    p.button(bx, 116.0, bw, 26.0, "EXPORT CSV", false, 11.5, Act::HistExport);
+    bx = numbers_controls(p, crate::numbers::HIST, Some(key), bx - 4.0, 116.0, 26.0, 148.0, x0 + w0);
+    // while choosing this game or all, export and patch notes make room
     let pn = settings::get_normal().patch_notes;
-    let lab = if pn { "STEAM PATCH NOTES ON" } else { "STEAM PATCH NOTES OFF" };
-    let bw = p.width(lab, Face::Semi, 11.5) + 22.0;
-    bx -= bw + 4.0;
-    p.button(bx, 116.0, bw, 26.0, lab, pn, 11.5, Act::PatchNotes);
+    if !crate::numbers::armed(crate::numbers::HIST) {
+        let bw = p.width("EXPORT CSV", Face::Semi, 11.5) + 22.0;
+        bx -= bw + 4.0;
+        p.button(bx, 116.0, bw, 26.0, "EXPORT CSV", false, 11.5, Act::HistExport);
+        let lab = if pn { "STEAM PATCH NOTES ON" } else { "STEAM PATCH NOTES OFF" };
+        let bw = p.width(lab, Face::Semi, 11.5) + 22.0;
+        bx -= bw + 4.0;
+        p.button(bx, 116.0, bw, 26.0, lab, pn, 11.5, Act::PatchNotes);
+    }
     if pn {
         history::refresh_notes(key);
     }
-    if !v.note.is_empty() {
+    let numbers_note = crate::numbers::armed(crate::numbers::HIST) || crate::numbers::done_line(crate::numbers::HIST).is_some();
+    if !v.note.is_empty() && !numbers_note {
         p.text(x0 + w0 - 700.0, 148.0, 700.0, 16.0, &v.note, Face::Medium, 11.0, C_OK, RIGHT);
     }
 
@@ -192,7 +199,7 @@ pub(super) fn hist_game(p: &mut P, key: &str, game: &history::Game, ss: &[histor
     p.stat(x0 + 2.0 * (cw + 10.0), y, cw, "REAL FPS", &num_or(all.real, 0), "avg",
            &if v.level == 0 && sel.is_none() { "the game's own frames".into() } else if t.is_empty() { format!("same as {vs}") } else { format!("{t} vs {vs}") },
            if v.level == 0 && sel.is_none() { MUTED } else { c }, C_REAL);
-    p.stat(x0 + 3.0 * (cw + 10.0), y, cw, "1% LOW", &num_or(all.low1, 0), "real", &format!("0.1% low {}", num_or(all.low01, 0)), MUTED, C_LOW);
+    p.stat(x0 + 3.0 * (cw + 10.0), y, cw, "1% LOW", &num_or(all.low1, 0), "on screen", &format!("0.1% low {}", num_or(all.low01, 0)), MUTED, C_LOW);
     p.stat(x0 + 4.0 * (cw + 10.0), y, cw, "STUTTERS", &num_or(all.stut_h, 1), "/ hour",
            &if all.stut.is_finite() { format!("{:.0} in all", all.stut) } else { "counted from 1.39".into() }, MUTED, TEXT);
     p.stat(x0 + 5.0 * (cw + 10.0), y, cw, "LATENCY", &num_or(all.lat, 0), "ms avg",
@@ -467,7 +474,10 @@ pub(super) fn hist_session(p: &mut P, key: &str, game: &history::Game, s: &histo
     p.stat(32.0, y, cw, "FPS SHOWN", &num_or(sm.shown, 0), "avg", &format!("frame time {} ms", num_or(sm.shown_ms, 1)), MUTED, C_SHOWN);
     p.stat(32.0 + (cw + 10.0), y, cw, "REAL FPS", &num_or(sm.real, 0), "avg",
            if ss.len() > 1 && sm.real.is_finite() && sm.real >= best - 0.05 { "best session so far" } else { "the game's own frames" }, MUTED, C_REAL);
-    p.stat(32.0 + 2.0 * (cw + 10.0), y, cw, "1% LOW", &num_or(sm.low1, 0), "real", &format!("0.1% low {}", num_or(sm.low01, 0)), MUTED, C_LOW);
+    // counted before 1.0.3 with frame generation on: the game's own frames only
+    let older = s.older_count();
+    p.stat(32.0 + 2.0 * (cw + 10.0), y, cw, "1% LOW", &num_or(sm.low1, 0), "on screen",
+           &format!("0.1% low {}{}", num_or(sm.low01, 0), if older { " \u{b7} older count" } else { "" }), if older { AMBER } else { MUTED }, C_LOW);
     p.stat(32.0 + 3.0 * (cw + 10.0), y, cw, "REAL MS", &num_or(sm.real_ms, 1), "avg", &format!("shown {} ms", num_or(sm.shown_ms, 1)), MUTED, TEXT);
     p.stat(32.0 + 4.0 * (cw + 10.0), y, cw, "STUTTERS", &num_or(sm.stut, 0), "in session",
            &if sm.stut.is_finite() { format!("{} an hour", num_or(sm.stut_h, 1)) } else { "counted from 1.39".into() }, MUTED, TEXT);
@@ -527,7 +537,18 @@ pub(super) fn hist_session(p: &mut P, key: &str, game: &history::Game, s: &histo
 
     // against the game's average
     let others: Vec<history::Minute> = ss.iter().flat_map(|x| x.mins.iter().cloned()).collect();
-    let avg = history::sum(&others);
+    let mut avg = history::sum(&others);
+    // the game's lows: each session's own, weighted by its length
+    {
+        let (mut a1, mut a01, mut n1, mut n01) = (0.0f64, 0.0f64, 0.0f64, 0.0f64);
+        for x in ss {
+            let m = x.sum();
+            if m.low1.is_finite() && m.secs > 0.0 { a1 += (m.low1 * m.secs) as f64; n1 += m.secs as f64; }
+            if m.low01.is_finite() && m.secs > 0.0 { a01 += (m.low01 * m.secs) as f64; n01 += m.secs as f64; }
+        }
+        avg.low1 = if n1 > 0.0 { (a1 / n1) as f32 } else { f32::NAN };
+        avg.low01 = if n01 > 0.0 { (a01 / n01) as f32 } else { f32::NAN };
+    }
     let (vx, vy, vw, vh) = (32.0, 642.0, 1060.0, 278.0);
     p.fill(vx, vy, vw, vh, 0x0B0F14);
     p.border(vx, vy, vw, vh, LINE);
@@ -535,7 +556,7 @@ pub(super) fn hist_session(p: &mut P, key: &str, game: &history::Game, s: &histo
     let rows: [(&str, f32, f32, bool, u32, &str); 6] = [
         ("Real FPS", sm.real, avg.real, true, C_REAL, ""),
         ("Shown FPS", sm.shown, avg.shown, true, C_SHOWN, ""),
-        ("1% low (real, average of minutes)", sm.low1, avg.low1, true, C_LOW, ""),
+        ("1% low", sm.low1, avg.low1, true, C_LOW, ""),
         ("Stutters an hour", sm.stut_h, avg.stut_h, false, 0xB4BCC6, ""),
         ("Latency", sm.lat, avg.lat, false, 0xB4BCC6, " ms"),
         ("GPU temperature", settings::temp32(sm.gpu_t), settings::temp32(avg.gpu_t), false, 0xB4BCC6, "\u{b0}"),

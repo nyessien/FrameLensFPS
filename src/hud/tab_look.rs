@@ -20,8 +20,9 @@ pub(super) fn tab_look(p: &mut P, st: &Settings) {
     let cur_style = if mixing { st.style_sec[0] } else { st.style_all };
     let in_use: Vec<usize> = used.iter().map(|&v| settings::group_of_style(v)).collect();
     let all_i = settings::STYLE_GROUPS.len();
-    // every style shows until a group is picked
-    let grp = LOOK_GROUP.lock().unwrap().unwrap_or(all_i);
+    // the group last picked (kept in the settings), else the group of the
+    // style in use
+    let grp = if (0..=all_i as i32).contains(&st.style_group) { st.style_group as usize } else { in_use.first().copied().unwrap_or(all_i) };
     let _ = cur_style;
     let list: Vec<i32> = if grp >= all_i { settings::shown_styles() } else { settings::STYLE_GROUPS[grp].1.to_vec() };
     let per_row = 8;

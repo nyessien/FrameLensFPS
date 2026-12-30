@@ -1,0 +1,10 @@
+# The "New issue" page: bugs go to the bug report form (no GitHub account
+# needed there), questions to the FAQ; issues here stay open for ideas.
+blank_issues_enabled: true
+contact_links:
+  - name: Report a bug
+    url: https://docs.google.com/forms/d/e/1FAIpQLSd3lvsl8_toFToMR9cJ_uJhUn8JCZzhT57xHeXQfsajP9XPvw/viewform
+    about: A short form. In the app, App settings > About > REPORT A BUG fills in your version, Windows and hardware.
+  - name: Questions (FAQ, 27 languages)
+    url: https://nyessien.github.io/FrameLensFPS/faq.html
+    about: What FrameLens reads, privacy, shown and real FPS, the 1% and 0.1% lows and more.

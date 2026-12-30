@@ -27,8 +27,11 @@ pub(super) fn tab_sensors(p: &mut P, st: &Settings, ed: &Editing) {
             tx = 42.0 + w + 16.0;
         }
     }
-    // getting started, or what's new, at the right of the card
-    first_steps(p, 1246.0, 124.0, 306.0);
+    // getting started at the right of the card; else this session's average
+    // FPS and 1% low while a game runs, or the last game once it's closed
+    if !first_steps(p, 1246.0, 124.0, 306.0) {
+        session_or_last(p, &np.exe);
+    }
     p.text(tx, 126.0, 300.0, 16.0, "NOW PLAYING", Face::Semi, 11.0, MUTED, LEFT);
     let game = if np.game.is_empty() { "Waiting for a game" } else { &np.game };
     p.text(tx, 142.0, 900.0 - tx, 32.0, game, Face::Bold, 22.0, if np.game.is_empty() { MUTED } else { TEXT }, LEFT);
@@ -305,6 +308,30 @@ pub(super) fn tab_sensors(p: &mut P, st: &Settings, ed: &Editing) {
             p.fill(hx - w, y + 10.0, w, 20.0, lime());
             p.text(hx - w, y + 10.0, w, 20.0, t, Face::Bold, 10.0, ink(), CENTRE);
         } else {
+            // the Frame card: start the figures again from now
+            if *kind == "FRAME" {
+                let fs = crate::frames::current(0.0).0;
+                let at = fs.as_ref().and_then(|f| f.reset_at);
+                let t = match at { Some(a) => format!("RESET {}", history::clock(a)), None => "RESET FIGURES".into() };
+                let w = p.width(&t, Face::Bold, 9.5) + 26.0;
+                if fs.is_some() {
+                    // after a reset: a small × beside it goes back to the whole session
+                    if at.is_some() {
+                        let xw = 20.0;
+                        p.button(hx - xw, y + 10.0, xw, 20.0, "\u{d7}", false, 11.0, Act::ClearReset);
+                        p.border(hx - xw, y + 10.0, xw, 20.0, lime());
+                        hx -= xw + 4.0;
+                    }
+                    p.button(hx - w, y + 10.0, w, 20.0, &t, false, 9.5, Act::ResetFigures);
+                    if at.is_some() {
+                        p.border(hx - w, y + 10.0, w, 20.0, lime());
+                    }
+                } else {
+                    p.border(hx - w, y + 10.0, w, 20.0, LINE);
+                    p.text(hx - w, y + 10.0, w, 20.0, &t, Face::Bold, 9.5, 0x4A5563, CENTRE);
+                }
+                hx -= w + 10.0;
+            }
             if has_order {
                 let t = "RESET ORDER";
                 let w = p.width(t, Face::Bold, 9.5) + 14.0;
@@ -589,10 +616,9 @@ impl Row {
 
 /// One line in a list of options.
 #[derive(Clone)]
-#[allow(dead_code)]
 pub(super) enum Entry {
-    /// a reading of a group: (name, short for the button, reading)
-    Member(&'static str, &'static str, usize),
+    /// a reading of a group: (name, reading)
+    Member(&'static str, usize),
     /// a tick box: (name, short, ticked, what it does)
     Opt(&'static str, &'static str, bool, Act),
     /// one of a few: (name, short, chosen, what it does)
@@ -644,17 +670,17 @@ fn entries_of_inner(st: &Settings, r: &Row) -> Vec<Entry> {
         Row::G(g) => {
             let name = group(g).map_or("", |x| x.1);
             let mut v = match *g {
-                "gtemp" => vec![Head("PICK ANY"), Member("Core", "CORE", mi("gpu_t")), Member("Hotspot", "HOT", mi("gpu_hot")), Member("Memory", "MEM", mi("gpu_mem")),
-                                Member("Highest (the hottest now)", "HIGHEST", mi("gpu_hi"))],
-                "gpwr" => vec![Head("PICK ANY"), Member("Power draw", "DRAW", mi("gpu_pwr")), Member("Power cable", "CABLE", mi("pin16v"))],
-                "gclk" => vec![Head("PICK ANY"), Member("GPU clock", "GPU", mi("gpu_clk")), Member("Memory clock", "MEMORY", mi("mem_clk")),
+                "gtemp" => vec![Head("PICK ANY"), Member("Core", mi("gpu_t")), Member("Hotspot", mi("gpu_hot")), Member("Memory", mi("gpu_mem")),
+                                Member("Highest (the hottest now)", mi("gpu_hi"))],
+                "gpwr" => vec![Head("PICK ANY"), Member("Power draw", mi("gpu_pwr")), Member("Power cable", mi("pin16v"))],
+                "gclk" => vec![Head("PICK ANY"), Member("GPU clock", mi("gpu_clk")), Member("Memory clock", mi("mem_clk")),
                                Line, Opt("Show why it drops (HOT \u{b7} PWR \u{b7} LIM)", "WHY", st.clk_why, Act::ClkWhy)],
-                "cpu" => vec![Head("SHOW"), Member("Utilisation", "%", mi("cpu")), Member("Busiest thread", "BUSIEST", mi("cpu_max")), Member("Clock", "CLOCK", mi("cpu_clk")),
+                "cpu" => vec![Head("SHOW"), Member("Utilisation", mi("cpu")), Member("Busiest thread", mi("cpu_max")), Member("Clock", mi("cpu_clk")),
                               Line, Head("UTILISATION AS"), Radio("Percent", "%", !st.cpu_threads, Act::CpuAs(false)), Radio("Each thread (small bars)", "THREADS", st.cpu_threads, Act::CpuAs(true)),
                               Head("CLOCK AS"), Opt("Fastest core", "FASTEST", st.clk_fast, Act::ShowAs(6)), Opt("Average", "AVG", st.clk_avg, Act::ShowAs(7))],
-                "ram" => vec![Head("IN USE \u{b7} PICK ONE OR BOTH"), Member("In use", "", mi("ram")), Opt("    as GB", "GB", st.ram_gb, Act::ShowAs(4)), Opt("    as percent", "%", st.ram_pct, Act::ShowAs(5)),
-                              Line, Head("ALSO SHOW"), Member("Temperature", "TEMP", mi("ram_t")), Member("Read speed", "READ", mi("ram_rd")), Member("Write speed", "WRITE", mi("ram_wr"))],
-                "sspeed" => vec![Head("PICK ANY"), Member("Read", "READ", mi("ssd_r")), Member("Write", "WRITE", mi("ssd_w")), Member("Active", "ACTIVE", mi("ssd_act"))],
+                "ram" => vec![Head("IN USE \u{b7} PICK ONE OR BOTH"), Member("In use", mi("ram")), Opt("    as GB", "GB", st.ram_gb, Act::ShowAs(4)), Opt("    as percent", "%", st.ram_pct, Act::ShowAs(5)),
+                              Line, Head("ALSO SHOW"), Member("Temperature", mi("ram_t")), Member("Read speed", mi("ram_rd")), Member("Write speed", mi("ram_wr"))],
+                "sspeed" => vec![Head("PICK ANY"), Member("Read", mi("ssd_r")), Member("Write", mi("ssd_w")), Member("Active", mi("ssd_act"))],
                 _ => vec![],
             };
             v.push(Note(format!("{name}'s tick turns all of these on or off")));
@@ -710,7 +736,7 @@ fn draw_drop(p: &mut P, st: &Settings, dx: f64, ry: f64, dw: f64, rh: f64, r: &R
                 p.text(dx + 12.0, y + 4.0, dw - 24.0, 24.0, t, Face::Medium, 11.0, FAINT, LEFT);
                 y += 28.0;
             }
-            Entry::Member(name, _, i) => {
+            Entry::Member(name, i) => {
                 let on = st.on[*i];
                 let none = crate::overlay::no_data(METRICS[*i].key);
                 p.tick(dx + 12.0, y + 7.0, 16.0, on);
@@ -847,6 +873,12 @@ fn tiles_of(p: &P, st: &Settings, rows: &[Row], idle_w: i32, ed: &Editing) -> Ve
                 Some((ms, false)) => format!("~{ms:.0} ms from FG"),
                 None => from.to_string(),
             });
+        }
+        if matches!(METRICS[i].key, "avg" | "low1" | "low01") {
+            // started again (RESET FIGURES): from when, until the game closes
+            // room for the line always, so a reset never moves the boxes
+            sub = Some(crate::frames::current(0.0).0.and_then(|f| f.reset_at)
+                .map_or(String::new(), |a| format!("since {}", history::clock(a))));
         }
         if METRICS[i].key == "bottleneck" {
             // "CAPPED · V-SYNC (DRIVER)": the reason goes on its own small line
@@ -1102,4 +1134,48 @@ fn draw_tile(p: &mut P, t: &Tile, x: f64, y: f64, h: f64, open: Option<&'static 
         }
     }
     opened
+}
+
+/// The right of the Now playing card: THIS SESSION (average FPS and 1% low
+/// over the whole session) while a game runs; LAST GAME after it closes.
+fn session_or_last(p: &mut P, exe: &str) {
+    let (x, w) = (1246.0, 306.0);
+    let fps_rgb = METRICS[settings::metric("fps")].colour;
+    if !exe.is_empty() {
+        let f = crate::frames::current(0.0).0;
+        let fig = |v: Option<f64>| v.filter(|v| v.is_finite() && *v > 0.0).map_or("--".to_string(), |v| format!("{v:.0}"));
+        let (avg, low) = (fig(f.as_ref().and_then(|f| f.session_avg)), fig(f.as_ref().and_then(|f| f.session_low1)));
+        p.fill(x - 22.0, 128.0, 1.0, 46.0, LINE);
+        p.text(x, 126.0, w, 16.0, "THIS SESSION", Face::Semi, 11.0, MUTED, LEFT);
+        let mut cx = x;
+        for (v, lab) in [(avg, "AVG FPS"), (low, "1% LOW")] {
+            p.text(cx, 142.0, 120.0, 30.0, &v, Face::Mono, 22.0, if v == "--" { MUTED } else { fps_rgb }, LEFT);
+            let vw = p.width(&v, Face::Mono, 22.0);
+            p.text(cx + vw + 6.0, 154.0, 80.0, 14.0, lab, Face::Semi, 10.5, MUTED, LEFT);
+            cx += 150.0;
+        }
+        return;
+    }
+    // no game running: the last session of the last game run
+    let games = history::games();
+    let Some(g) = games.iter().max_by_key(|g| g.last) else { return };
+    let ses = history::load(&g.key);
+    let Some(s) = ses.last() else { return };
+    let sum = s.sum();
+    let day = match history::ago(s.start).as_str() {
+        d @ ("Today" | "Yesterday") => format!("{d} {}", history::clock(s.start)),
+        d => d.to_string(),
+    };
+    let mut line = vec![day, history::played(sum.secs)];
+    if sum.shown.is_finite() && sum.shown > 0.0 {
+        line.push(format!("avg {:.0}", sum.shown));
+    }
+    if sum.low1.is_finite() && sum.low1 > 0.0 {
+        line.push(format!("1% low {:.0}", sum.low1));
+    }
+    let title = if g.title.is_empty() { &g.key } else { &g.title };
+    p.fill(x - 22.0, 128.0, 1.0, 46.0, LINE);
+    p.text(x, 126.0, w, 16.0, "LAST GAME", Face::Semi, 11.0, MUTED, LEFT);
+    p.text(x, 141.0, w, 20.0, title, Face::Bold, 15.0, TEXT, LEFT);
+    p.text(x, 162.0, w, 16.0, &line.join(" \u{b7} "), Face::Medium, 11.0, MUTED, LEFT);
 }

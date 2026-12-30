@@ -176,7 +176,7 @@ dialog img{display:block;max-width:96vw;max-height:94vh;border-radius:10px;curso
 <a class="btn main" href="https://github.com/nyessien/FrameLensFPS/releases/latest/download/FrameLensFPSSetup.exe">Download for Windows</a>
 <a class="btn line" href="https://github.com/nyessien/FrameLensFPS">View on GitHub</a>
 </div>
-<p class="small">Version 1.0.1 · Windows 10 and 11 · about 3 MB · no account · updates itself · or get the <a href="https://github.com/nyessien/FrameLensFPS/releases/latest/download/FrameLensFPS.zip">portable zip</a></p>
+<p class="small">Version 1.0.3 · Windows 10 and 11 · about 3 MB · no account · updates itself · or get the <a href="https://github.com/nyessien/FrameLensFPS/releases/latest/download/FrameLensFPS.zip">portable zip</a></p>
 </div>
 <figure class="frame">
 <button type="button" class="pic" data-src="feat/hero.jpg?v=256" style="border:0;border-radius:10px"><img src="feat/hero.jpg?v=256" alt="Two FrameLens overlays over a game: the Glass style with FPS, frame times and GPU readings, and the List style with frame figures, GPU and CPU readings" width="960" height="640"></button>
@@ -372,8 +372,9 @@ dialog img{display:block;max-width:96vw;max-height:94vh;border-radius:10px;curso
 <div class="ghlinks">
 <a href="https://github.com/nyessien/FrameLensFPS"><b>The repository</b><span>Source code and the readme</span></a>
 <a href="https://github.com/nyessien/FrameLensFPS/releases"><b>Releases</b><span>Every version and what's new</span></a>
-<a href="https://github.com/nyessien/FrameLensFPS/issues"><b>Report a problem</b><span>Or suggest a feature</span></a>
-<a href="https://github.com/nyessien/FrameLensFPS/releases/latest/download/FrameLensFPS.zip"><b>Download 1.0.1</b><span>The latest zip, straight from GitHub</span></a>
+<a href="https://docs.google.com/forms/d/e/1FAIpQLSd3lvsl8_toFToMR9cJ_uJhUn8JCZzhT57xHeXQfsajP9XPvw/viewform" target="_blank" rel="noopener"><b>Report a bug</b><span>A short form, no account needed</span></a>
+<a href="https://github.com/nyessien/FrameLensFPS/issues"><b>Suggest a feature</b><span>On GitHub</span></a>
+<a href="https://github.com/nyessien/FrameLensFPS/releases/latest/download/FrameLensFPS.zip"><b>Download 1.0.3</b><span>The latest zip, straight from GitHub</span></a>
 </div>
 </div>
 </section>
@@ -381,6 +382,7 @@ dialog img{display:block;max-width:96vw;max-height:94vh;border-radius:10px;curso
 <section id="faq" style="border-top:1px solid var(--line)">
 <div class="head"><p class="kick">FAQ</p><h2>Questions.</h2></div>
 <div id="faqs"></div>
+<p style="margin-top:28px"><a class="btn line" href="faq.html">All questions, in 27 languages</a></p>
 </section>
 
 <section id="creators" style="padding-top:0">
@@ -395,7 +397,7 @@ dialog img{display:block;max-width:96vw;max-height:94vh;border-radius:10px;curso
 </section>
 
 <div class="band">
-<div><h2>Know what you're seeing.</h2><p>Free for Windows 10 and 11 · version 1.0.1</p></div>
+<div><h2>Know what you're seeing.</h2><p>Free for Windows 10 and 11 · version 1.0.3</p></div>
 <div class="row">
 <a class="btn light" href="https://github.com/nyessien/FrameLensFPS/releases/latest/download/FrameLensFPSSetup.exe">Download FrameLens FPS</a>
 <a class="btn" style="color:var(--paper);border:1.5px solid #5A5E64;padding:13.5px 24px" href="releases.html">Release notes</a>
@@ -404,7 +406,7 @@ dialog img{display:block;max-width:96vw;max-height:94vh;border-radius:10px;curso
 
 <footer>
 <span>FrameLens FPS · made by nyessien</span>
-<span><a href="releases.html">Release notes</a> · <a href="https://github.com/nyessien/FrameLensFPS">GitHub</a> · <a href="https://github.com/nyessien/FrameLensFPS/issues">Report a problem</a> · <a href="https://github.com/nyessien/FrameLensFPS/blob/main/LICENSE">MIT licence</a> · Uses Intel PresentMon (MIT licence)</span>
+<span><a href="releases.html">Release notes</a> · <a href="https://github.com/nyessien/FrameLensFPS">GitHub</a> · <a href="https://docs.google.com/forms/d/e/1FAIpQLSd3lvsl8_toFToMR9cJ_uJhUn8JCZzhT57xHeXQfsajP9XPvw/viewform" target="_blank" rel="noopener">Report a bug</a> · <a href="faq.html">FAQ</a> · <a href="https://github.com/nyessien/FrameLensFPS/blob/main/LICENSE">MIT licence</a> · Uses Intel PresentMon (MIT licence)</span>
 </footer>
 
 </div>
@@ -448,12 +450,12 @@ document.getElementById('gprev').addEventListener('click',()=>step(-1));
 document.getElementById('gnext').addEventListener('click',()=>step(1));
 strip.addEventListener('keydown',e=>{if(e.key==='ArrowRight'){step(1);e.preventDefault()}if(e.key==='ArrowLeft'){step(-1);e.preventDefault()}});
 const faqs=[
- ["Can it get me banned?","FrameLens doesn't open your game, read its memory, inject anything or install drivers. It reads the same Windows and driver data as Task Manager, HWiNFO and Intel's PresentMon. No tool can promise what every anti-cheat will do, but FrameLens stays away from everything they look for."],
+ ["Does FrameLens touch my games?","No. FrameLens never opens a running game, reads its memory or changes it, and it installs no drivers. It reads frame timing from Intel's PresentMon and readings from your graphics and hardware drivers, the same data Task Manager and HWiNFO use. It only writes its own files."],
  ["Why does it ask for administrator rights?","Windows only lets PresentMon read frame timing events for other programs with administrator rights. FrameLens itself doesn't change anything on your PC."],
  ["Do I need MSI Afterburner, RivaTuner or HWiNFO?","No. Frame timing and most graphics card readings work on their own. HWiNFO adds CPU temperatures, power cables and a few motherboard sensors, HWiNFO, AIDA64 or LibreHardwareMonitor can name your fans, and RivaTuner can feed the frame time graph if you already use it."],
  ["Does it slow my games down?","It's written in Rust and draws its overlay outside the game, in step with your screen. It uses a small amount of CPU and adds nothing to the game's own work."],
  ["Does it work with AMD and Intel?","Yes, graphics cards and CPUs from NVIDIA, AMD and Intel, desktops, laptops and handhelds. Some readings depend on what each maker's driver shares; the Sources page in the app shows where each one comes from."],
- ["Is it free?","Yes. The source is on GitHub, and you can report problems or suggest features there."],
+ ["Is it free?","Yes, and open source under the MIT licence. The source is on GitHub, where you can also suggest features. To report a bug, use the bug report form linked at the bottom of this page."],
  ["Windows says it doesn't recognise the app","FrameLens isn't code signed yet. Click More info, then Run anyway. You can check or build the source on GitHub."]
 ];
 document.getElementById('faqs').innerHTML=faqs.map(([q,a])=>`<details><summary>${q}</summary><p>${a}</p></details>`).join('');

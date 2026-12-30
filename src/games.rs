@@ -693,13 +693,23 @@ fn cpu_model(t: &str, amd: bool) -> Option<(u32, u32)> {
     }
 }
 
+/// Where an Intel "i3" to "i9" stands as its own word in upper-case text
+/// ("Core i5-4460", "i7 8700"), not inside another word or model name.
+fn intel_at(up: &str) -> Option<usize> {
+    let b = up.as_bytes();
+    (0..b.len().saturating_sub(1)).find(|&i| {
+        b[i] == b'I' && matches!(b[i + 1], b'3' | b'5' | b'7' | b'9')
+            && (i == 0 || !b[i - 1].is_ascii_alphanumeric())
+            && b.get(i + 2).map_or(true, |c| !c.is_ascii_alphabetic())
+    })
+}
+
 fn cpu_meets(mine: &str, need: &str) -> Option<bool> {
     let amd = mine.to_uppercase().contains("AMD") || mine.to_uppercase().contains("RYZEN");
     // plain letters only: the capitals sit at the same places as in `need`
     let up = need.to_ascii_uppercase();
-    let part = if amd { up.find("RYZEN").map(|i| &need[i..]) } else {
-        up.find("I3").or_else(|| up.find("I5")).or_else(|| up.find("I7")).or_else(|| up.find("I9")).map(|i| &need[i.saturating_sub(1)..])
-    }?;
+    // (an ASCII letter starts each find, so slicing there never splits a character)
+    let part = if amd { up.find("RYZEN").map(|i| &need[i..]) } else { intel_at(&up).map(|i| &need[i..]) }?;
     let m = cpu_model(mine, amd)?;
     let r = cpu_model(&format!(" {part}"), amd).or_else(|| cpu_model(part, amd))?;
     if m.0 >= r.0 && m.1 >= r.1 {
@@ -719,4 +729,25 @@ fn cpu_meets(mine: &str, need: &str) -> Option<bool> {
 pub fn exe_unknown(key: &str) -> bool {
     ["steam ", "xbox ", "gog "].iter().any(|p| key.strip_prefix(p).map_or(false, |r| !r.is_empty() && !r.contains('.')
         && (r.chars().all(|c| c.is_ascii_digit()) || *p != "steam ")))
+}
+
+#[cfg(test)]
+mod intel_tests {
+    use super::*;
+
+    #[test]
+    fn intel_word_only() {
+        assert_eq!(intel_at("INTEL CORE I5-4460"), Some(11));
+        assert_eq!(intel_at("I7 8700"), Some(0));
+        assert_eq!(intel_at("AI3 ENGINE"), None);
+        assert_eq!(intel_at("HI5"), None);
+        assert_eq!(intel_at("I5X"), None);
+        // a letter that isn't plain English right before it: no crash, still found
+        let need = "Intel製i5-4460";
+        let up = need.to_ascii_uppercase();
+        let i = intel_at(&up).unwrap();
+        assert_eq!(&need[i..], "i5-4460");
+        let _ = cpu_meets("AMD Ryzen 7 9800X3D", "インテルCore™i5");
+        let _ = cpu_meets("Intel Core i7-12700K", "Core™i5-8400 / Ryzen 5 3600");
+    }
 }

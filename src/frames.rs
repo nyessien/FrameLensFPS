@@ -110,10 +110,17 @@ impl Session {
         self.hist[((ms * 10.0) as usize).min(2000)] += 1;
     }
     fn low1(&self) -> Option<f64> {
-        if self.frames < 100 {
+        self.low_pct(1.0, 100)
+    }
+    fn low01(&self) -> Option<f64> {
+        self.low_pct(0.1, 1000)
+    }
+    /// The p% low over the whole session, once it has enough frames.
+    fn low_pct(&self, p: f64, min: u64) -> Option<f64> {
+        if self.frames < min {
             return None;
         }
-        let want = (self.frames as f64 * 0.01).max(1.0) as u64;
+        let want = (self.frames as f64 * p / 100.0).max(1.0) as u64;
         let mut n = 0u64;
         for b in (0..self.hist.len()).rev() {
             n += self.hist[b] as u64;
@@ -463,6 +470,9 @@ pub struct Stats {
     pub session_s: u64,         // play time, seconds
     pub session_avg: Option<f64>,
     pub session_low1: Option<f64>,
+    pub session_low01: Option<f64>,
+    /// the average FPS over the last 30 seconds (the same frames as the lows)
+    pub avg: Option<f64>,
     pub fg: Option<String>,     // "4×", "3×", "2×": the multiplier in use now
     pub fg_name: Option<String>, // "DLSS Multi Frame Generation", ...
     pub stutters: u32,          // this session
@@ -831,6 +841,11 @@ fn analyse(p: &mut Proc, pid: u32) -> Option<Stats> {
         session_s: ses.start.elapsed().as_secs(),
         session_avg: (ses.total_ms > 0.0 && ses.frames > 30).then(|| ses.frames as f64 * 1000.0 / ses.total_ms),
         session_low1: ses.low1(),
+        session_low01: ses.low01(),
+        avg: {
+            let sum: f64 = win.iter().map(|v| *v as f64).sum();
+            (win.len() >= 30 && sum > 0.0).then(|| win.len() as f64 * 1000.0 / sum)
+        },
         flat,
         held: at_refresh,
         pace,

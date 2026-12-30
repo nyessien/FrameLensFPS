@@ -20,6 +20,7 @@ pub const GROUPS: [&str; 6] = ["Frame", "GPU", "CPU", "System", "Cooling", "SSD"
 
 pub const METRICS: &[Metric] = &[
     Metric { key: "fps", group: 0, full: "FPS", short: "FPS", colour: 0x7EE787, widest: "000" },
+    Metric { key: "avg", group: 0, full: "Average FPS", short: "AVG", colour: 0x7EE787, widest: "000" },
     Metric { key: "ft", group: 0, full: "Frame time", short: "FT", colour: 0xFFB74D, widest: "00.0 ms" },
     Metric { key: "low1", group: 0, full: "1% low", short: "1% low", colour: 0x7EE787, widest: "000" },
     Metric { key: "low01", group: 0, full: "0.1% low", short: "0.1% low", colour: 0x7EE787, widest: "000" },
@@ -78,7 +79,7 @@ pub const METRICS: &[Metric] = &[
 /// while that one is on: the lows under FPS, the busy times under frame time.
 pub fn parent_of(key: &str) -> Option<&'static str> {
     match key {
-        "low1" | "low01" => Some("fps"),
+        "avg" | "low1" | "low01" => Some("fps"),
         "gpu_busy" | "cpu_busy" => Some("ft"),
         _ => None,
     }
@@ -203,6 +204,7 @@ pub struct AlertDef {
 pub const ALERTS: &[AlertDef] = &[
     AlertDef { key: "fps", group: 0, name: "FPS drops below", unit: "", warn: 60.0, crit: 30.0, low_is_bad: true, on: true },
     AlertDef { key: "spike", group: 0, name: "Stutter spike", unit: " ms", warn: 3.0, crit: 50.0, low_is_bad: false, on: true },
+    AlertDef { key: "avg", group: 0, name: "Average FPS drops below", unit: "", warn: 60.0, crit: 40.0, low_is_bad: true, on: false },
     AlertDef { key: "low1", group: 0, name: "1% low drops below", unit: "", warn: 45.0, crit: 30.0, low_is_bad: true, on: false },
     AlertDef { key: "lat", group: 0, name: "Latency", unit: " ms", warn: 50.0, crit: 80.0, low_is_bad: false, on: true },
     AlertDef { key: "anim", group: 0, name: "Animation error", unit: "%", warn: 10.0, crit: 25.0, low_is_bad: false, on: false },
@@ -241,6 +243,10 @@ pub struct Settings {
     pub lat_from: i32,    // latency from: 0 AUTO (Reflex, else PresentMon), 1 REFLEX only, 2 PRESENTMON only
     pub anim_real: bool,  // animation error: the worst of the last second (the game's own frames)
     pub anim_avg: bool,   // animation error: the average over the last second
+    /// Average FPS, 1% low and 0.1% low over the whole session (else the last 30 s)
+    pub avg_ses: bool,
+    pub low1_ses: bool,
+    pub low01_ses: bool,
     pub ftg_on: bool,   // the frame time graph, its own panel
     pub outline: bool,  // No panel: a thin dark outline round the text, not a soft shadow
     pub ftg_slot: i32,  // where its panel sits: 0 first, then after Frame, GPU, CPU, System, Cooling, SSD
@@ -264,6 +270,8 @@ pub struct Settings {
     pub names: bool,
     pub compact: bool,      // kept for old files: since 2.49 the horizontal layout is always one slim line
     pub cnames: i32,
+    /// a small tag after the latency saying what lowers it (REFLEX, XELL, AL2); off by default
+    pub lat_tag: bool,
     pub fg_added: bool,     // the overlay shows what frame generation adds to latency ("FG 32")        // names in the slim line: 0 off, 1 where needed, 2 above, 3 before
     pub mix: bool,          // a style per section (else one style for all)
     pub style_all: i32,     // 0..5
@@ -414,13 +422,13 @@ impl Settings {
 impl Default for Settings {
     fn default() -> Self {
         // a sensible starting set; everything else is a tick away
-        let on = METRICS.iter().map(|m| !matches!(m.key, "ssd_act" | "ssd_w" | "gpu_mem" | "gpu_hi" | "pin16v" | "session" | "gpu_clk"
+        let on = METRICS.iter().map(|m| !matches!(m.key, "avg" | "ssd_act" | "ssd_w" | "gpu_mem" | "gpu_hi" | "pin16v" | "session" | "gpu_clk"
             | "mem_clk" | "gpu_fan" | "cpu_clk" | "clock" | "fan1" | "fan2" | "fan3" | "fan4" | "fan5" | "fan6" | "fan7" | "fan8" | "ssd_free" | "anim" | "jitter" | "loss" | "self")
             // the battery only where there is one (laptops and handhelds)
             && (m.key != "battery" || crate::sensors::has_battery())).collect();
         let limits = ALERTS.iter().map(|a| Limit { on: a.on, warn: a.warn, crit: a.crit }).collect();
         Settings {
-            on, ft_number: true, lat_from: 0, cb_safe: false, anim_real: true, anim_avg: false, ftg_on: true, outline: false, ftg_slot: 1, stutter_mode: 2, stutter_sens: 1, stutter_flash: 0, stutter_sound: false, stutter_why: true, cpu_threads: false, thr_panel: false, thr_spot: 3, thr_across: false, game_art: 2, bench_len: 60, bench_view: 0, bench_metric: -1, fg_tag: true, real_fps: true, edge_lines: 0, horizontal: false, names: true, compact: false, cnames: 2, fg_added: false, mix: true,
+            on, ft_number: true, lat_from: 0, cb_safe: false, anim_real: true, anim_avg: false, avg_ses: false, low1_ses: false, low01_ses: false, ftg_on: true, outline: false, ftg_slot: 1, stutter_mode: 2, stutter_sens: 1, stutter_flash: 0, stutter_sound: false, stutter_why: true, cpu_threads: false, thr_panel: false, thr_spot: 3, thr_across: false, game_art: 2, bench_len: 60, bench_view: 0, bench_metric: -1, fg_tag: true, real_fps: true, edge_lines: 0, horizontal: false, names: true, compact: false, cnames: 2, fg_added: false, lat_tag: false, mix: true,
             style_all: 1, style_sec: [4, 3, 2, 1, 1, 1], background: 0, tint: 55, hud_colours: false, scale: 130,
             game_name: true, hw_names: 1, place: 0, patch_notes: true, split: false, split_at: [1, 0, 0, 2, 2, 5], gap: 20, nudge_x: 0, nudge_y: 0, only_in_game: false,
             game_mode: 0, quiet_alerts: 2, quiet_drops: true, quiet_hold: true, desk_mode: 0, strip_parts: 7,
@@ -485,6 +493,9 @@ impl Settings {
                 "cb_safe" => s.cb_safe = b,
                 "lat_from" => s.lat_from = n.unwrap_or(0).clamp(0, 2),
                 "anim_avg" => s.anim_avg = b,
+                "avg_ses" => s.avg_ses = b,
+                "low1_ses" => s.low1_ses = b,
+                "low01_ses" => s.low01_ses = b,
                 "ftg_on" => s.ftg_on = b,
                 "outline" => s.outline = b,
                 "thr_panel" => s.thr_panel = b,
@@ -509,6 +520,7 @@ impl Settings {
                 "compact" => s.compact = b,
                 "cnames" => s.cnames = n.unwrap_or(2).clamp(0, 3),
                 "fg_added" => s.fg_added = b,
+                "lat_tag" => s.lat_tag = b,
                 "mix" => s.mix = b,
                 "style_all" => s.style_all = n.unwrap_or(1).clamp(0, 99),
                 "style_sec" => {
@@ -749,6 +761,9 @@ impl Settings {
         put("cb_safe", b(self.cb_safe).into());
         put("lat_from", self.lat_from.to_string());
         put("anim_avg", b(self.anim_avg).into());
+        put("avg_ses", b(self.avg_ses).into());
+        put("low1_ses", b(self.low1_ses).into());
+        put("low01_ses", b(self.low01_ses).into());
         put("ftg_on", b(self.ftg_on).into());
         put("outline", b(self.outline).into());
         put("thr_panel", b(self.thr_panel).into());
@@ -773,6 +788,7 @@ impl Settings {
         put("compact", b(self.compact).into());
         put("cnames", self.cnames.to_string());
         put("fg_added", b(self.fg_added).into());
+        put("lat_tag", b(self.lat_tag).into());
         put("mix", b(self.mix).into());
         put("style_ver", "3".to_string());
         put("style_all", self.style_all.to_string());
@@ -966,6 +982,7 @@ pub fn get() -> Settings {
     // shows the changes straight away, before they're applied
     if let Some(d) = live_draft() {
         apply(&mut s, &d, PROFILE_PARTS);
+        sync_ses(&s);
         return s;
     }
     let pr = profiles().lock().unwrap();
@@ -974,7 +991,28 @@ pub fn get() -> Settings {
             apply(&mut s, &p.s, PROFILE_PARTS);
         }
     }
+    sync_ses(&s);
     s
+}
+
+/// Which of Average FPS, 1% low and 0.1% low cover the whole session (bits
+/// 1, 2, 4), for code that reads figures without the settings at hand.
+pub static SES: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+fn sync_ses(s: &Settings) {
+    let b = s.avg_ses as u8 | (s.low1_ses as u8) << 1 | (s.low01_ses as u8) << 2;
+    SES.store(b, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// This figure covers the whole session ("avg", "low1" or "low01").
+pub fn ses_of(key: &str) -> bool {
+    let b = SES.load(std::sync::atomic::Ordering::Relaxed);
+    match key {
+        "avg" => b & 1 != 0,
+        "low1" => b & 2 != 0,
+        "low01" => b & 4 != 0,
+        _ => false,
+    }
 }
 
 // ---- changing a game's profile on the Sensors, Look and Place tabs -------------
@@ -1166,6 +1204,9 @@ pub fn apply(dst: &mut Settings, src: &Settings, controls: u32) {
         dst.cb_safe = src.cb_safe;
         dst.lat_from = src.lat_from;
         dst.anim_avg = src.anim_avg;
+        dst.avg_ses = src.avg_ses;
+        dst.low1_ses = src.low1_ses;
+        dst.low01_ses = src.low01_ses;
         dst.fg_tag = src.fg_tag;
         dst.real_fps = src.real_fps;
         dst.vram_gb = src.vram_gb;
@@ -1176,6 +1217,7 @@ pub fn apply(dst: &mut Settings, src: &Settings, controls: u32) {
         dst.clk_avg = src.clk_avg;
         dst.names = src.names;
         dst.fg_added = src.fg_added;
+        dst.lat_tag = src.lat_tag;
         dst.game_name = src.game_name;
         dst.hw_names = src.hw_names;
         dst.cpu_threads = src.cpu_threads;

@@ -216,8 +216,10 @@ fn num(key: &str, s: &Snap) -> Option<f64> {
     match key {
         "fps" => fs.map(|f| f.fps),
         "ft" => fs.map(|f| f.ft),
-        "low1" => fs.and_then(|f| f.low1),
-        "low01" => fs.and_then(|f| f.low01),
+        // the last 30 seconds, or the whole session when chosen
+        "avg" => fs.and_then(|f| if crate::settings::ses_of("avg") { f.session_avg } else { f.avg }),
+        "low1" => fs.and_then(|f| if crate::settings::ses_of("low1") { f.session_low1 } else { f.low1 }),
+        "low01" => fs.and_then(|f| if crate::settings::ses_of("low01") { f.session_low01 } else { f.low01 }),
         "lat" => fs.and_then(|f| f.lat),
         "gpu" => r.gpu_util,
         "gpu_t" => r.gpu_temp,
@@ -301,16 +303,37 @@ fn shown_with(key: &str, s: &Snap, st: &Settings) -> String {
         },
         // with frame generation, when chosen: what frame generation adds, in
         // front of the latency ("+24 ms | 46 ms"; see draw: \x1f)
-        "lat" if st.fg_added => match (text_of(key, num(key, s)), fg_added(s)) {
-            (t, Some((ms, _))) if t != "--" => format!("+{ms:.0} ms\x1f{t}"),
-            (t, _) => t,
-        },
+        "lat" if st.fg_added || st.lat_tag => {
+            let t = text_of(key, num(key, s));
+            if t == "--" {
+                return t;
+            }
+            let t = match fg_added(s) {
+                Some((ms, _)) if st.fg_added => format!("+{ms:.0} ms\x1f{t}"),
+                _ => t,
+            };
+            // what's lowering it, when chosen (see draw: \x1e): Reflex or XeLL
+            // as seen in the frames, else Anti-Lag 2 from the game's settings
+            let tag = if !st.lat_tag { None } else {
+                fs.and_then(|f| match f.lat_src {
+                    1 => Some("REFLEX"),
+                    3 => Some("XELL"),
+                    _ => crate::upmode::al2_on(&f.exe).then_some("AL2"),
+                })
+            };
+            match tag { Some(g) => format!("{t}\x1e{g}"), None => t }
+        }
         // with frame generation: the time each frame is shown, then the time
         // between the game's own (real) frames
         "ft" => match fs.and_then(|f| f.rendered.filter(|r| *r > 0.0).map(|r| (f.ft, 1000.0 / r))) {
             Some((shown, rend)) if shown > 0.0 => format!("{shown:.1} \u{b7} {rend:.1} ms"),
             _ => text_of(key, num(key, s)),
         },
+        // over the whole session: a small SES after the figure (see draw: \x1e)
+        "avg" | "low1" | "low01" => {
+            let t = text_of(key, num(key, s));
+            if t != "--" && crate::settings::ses_of(key) { format!("{t}\x1eSES") } else { t }
+        }
         "bottleneck" => fs.and_then(|f| f.bottleneck.clone().map(|b| match cap_why(f) {
             Some(w) => format!("CAPPED \u{b7} {w}"),
             None => b,
@@ -699,7 +722,7 @@ fn idle_hidden(key: &str, s: &Snap, st: &Settings) -> bool {
 fn text_of(key: &str, v: Option<f64>) -> String {
     let Some(v) = v else { return "--".into() };
     match key {
-        "fps" | "low1" | "low01" => format!("{v:.0}"),
+        "fps" | "avg" | "low1" | "low01" => format!("{v:.0}"),
         "ft" => format!("{v:.1} ms"),
         "lat" => format!("{v:.0} ms"),
         "gpu" | "cpu" | "ssd_act" => format!("{v:.0}%"),
@@ -859,7 +882,7 @@ fn frac_of(key: &str, v: Option<f64>, s: &Snap) -> f32 {
     let Some(v) = v else { return 0.0 };
     let hw = &s.hw;
     let f = match key {
-        "fps" | "low1" | "low01" => v / (hw.refresh_hz.max(60) as f64),
+        "fps" | "avg" | "low1" | "low01" => v / (hw.refresh_hz.max(60) as f64),
         "ft" => v / 33.3,
         "lat" => v / 100.0,
         "gpu" | "cpu" | "ssd_act" => v / 100.0,
@@ -1441,7 +1464,7 @@ struct SecRec {
 fn sector_colour(key: &str, s: &Snap) -> Option<u32> {
     static SEC: Mutex<Option<(String, u64, HashMap<String, SecRec>)>> = Mutex::new(None);
     let dir = match key {
-        "fps" | "low1" | "low01" => 1.0,
+        "fps" | "avg" | "low1" | "low01" => 1.0,
         "ft" | "lat" | "gpu_t" | "cpu_t" | "gpu_hot" | "gpu_mem" | "gpu_hi" | "ssd_t" => -1.0,
         _ => return None,
     };
@@ -1716,6 +1739,7 @@ fn tiny_name(i: usize) -> String {
         "gpu_hi" => "HIGHEST".into(),
         "anim" => "ANIM".into(),
         "mem_clk" => "MEM CLK".into(),
+        "avg" => "AVG".into(),
         "low1" => "1% LOW".into(),
         "low01" => "0.1% LOW".into(),
         "ram_t" => "TEMP".into(),

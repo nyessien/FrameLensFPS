@@ -148,6 +148,11 @@ pub(super) fn run_act_on(act: Act) {
                 crate::need_pcl_now("REFLEX chosen");
             }
         }
+        Act::LowSes(n, ses) => settings::update(|s| match n {
+            0 => s.avg_ses = ses,
+            1 => s.low1_ses = ses,
+            _ => s.low01_ses = ses,
+        }),
         Act::AnimAs(shown) => settings::update(|s| {
             if shown { s.anim_avg = !s.anim_avg } else { s.anim_real = !s.anim_real }
             if !s.anim_real && !s.anim_avg {
@@ -175,6 +180,7 @@ pub(super) fn run_act_on(act: Act) {
         Act::NamesSet(v) => settings::update(|s| s.names = v),
         Act::CNames(v) => settings::update(|s| s.cnames = v),
         Act::FgAdded => settings::update(|s| s.fg_added = !s.fg_added),
+        Act::LatTag => settings::update(|s| s.lat_tag = !s.lat_tag),
         Act::FontFigures => settings::update(|s| s.font_figures = !s.font_figures),
         Act::LookBig => {
             LOOK_BIG.fetch_xor(true, std::sync::atomic::Ordering::Relaxed);

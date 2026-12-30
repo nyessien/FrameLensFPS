@@ -93,7 +93,7 @@ pub struct Sess {
     /// Where its latency came from: "Reflex", "XeLL", "PresentMon" (2.57).
     pub lat_src: String,
     /// Low latency settings: the game's ("Anti-Lag 2", "Reflex On") and the
-    /// AMD driver's Anti-Lag (1.01).
+    /// AMD driver's Anti-Lag (1.0.1).
     pub lowlat: String,
     pub mins: Vec<Minute>,
     pub stutters: Vec<StutterRec>,

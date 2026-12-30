@@ -10,8 +10,8 @@ BEGIN
     BEGIN
       VALUE "FileDescription", "FrameLens FPS"
       VALUE "ProductName", "FrameLens FPS"
-      VALUE "FileVersion", "1.01"
-      VALUE "ProductVersion", "1.01"
+      VALUE "FileVersion", "1.0.1"
+      VALUE "ProductVersion", "1.0.1"
       VALUE "CompanyName", "Nyeneime Ibokessien"
     END
   END

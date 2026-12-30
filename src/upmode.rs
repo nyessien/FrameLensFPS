@@ -1381,6 +1381,16 @@ pub static READ_ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBoo
 /// (DLSS Quality, FSR Balanced, the render scale, the DLSS model) are left
 /// out: read from settings files they were too often wrong, so FrameLens
 /// doesn't show them. The settings log still notes them, for recipes.
+/// The game's settings file says AMD Anti-Lag 2 is on (only what's already
+/// been read: cheap enough for the overlay).
+pub fn al2_on(exe: &str) -> bool {
+    if let Ok(f) = crate::testenv("FLFPS_FAKE_AL2") {
+        return f == "1";
+    }
+    let k = K.lock().unwrap();
+    k.get(&exe.to_lowercase()).and_then(|kn| kn.result.as_ref()).map_or(false, |u| u.other_latency.contains(&"Anti-Lag 2"))
+}
+
 /// Forgets the game settings already read (read again when next shown).
 pub fn clear() {
     K.lock().unwrap().clear();

@@ -208,6 +208,8 @@ pub fn value(key: &str, r: &Readings, fs: Option<&Stats>) -> Option<(f64, String
         "lat" => fs.and_then(|s| s.lat),
         "anim" => fs.and_then(|s| s.anim_pct),
         "low1" => fs.and_then(|s| s.low1),
+        // the last 30 seconds, so one bad second doesn't set it off
+        "avg" => fs.and_then(|s| s.avg),
         "gpu_t" => r.gpu_temp,
         "gpu_hot" => r.gpu_hot,
         "gpu_mem" => r.gpu_mem_t,

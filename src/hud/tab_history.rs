@@ -616,7 +616,7 @@ pub(super) fn hist_session(p: &mut P, key: &str, game: &history::Game, s: &histo
     let lsrc = match s.lat_src.as_str() { "Reflex" => " \u{b7} Reflex", "XeLL" => " \u{b7} Intel XeLL", "PresentMon" => " \u{b7} estimated", "mixed" => " \u{b7} mixed sources", _ => "" };
     let lt = am(sm.lat, sm.lat_max, " ms");
     kv(p, 847.0, "Latency", &if lt.starts_with('\u{2013}') { lt } else { format!("{lt}{lsrc}") });
-    // the low latency settings during it (1.01 on)
+    // the low latency settings during it (1.0.1 on)
     if !s.lowlat.is_empty() {
         kv(p, 876.0, "Low latency", &s.lowlat);
     }

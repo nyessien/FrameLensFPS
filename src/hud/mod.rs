@@ -125,6 +125,7 @@ enum Act {
     SettingsUndo,            // Reset: put the old settings back
     UpdateNow,         // look for a newer FrameLens now
     BenchImage,
+    LowSes(u8, bool), // Average FPS (0), 1% low (1), 0.1% low (2): the whole session (true) or the last 30 s
     AnimAs(bool), // animation error: tick or untick AVERAGE (true) or REAL (false)
 
     FgTag,
@@ -141,6 +142,7 @@ enum Act {
     NamesSet(bool),
     CNames(i32),
     FgAdded,
+    LatTag,                  // the tag after the latency (REFLEX, XELL, AL2)
     FontFigures,
     LookBig,
     Horizontal(bool),
@@ -729,7 +731,7 @@ fn hwinfo_note(p: &mut P, st: &Settings) {
 
 fn source_of(key: &str) -> String {
     let fd = crate::sensors::found().lock().unwrap().clone();
-    if ["fps", "ft", "low1", "low01", "gpu_busy", "cpu_busy", "bottleneck", "session", "stutters", "anim"].contains(&key) {
+    if ["fps", "avg", "ft", "low1", "low01", "gpu_busy", "cpu_busy", "bottleneck", "session", "stutters", "anim"].contains(&key) {
         return "PresentMon".into();
     }
     if key == "threads" {
@@ -1192,7 +1194,7 @@ fn tour_overlay(ui: &mut Ui) {
 const WHATS_NEW: [&str; 3] = [
     "AMD Anti-Lag 2 tag, and the driver's Anti-Lag",
     "Intel Arc temps, power and clocks, no HWiNFO",
-    "Low latency settings kept in History",
+    "Average FPS, over 30 seconds or the session",
 ];
 
 /// Getting started (a new install, until done or closed) or What's new (after
@@ -5209,11 +5211,17 @@ fn dash_render(d: &mut Dash, cv: &mut Canvas) {
                 p.border(x + 1.0, y + 1.0, w - 2.0, h - 2.0, edge);
             }
             let lab_px = (h * 0.13).clamp(11.0, 20.0);
-            let shown = matches!(m.key, "low1" | "low01") && crate::overlay::FG_NOW.load(std::sync::atomic::Ordering::Relaxed);
-            let label = format!("{} \u{b7} {}{}", settings::GROUPS[m.group as usize % 6].to_uppercase(), settings::metric_full(i), if shown { " (shown)" } else { "" });
+            let shown = matches!(m.key, "avg" | "low1" | "low01") && crate::overlay::FG_NOW.load(std::sync::atomic::Ordering::Relaxed);
+            // which time an average or low covers
+            let over = match m.key {
+                "avg" | "low1" | "low01" => if settings::ses_of(m.key) { " \u{b7} SESSION" } else { " \u{b7} LAST 30 S" },
+                _ => "",
+            };
+            let label = format!("{} \u{b7} {}{}{over}", settings::GROUPS[m.group as usize % 6].to_uppercase(), settings::metric_full(i), if shown { " (shown)" } else { "" });
             let lab_px = fit_px(&mut p, &label, Face::Semi, lab_px, w - if edit { 78.0 } else { 24.0 });
             p.text(x + 12.0, y + 8.0, w - 24.0, lab_px * 1.4, &label, Face::Semi, lab_px, if on || !edit { MUTED } else { 0x3A444F }, LEFT);
-            let val = crate::overlay::text_now(m.key);
+            // a figure's small tag (HOT, SES) as a word after it here
+            let val = crate::overlay::text_now(m.key).replace('\x1e', " ");
             let vmax = (h * 0.5).min(120.0);
             let vpx = fit_px(&mut p, &val, Face::Mono, vmax, w - 34.0);
             let vy = y + 8.0 + lab_px * 1.4 + ((h - 8.0 - lab_px * 1.4) - vpx * 1.2) / 2.0;

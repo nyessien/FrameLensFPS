@@ -78,10 +78,16 @@ The app
 - Runs in the tray, keeping the overlay running when the window is closed.
 ```
 
-## 1.01
+## 1.0.1
 
 ```text
-AMD Anti-Lag and direct Intel Arc readings, read only like everything else in FrameLens: it never opens or touches a game.
+Average FPS, AMD Anti-Lag and direct Intel Arc readings, read only like everything else in FrameLens: it never opens or touches a game.
+
+Average FPS
+- A new Average FPS reading, on the Sensors tab, the overlay (AVG) and the Dashboard. Off until you tick it.
+- Choose 30 S (the last 30 seconds, the same frames as the lows) or SESSION (since the game started, the same figure as the summary card).
+- The 1% and 0.1% lows get the same two buttons. A small SES after a figure means it covers the whole session.
+- A new alert, Average FPS drops below (off to start with), using the 30 second average.
 
 AMD Anti-Lag 2
 - A new ANTI-LAG 2 tag on the Games tab for games built with it, next to DLSS, FSR, XeSS, Reflex and XeLL.
@@ -89,6 +95,10 @@ AMD Anti-Lag 2
 - Counter-Strike 2, Dota 2 and Ghost of Tsushima are on a small built-in list too, for when a game's file can't be read.
 - The game card shows AMD Anti-Lag 2 under Tech in this game, and On now when the game's settings file says it's on.
 - Unreal Engine's r.AMD.AntiLag2 setting is now read from the game's settings files.
+
+Low latency tag (off by default)
+- A new TAG button on the Latency box puts a small tag after the latency figure saying what's lowering it: REFLEX or XELL when seen in the frames, or AL2 when the game's settings say Anti-Lag 2 is on.
+- It explains the number and changes nothing. Off until you switch it on.
 
 Driver Anti-Lag (AMD cards, beta)
 - The Anti-Lag switch in AMD Software (Off, Anti-Lag or Anti-Lag Next) shows on the game card.

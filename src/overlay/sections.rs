@@ -379,7 +379,7 @@ pub(super) fn section_base_at(c: &Ctx, g: usize, items: &[usize], horizontal: bo
         let mut parts: Vec<(String, String, u32)> = rest.iter().map(|&i| (label(i), val(i), col(i))).collect();
         if let Some(rv) = &real {
             // Real FPS goes with the other figures, after the lows and latency
-            let at = rest.iter().rposition(|&i| matches!(key(i), "low1" | "low01" | "lat")).map_or(0, |p| p + 1);
+            let at = rest.iter().rposition(|&i| matches!(key(i), "avg" | "low1" | "low01" | "lat")).map_or(0, |p| p + 1);
             parts.insert(at, ("Real".into(), rv.clone(), 0x4FC3F7));
         }
         real_done = true;
@@ -704,7 +704,7 @@ pub(super) fn cards_block(c: &Ctx, g: usize, items: &[usize], across: bool, comp
         // the vertical panel: a big FPS card beside the other frame cards
         let real = if st.real_fps { fs.and_then(|f| f.rendered).map(|r| format!("{r:.0}")) } else { None };
         if let Some(rv) = real {
-            let at = items.iter().rposition(|&i| matches!(key(i), "low1" | "low01" | "lat")).map_or(1, |p| p + 1);
+            let at = items.iter().rposition(|&i| matches!(key(i), "avg" | "low1" | "low01" | "lat")).map_or(1, |p| p + 1);
             tiles.insert(at.min(tiles.len()), Tile { lab: "REAL".into(), val: rv, rgb: 0x4FC3F7, big: false });
         }
         let fps = tiles.remove(0);

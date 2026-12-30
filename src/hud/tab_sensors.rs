@@ -622,7 +622,15 @@ fn entries_of_inner(st: &Settings, r: &Row) -> Vec<Entry> {
                           Radio("Auto (Reflex or Intel XeLL when the game has it)", "AUTO", st.lat_from == 0, Act::LatFrom(0)),
                           Radio("Reflex or Intel XeLL (measured)", "MEASURED", st.lat_from == 1, Act::LatFrom(1)),
                           Radio("PresentMon", "PRESENTMON", st.lat_from == 2, Act::LatFrom(2)),
-                          Line, Opt("Show what frame generation adds, in front of the latency (+24 ms)", "FG ADDED", st.fg_added, Act::FgAdded)],
+                          Line, Opt("Show what frame generation adds, in front of the latency (+24 ms)", "FG ADDED", st.fg_added, Act::FgAdded),
+                          Opt("Show what's lowering it, after the figure (REFLEX \u{b7} XELL \u{b7} AL2)", "TAG", st.lat_tag, Act::LatTag)],
+            // over the last 30 seconds (like the lows) or the whole session
+            k @ ("avg" | "low1" | "low01") => {
+                let ses = match k { "avg" => st.avg_ses, "low1" => st.low1_ses, _ => st.low01_ses };
+                let n = match k { "avg" => 0u8, "low1" => 1, _ => 2 };
+                vec![Head("OVER \u{b7} PICK ONE"), Radio("The last 30 seconds", "30 S", !ses, Act::LowSes(n, false)),
+                     Radio("The whole session", "SESSION", ses, Act::LowSes(n, true))]
+            }
             "anim" => vec![Head("SHOW AS"), Opt("Real", "REAL", st.anim_real, Act::AnimAs(false)), Opt("Average", "AVG", st.anim_avg, Act::AnimAs(true))],
             "vram" => vec![Head("SHOW AS \u{b7} PICK ONE OR BOTH"), Opt("GB", "GB", st.vram_gb, Act::ShowAs(2)), Opt("Percent", "%", st.vram_pct, Act::ShowAs(3))],
             "self" => vec![Head("SHOW AS \u{b7} PICK ONE OR BOTH"), Opt("Memory (MB)", "MB", st.self_mb, Act::ShowAs(8)), Opt("CPU %", "CPU %", st.self_cpu, Act::ShowAs(9))],
@@ -934,13 +942,14 @@ fn tile_w(p: &P, t: &Tile) -> f64 {
         return (cw + 2.0).max(p.width(&t.name, Face::Semi, NAME_PX) + 20.0).ceil();
     }
     let nw = p.width(&t.name, Face::Semi, NAME_PX);
-    let shape: String = t.value.chars().map(|ch| if ch.is_ascii_digit() { '0' } else { ch }).collect();
+    let shape: String = t.value.chars().map(|ch| if ch.is_ascii_digit() { '0' } else if ch == '\x1e' { ' ' } else { ch }).collect();
     // readings that can show one form or both keep room for both, so picking
     // one doesn't change the box
     let both = match t.key {
         Some("ram" | "vram") => "00.0 GB 100%",
         // room for big figures from the start, so a box never grows later
-        Some("fps" | "low1" | "low01") => "0000",
+        Some("fps") => "0000",
+        Some("avg" | "low1" | "low01") => "000 SES",
         Some("ft") => "00.0 \u{b7} 000.0 ms",
         Some("gpu_busy" | "cpu_busy") => "000.0 ms",
         Some("lat" | "ping") => "0000 ms",
@@ -1020,7 +1029,13 @@ fn draw_tile(p: &mut P, t: &Tile, x: f64, y: f64, h: f64, open: Option<&'static 
     p.text(x + 10.0, y + 6.0, t.w - 14.0, 17.0, &t.name, Face::Semi, NAME_PX, if t.on { acc } else { FAINT }, LEFT);
     let vy = y + 23.0;
     if t.cells.is_empty() {
-        p.text(x + 10.0, vy, t.w - 14.0, 30.0, &t.value, Face::Mono, FIG_PX, if t.on { t.colour } else { 0x4A5563 }, LEFT);
+        // a figure with a small tag after it (SES: the whole session)
+        let (fig, tag) = t.value.split_once('\x1e').unwrap_or((&t.value, ""));
+        p.text(x + 10.0, vy, t.w - 14.0, 30.0, fig, Face::Mono, FIG_PX, if t.on { t.colour } else { 0x4A5563 }, LEFT);
+        if !tag.is_empty() {
+            let fw = p.width(fig, Face::Mono, FIG_PX);
+            p.text(x + 10.0 + fw + 4.0, vy + 9.0, 60.0, 16.0, tag, Face::Bold, 11.0, if t.on { 0xFF8A65 } else { 0x4A5563 }, LEFT);
+        }
     }
     let mut top_h = TILE_TOP;
     if let Some(sub) = &t.sub {

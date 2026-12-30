@@ -18,7 +18,7 @@ Nothing is sent anywhere: no account, no tracking.
 
 ## Features
 
-- Frame time graph, 1% and 0.1% lows, stutter counter, and a note with the likely cause of each stutter
+- Average FPS, 1% and 0.1% lows over the last 30 seconds or the whole session, frame time graph, stutter counter, and a note with the likely cause of each stutter
 - Real and shown FPS with DLSS or FSR frame generation, and latency
 - GPU clock that says why it drops: HOT, PWR (power limit) or LIM (NVIDIA)
 - Ping, shown only while the game is online
@@ -29,7 +29,7 @@ Nothing is sent anywhere: no account, no tracking.
 - 31 overlay styles, vertical or horizontal, on the game screen or a second screen
 - GPU TEMPS: core, hotspot, memory and the hottest right now, tagged with which one; temperatures in °C or °F
 - Hardware (beta): tells when your GPU, CPU or RAM is overclocked, undervolted or at stock, and learns your own stock in about 5 minutes with any game running (MSI Afterburner's settings are read too)
-- Latency from NVIDIA Reflex or Intel XeLL, and how much frame generation adds
+- Latency from NVIDIA Reflex or Intel XeLL, how much frame generation adds, and an optional tag saying what lowers it (REFLEX, XELL or AL2)
 - AMD Anti-Lag 2 found in games that have it, and the AMD driver's Anti-Lag setting (beta)
 - Intel Arc temperatures, power and clocks straight from Intel's driver, no HWiNFO needed
 - Sensors boxes you can rearrange (right click and hold), a welcome tour, a getting started checklist, and a Reset card that says what goes and what stays

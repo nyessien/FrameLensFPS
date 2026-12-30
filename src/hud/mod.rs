@@ -119,6 +119,10 @@ enum Act {
     CbSafe(bool),
     BackupSave,
     BackupLoad,
+    TipsShow,                // Reset: bring back the one-time tips
+    LookupsClear,            // Reset: forget saved lookups (tags, art, apps)
+    SettingsReset,           // Reset: settings to defaults (two clicks)
+    SettingsUndo,            // Reset: put the old settings back
     UpdateNow,         // look for a newer FrameLens now
     BenchImage,
     AnimAs(bool), // animation error: tick or untick AVERAGE (true) or REAL (false)
@@ -1104,10 +1108,10 @@ fn tour_overlay(ui: &mut Ui) {
             let w1 = p.width(t1, Face::Bold, 26.0);
             p.text(cx + 28.0, cy + 24.0, w1 + 4.0, 36.0, t1, Face::Bold, 26.0, TEXT, LEFT);
             p.text(cx + 28.0 + w1, cy + 24.0, 400.0, 36.0, "FrameLens FPS", Face::Bold, 26.0, lime(), LEFT);
-            p.para(cx + 28.0, cy + 68.0, cw - 56.0, "FPS, frame times, latency and your PC's sensors, on top of your games.", 13.0, MUTED);
-            let pts = ["**Read only, safe with anti-cheat:** it never opens or touches a game.",
+            p.para(cx + 28.0, cy + 68.0, cw - 56.0, "See how your games run on your PC: frame times, latency and your hardware.", 13.0, MUTED);
+            let pts = ["**Read only:** it measures from outside and never opens or touches a game.",
                        "Nothing about you or your PC is sent anywhere.",
-                       "Start a game and the overlay appears by itself."];
+                       "Start a game and FrameLens starts measuring by itself."];
             let mut y = cy + 104.0;
             for t in pts {
                 p.fill(cx + 30.0, y + 7.0, 6.0, 6.0, lime());
@@ -1184,8 +1188,12 @@ fn tour_overlay(ui: &mut Ui) {
 }
 
 /// What's new in this version, three short lines at most, shown once after an
-/// update. Empty for 1.0: there's nothing earlier to compare with.
-const WHATS_NEW: [&str; 0] = [];
+/// update.
+const WHATS_NEW: [&str; 3] = [
+    "AMD Anti-Lag 2 tag, and the driver's Anti-Lag",
+    "Intel Arc temps, power and clocks, no HWiNFO",
+    "Low latency settings kept in History",
+];
 
 /// Getting started (a new install, until done or closed) or What's new (after
 /// an update, once), at the right of the now playing card. True when shown.
@@ -1196,7 +1204,7 @@ fn first_steps(p: &mut P, x: f64, y: f64, w: f64) -> bool {
         let hw = crate::sensors::found().lock().unwrap().hwinfo;
         let items: [(bool, String, Act); 3] = [
             (hw, if hw { "HWiNFO64 running".into() } else { "HWiNFO64 isn't running \u{b7} set up \u{203a}".into() }, Act::OpenSources),
-            (st.saw_game, "Play a game for a moment".into(), Act::Nothing),
+            (st.saw_game, "Run a game for a moment".into(), Act::Nothing),
             (st.used_hotkey, format!("Show or hide the overlay: {hk}"), Act::Nothing),
         ];
         let n = items.iter().filter(|i| i.0).count();
@@ -1420,11 +1428,12 @@ fn source_cards() -> Vec<(String, &'static str, String, String, u8)> {
          if np.exe.is_empty() { crate::frames::shared().lock().unwrap().status.clone() } else { format!("Frames arriving from {}", np.exe) },
          if pm_ok { 0 } else { 1 }),
         {
-            // the card's own driver library: NVIDIA's NVML or AMD's ADL; an
-            // Intel card is read through Windows
+            // the card's own driver library: NVIDIA's NVML, AMD's ADL or Intel's
+            // IGCL (an Intel card without it is read through Windows)
             let make = crate::winsens::main_adapter().map(|a| a.make().to_string()).unwrap_or_default();
             let lib = match make.as_str() {
-                "AMD" => "atiadlxx.dll (AMD ADL), part of the driver",
+                "AMD" => "AMD ADL, and ADLX for Anti-Lag (read only)",
+                "Intel" if fd.nvml => "ControlLib.dll (Intel IGCL), part of the driver",
                 "Intel" => "read through Windows for Intel cards",
                 _ => "nvml.dll (NVIDIA NVML), part of the driver",
             };
@@ -1537,7 +1546,7 @@ fn sources_table(p: &mut P, st: &Settings, x0: f64, ty: f64, tw: f64) {
     }
     let by = ty + 30.0 + rows.len() as f64 * rh + 14.0;
     p.fill(x0, by, 3.0, 40.0, lime());
-    p.text(x0 + 14.0, by, tw - 20.0, 20.0, "SAFE WITH ANTI-CHEAT: never opens the game or reads its memory, injects nothing, installs no drivers.",
+    p.text(x0 + 14.0, by, tw - 20.0, 20.0, "READ ONLY: never opens the game or reads its memory, injects nothing, installs no drivers.",
            Face::Semi, 12.0, TEXT, LEFT);
     p.text(x0 + 14.0, by + 20.0, tw - 20.0, 20.0, "RTSS, HWiNFO64, GPU-Z and Afterburner are only read, never changed. (RTSS itself hooks games; PresentMon doesn't.)",
            Face::Medium, 12.0, MUTED, LEFT);
@@ -2500,7 +2509,7 @@ pub fn release_held() {
             if body.chars().count() > 200 {
                 body = body.chars().take(197).collect::<String>() + "\u{2026}";
             }
-            notify(&format!("{n} alerts while you played"), &body, false);
+            notify(&format!("{n} alerts during the session"), &body, false);
         }
     }
 }
@@ -4005,12 +4014,12 @@ fn games_list(p: &mut P, st: &Settings, games: &[crate::games::Game]) {
         p.game_thumb(44.0, yy + 6.0, 32.0, 44.0, &g.key, &g.title, &[crate::art::Kind::Cover]);
         p.text(92.0, yy + 7.0, 530.0, 22.0, &g.title, Face::Bold, 17.0, TEXT, LEFT);
         let sub = [g.launcher.as_str(), g.version.as_str()].iter().filter(|s| !s.is_empty()).cloned().collect::<Vec<_>>().join(" \u{b7} ");
-        let sub = if sub.is_empty() { "Found from your play".to_string() } else { sub };
+        let sub = if sub.is_empty() { "Found while games ran".to_string() } else { sub };
         p.text(92.0, yy + 29.0, 530.0, 18.0, &sub, Face::Medium, 13.0, FAINT, LEFT);
         // what it ships: DLSS, FSR, XeSS (read from its folder)
         let mut tx = 92.0 + p.width(&sub, Face::Medium, 13.0) + 12.0;
         for (n, _) in game_tech(g) {
-            let w = p.width(&n, Face::Bold, 10.5) + 12.0;
+            let w = p.width(&n.to_uppercase(), Face::Bold, 10.5) + 12.0;
             if tx + w > 628.0 {
                 break;
             }
@@ -4056,6 +4065,13 @@ fn game_tech(g: &crate::games::Game) -> crate::tech::Tech {
     if crate::tech::had_xell(&g.key, &g.exes) {
         t.push(("XeLL".into(), String::new()));
     }
+    // AMD Anti-Lag 2 last, with the other low latency tags: found in its exe,
+    // or on FrameLens's list of games that have it
+    let al = t.iter().position(|(n, _)| n == crate::tech::AL2).map(|i| t.remove(i))
+        .or_else(|| crate::tech::al2_known(&g.key, &g.exes).then(|| (crate::tech::AL2.to_string(), "list".to_string())));
+    if let Some(a) = al {
+        t.push(a);
+    }
     t
 }
 
@@ -4070,7 +4086,18 @@ fn tech_card(p: &mut P, g: &crate::games::Game, x: f64, y: f64, w: f64) -> f64 {
     let exe = live.as_ref().map(|f| f.exe.clone()).unwrap_or(exe);
     let um = crate::upmode::of(&exe, (!g.folder.is_empty()).then_some(g.folder.as_str()), live.is_some());
     let rows = t.len().max(1) as f64;
-    let set = settings_rows(um.as_ref());
+    let mut set = settings_rows(um.as_ref());
+    if um.is_some() {
+        // the game has Anti-Lag 2 but its settings file doesn't say if it's on
+        let al_set = set.iter().any(|(k, v)| *k == "Low latency" && v.contains("Anti-Lag"));
+        if !al_set && t.iter().any(|(n, _)| n == crate::tech::AL2) {
+            set.push(("Anti-Lag 2", "Not saved".into()));
+        }
+        // the driver's Anti-Lag, on AMD cards (beta)
+        if let Some(d) = crate::amd::driver_antilag() {
+            set.push(("Driver Anti-Lag", d.text().into()));
+        }
+    }
     let no_mode = false;
     // playing now: whether V-Sync is really on, from the frames
     let sv = live.as_ref().map(crate::overlay::sync_view).filter(|v| v.on.is_some() || v.cap.is_some());
@@ -4080,7 +4107,7 @@ fn tech_card(p: &mut P, g: &crate::games::Game, x: f64, y: f64, w: f64) -> f64 {
     p.card(x, y, w, h, CARD, LINE);
     p.text(x + 16.0, y + 14.0, 300.0, 18.0, "TECH IN THIS GAME", Face::Bold, 12.0, TEXT, LEFT);
     if t.is_empty() {
-        let why = if g.folder.is_empty() { "Play it once with FrameLens open and its folder is looked through." }
+        let why = if g.folder.is_empty() { "Run it once with FrameLens open and its folder is looked through." }
                   else { "None found in its folder (or still looking)." };
         p.text(x + 16.0, y + 44.0, w - 32.0, 20.0, why, Face::Medium, 12.0, MUTED, LEFT);
     }
@@ -4090,7 +4117,8 @@ fn tech_card(p: &mut P, g: &crate::games::Game, x: f64, y: f64, w: f64) -> f64 {
         p.fill(x + 16.0, yy + 6.0, 8.0, 8.0, c);
         let full = match n.as_str() {
             "DLSS" => "DLSS Super Resolution", "DLSS FG" => "DLSS Frame Generation", "DLSS RR" => "DLSS Ray Reconstruction",
-            "FSR" => "AMD FSR", "XeSS" => "Intel XeSS", "XeSS FG" => "XeSS Frame Generation", "Reflex" => "NVIDIA Reflex", "XeLL" => "Intel XeLL", o => o,
+            "FSR" => "AMD FSR", "XeSS" => "Intel XeSS", "XeSS FG" => "XeSS Frame Generation", "Reflex" => "NVIDIA Reflex", "XeLL" => "Intel XeLL",
+            "Anti-Lag 2" => "AMD Anti-Lag 2", o => o,
         };
         p.text(x + 32.0, yy, 220.0, 20.0, full, Face::Semi, 12.0, TEXT, LEFT);
         // on now: frame generation and Reflex can be seen in the frames
@@ -4102,7 +4130,11 @@ fn tech_card(p: &mut P, g: &crate::games::Game, x: f64, y: f64, w: f64) -> f64 {
             "FSR" => f.fg.is_some() && f.fg_name.as_deref().map_or(false, |m| m.contains("FSR")),
             _ => false,
         });
-        let right = if on { "ON NOW".to_string() } else if n == "Reflex" || n == "XeLL" { "seen in use".into() } else if v.is_empty() { "found".into() } else { format!("v{v}") };
+        // Anti-Lag 2: on when the game's settings file says so
+        let on = on || (n == crate::tech::AL2 && live.is_some() && um.as_ref().map_or(false, |u| u.other_latency.contains(&"Anti-Lag 2")));
+        let right = if on { "ON NOW".to_string() } else if n == "Reflex" || n == "XeLL" { "seen in use".into() }
+                    else if n == crate::tech::AL2 { if v == "list" { "on FrameLens's list".into() } else { "in the game's exe".into() } }
+                    else if v.is_empty() { "found".into() } else { format!("v{v}") };
         p.text(x + 252.0, yy, w - 268.0, 20.0, &right, if on { Face::Bold } else { Face::Mono }, if on { 10.5 } else { 11.5 },
                if on { C_OK } else { MUTED }, RIGHT);
     }
@@ -4308,7 +4340,7 @@ fn draw_apply(ui: &mut Ui) {
         let mut ry = y + 64.0;
         p.fill(x, ry - 1.0, w, 1.0, LINE);
         if games.is_empty() {
-            p.text(x + 16.0, ry, w - 32.0, 70.0, "No games found yet: play a game with FrameLens running.", Face::Medium, 12.5, FAINT, LEFT);
+            p.text(x + 16.0, ry, w - 32.0, 70.0, "No games found yet: run a game with FrameLens open.", Face::Medium, 12.5, FAINT, LEFT);
         }
         for g in games.iter().skip(first).take(APPLY_ROWS) {
             let on = picked.contains(&g.0);
@@ -4632,7 +4664,7 @@ fn stutter_panel(p: &mut P, s: &history::Sess, x: f64, y: f64, w: f64, h: f64) {
     let list: Vec<&history::StutterRec> = s.stutters.iter().rev().filter(|z| !fix || (z.cause != 0 && z.cause != 5)).collect();
     let lx = x + 396.0;
     let lw = w - 396.0 - 14.0;
-    let fl = "ONLY CAUSES I CAN FIX";
+    let fl = "ONLY CAUSES ON THIS PC";
     let fw = p.width(fl, Face::Semi, 10.0) + 18.0;
     p.button(lx + lw - fw, y + 62.0, fw, 22.0, fl, fix, 10.0, Act::HistStutFix);
     p.text(lx, y + 62.0, lw - fw - 10.0, 22.0, &format!("{} shown \u{b7} newest first", list.len()), Face::Semi, 10.5, FAINT, LEFT);

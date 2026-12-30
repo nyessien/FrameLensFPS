@@ -217,7 +217,7 @@ pub(super) fn game_page(p: &mut P, st: &Settings, g: &crate::games::Game) {
     match pf {
         None if crate::games::exe_unknown(&g.key) => {
             p.text(px + 16.0, py + 40.0, pw - 32.0, 18.0, "No profile: this game uses your normal settings.", Face::Medium, 12.5, MUTED, LEFT);
-            p.text(px + 16.0, py + 64.0, pw - 32.0, 36.0, "Play it once with FrameLens open, then you can make it a profile.", Face::Medium, 12.0, FAINT, LEFT);
+            p.text(px + 16.0, py + 64.0, pw - 32.0, 36.0, "Run it once with FrameLens open, then you can make it a profile.", Face::Medium, 12.0, FAINT, LEFT);
         }
         None => {
             p.text(px + 16.0, py + 40.0, pw - 32.0, 18.0, "No profile: this game uses your normal settings.", Face::Medium, 12.5, MUTED, LEFT);

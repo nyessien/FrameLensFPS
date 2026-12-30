@@ -5,7 +5,7 @@ Every version of FrameLens FPS, oldest first (the newest is at the bottom).
 ## 1.0
 
 ```text
-The first release of FrameLens FPS: an overlay for FPS, frame times, latency and your PC's sensors, on top of your games, with a settings app to choose what shows and how. Read only: it never opens or touches a game, and nothing about you or your PC is sent anywhere.
+The first release of FrameLens FPS: a way to understand how your games run on your PC, with FPS, frame times, latency and your PC's sensors shown as an overlay and kept in a history, and a settings app to choose what shows and how. Read only: it measures from outside and never opens or touches a game, and nothing about you or your PC is sent anywhere.
 
 Frames and latency
 - FPS, 1% and 0.1% lows, and frame time as a number, a graph or both.
@@ -31,13 +31,13 @@ The overlay
 - Background glass, clear or solid, with tint; accent colours, per sensor colours and a colour-blind safe palette.
 - Size, FPS size, fonts, and units as normal or superscript.
 - Names above, before, where needed or off; game name; full, short or GPU / CPU hardware names.
-- Show or hide with a hotkey, hold a key to see the full overlay, quiet mode, and only in games or on the desktop too.
+- Show or hide with a hotkey, hold a key to see the full overlay, quiet mode, and only while a game runs or on the desktop too.
 - Optional OC / UV tag after the GPU or CPU name.
 
 Sensors tab
 - Click a box to put a reading on the overlay; the buttons along its bottom choose how it shows.
 - Right click and hold to move boxes within a card; RESET ORDER puts it back.
-- Now playing, with the game's picture and play time.
+- Now playing, with the game's picture and time recorded.
 - Getting started checklist until everything is working.
 
 Alerts
@@ -59,7 +59,7 @@ Benchmark
 Hardware (beta)
 - Tells when your GPU, CPU or RAM is overclocked, undervolted, at stock, running EXPO / XMP, or tuned beyond it.
 - Rated figures for desktop and laptop CPUs and for RTX 30 to 50 and RX 6000 to 9000 graphics cards.
-- LEARN MY STOCK: play any game for about 5 minutes at stock and FrameLens saves what your own hardware does.
+- LEARN MY STOCK: run any game for about 5 minutes at stock and FrameLens saves what your own hardware does.
 - Reads MSI Afterburner's clock offsets and power limit while it runs.
 
 Games
@@ -76,4 +76,43 @@ The app
 - Backup and restore of your settings and game profiles in one file.
 - Built in update check.
 - Runs in the tray, keeping the overlay running when the window is closed.
+```
+
+## 1.01
+
+```text
+AMD Anti-Lag and direct Intel Arc readings, read only like everything else in FrameLens: it never opens or touches a game.
+
+AMD Anti-Lag 2
+- A new ANTI-LAG 2 tag on the Games tab for games built with it, next to DLSS, FSR, XeSS, Reflex and XeLL.
+- Found by reading the game's own exe from disk, the way Explorer would, and looking for the ID of the driver connection Anti-Lag 2 uses (DirectX 12 games). Checked once, and again after the game updates.
+- Counter-Strike 2, Dota 2 and Ghost of Tsushima are on a small built-in list too, for when a game's file can't be read.
+- The game card shows AMD Anti-Lag 2 under Tech in this game, and On now when the game's settings file says it's on.
+- Unreal Engine's r.AMD.AntiLag2 setting is now read from the game's settings files.
+
+Driver Anti-Lag (AMD cards, beta)
+- The Anti-Lag switch in AMD Software (Off, Anti-Lag or Anti-Lag Next) shows on the game card.
+- Read from AMD's own driver library (ADLX). FrameLens only asks whether it's on and which level: it never changes it.
+
+Intel Arc and Intel graphics
+- Temperature, memory temperature, power, load, GPU and memory clocks, fan and voltage now come straight from Intel's own driver library (IGCL), like NVML does for NVIDIA. HWiNFO64 is no longer needed for them.
+- Read only, and only opened when the main card is an Intel one. The Sources page shows ControlLib.dll (Intel IGCL) when it's connected.
+- Without it (older drivers), Intel cards are read through Windows as before.
+
+History
+- Each session now keeps its low latency settings (Reflex, XeLL, Anti-Lag 2 and the AMD driver's Anti-Lag), shown under Low latency in the session's details.
+
+Reset (App settings > Backup, restore and reset)
+- Show tips again: brings back the welcome tour, the getting started checklist, the "right click" note on boxes and What's new. Nothing else changes.
+- Clear saved lookups: forgets game tags, game pictures and the list of other apps, so they're found again. Settings, history, benchmarks and profiles stay.
+- Reset settings: back to how a new install starts, with two clicks. Your current settings are kept aside, and UNDO RESET brings them back. History, benchmarks and profiles stay.
+- Each one says what goes and what it keeps. The About page's SHOW THE CHECKLIST is now SHOW TIPS AGAIN.
+
+Wording
+- The app now describes itself as a way to understand how your games run on your PC. Text that said "play" where it meant a game running now says "run a game", and the safety banners now say "Read only". Nothing it does has changed.
+- The Frame cap tip is now the Frame cap note, and the session summary lists alerts "during the session".
+
+Small fixes
+- Windows' file properties now show "FrameLens FPS" as the description (it said Rust test).
+- Tags on the Games tab are sized for their capital letters, so REFLEX and ANTI-LAG 2 no longer sit tight against their borders.
 ```

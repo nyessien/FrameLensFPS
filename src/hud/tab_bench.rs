@@ -130,7 +130,7 @@ pub(super) fn tab_bench(p: &mut P, st: &Settings, ed: &Editing) {
     if view == 3 && !runs.is_empty() {
         bench_tuning(p, &runs, sel.first().copied(), cx, cy, cw, ch);
     } else if sel.is_empty() {
-        p.text(cx + 20.0, cy + ch / 2.0 - 20.0, cw - 40.0, 40.0, "No runs for this game yet: start one with START RUN or Ctrl + Shift + B while playing.",
+        p.text(cx + 20.0, cy + ch / 2.0 - 20.0, cw - 40.0, 40.0, "No runs for this game yet: start one with START RUN or Ctrl + Shift + B while the game runs.",
                Face::Medium, 13.0, FAINT, CENTRE);
     } else if view == 0 {
         // one line per run; a row of colour keys under the title

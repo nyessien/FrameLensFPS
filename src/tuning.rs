@@ -1039,7 +1039,7 @@ fn work_out() -> Tune {
     } else if rated.is_none() {
         Part::new(Kind::NotRead, false, "type its max boost above".into(), "this chip isn't in FrameLens' list yet".into())
     } else if cpu_peak < rated.unwrap_or(0.0) * 0.85 {
-        Part::new(Kind::Stock, false, "not seen at full boost yet".into(), "play a while and it fills in".into())
+        Part::new(Kind::Stock, false, "not seen at full boost yet".into(), "run a game a while and it fills in".into())
     } else {
         let v = cpu_v.map_or(String::new(), |v| format!(" at {v:.2} V"));
         Part::new(Kind::Stock, true, format!("{cpu_peak:.0} MHz{v}"),

@@ -86,6 +86,7 @@ impl UpMode {
     }
     fn found_anything(&self) -> bool {
         !self.up.is_empty() || self.limit.is_some() || self.vsync.is_some() || self.window.is_some() || self.quality.is_some()
+            || self.reflex.is_some() || !self.other_latency.is_empty()
     }
 }
 
@@ -1380,6 +1381,11 @@ pub static READ_ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBoo
 /// (DLSS Quality, FSR Balanced, the render scale, the DLSS model) are left
 /// out: read from settings files they were too often wrong, so FrameLens
 /// doesn't show them. The settings log still notes them, for recipes.
+/// Forgets the game settings already read (read again when next shown).
+pub fn clear() {
+    K.lock().unwrap().clear();
+}
+
 pub fn of(exe: &str, hint: Option<&str>, running: bool) -> Option<UpMode> {
     of_full(exe, hint, running).map(|mut u| {
         u.up.clear();
@@ -1459,6 +1465,15 @@ mod tests {
         let mut e = Vec::new();
         parse(name, t, &mut e);
         interpret(&e, "")
+    }
+    #[test]
+    fn antilag2() {
+        let m = run("Engine.ini", "[SystemSettings]\nr.AMD.AntiLag2=1\nr.ScreenPercentage=67\n").unwrap();
+        assert_eq!(m.latency().as_deref(), Some("Anti-Lag 2"));
+        let m = run("Engine.ini", "[ConsoleVariables]\nr.AMD.AntiLag2=0\nr.ScreenPercentage=67\n");
+        assert!(m.map_or(true, |m| m.latency().is_none()));
+        let m = run("GameUserSettings.ini", "[/Script/M]\nbAntiLag2Enabled=True\nbUseVSync=False\n").unwrap();
+        assert_eq!(m.latency().as_deref(), Some("Anti-Lag 2"));
     }
     #[test]
     fn games() {

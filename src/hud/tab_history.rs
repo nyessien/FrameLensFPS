@@ -10,8 +10,8 @@ pub(super) fn tab_history(p: &mut P, ed: &Editing) {
         p.border(32.0, 116.0, 1536.0, 300.0, LINE);
         p.text(64.0, 150.0, 1400.0, 30.0, "No games logged yet", Face::Bold, 24.0, TEXT, LEFT);
         let lines = [
-            "Play a game with FrameLens running. After a minute of play its first session appears here.",
-            "Every game gets one continuous record: play it today and again in two weeks, and the new session joins the same record.",
+            "Run a game with FrameLens open. After a minute its first session appears here.",
+            "Every game gets one continuous record: run it today and again in two weeks, and the new session joins the same record.",
             "Each minute keeps shown and real FPS, 1% and 0.1% lows, frame times, stutters, latency, temperatures and power.",
             "Sessions are saved with the game, GPU, CPU, RAM, driver, resolution, frame generation and your preset: the record the",
             "community feature will compare later. Everything stays on this PC until you turn sharing on.",
@@ -453,7 +453,7 @@ pub(super) fn hist_session(p: &mut P, key: &str, game: &history::Game, s: &histo
     p.hit(28.0, 108.0, 420.0, 24.0, Act::HistOpen(0));
     p.text(32.0, 132.0, 1100.0, 34.0, &format!("Session \u{b7} {}, {} to {}", history::day_text(s.start), history::clock(s.start),
                                                  history::clock(s.end())), Face::Bold, 25.0, TEXT, LEFT);
-    p.text(32.0, 166.0, 1100.0, 18.0, &format!("{} of play \u{b7} {} \u{b7} counts every minute with frames, menus included",
+    p.text(32.0, 166.0, 1100.0, 18.0, &format!("{} recorded \u{b7} {} \u{b7} counts every minute with frames, menus included",
                                                  history::played(sm.secs), if s.fg.is_empty() { "no frame generation".to_string() } else { format!("frame generation {}", s.fg) }),
            Face::Medium, 12.5, MUTED, LEFT);
     let bw = p.width("EXPORT CSV", Face::Semi, 11.5) + 22.0;
@@ -616,4 +616,8 @@ pub(super) fn hist_session(p: &mut P, key: &str, game: &history::Game, s: &histo
     let lsrc = match s.lat_src.as_str() { "Reflex" => " \u{b7} Reflex", "XeLL" => " \u{b7} Intel XeLL", "PresentMon" => " \u{b7} estimated", "mixed" => " \u{b7} mixed sources", _ => "" };
     let lt = am(sm.lat, sm.lat_max, " ms");
     kv(p, 847.0, "Latency", &if lt.starts_with('\u{2013}') { lt } else { format!("{lt}{lsrc}") });
+    // the low latency settings during it (1.01 on)
+    if !s.lowlat.is_empty() {
+        kv(p, 876.0, "Low latency", &s.lowlat);
+    }
 }

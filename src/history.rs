@@ -92,6 +92,9 @@ pub struct Sess {
     pub appid: String,
     /// Where its latency came from: "Reflex", "XeLL", "PresentMon" (2.57).
     pub lat_src: String,
+    /// Low latency settings: the game's ("Anti-Lag 2", "Reflex On") and the
+    /// AMD driver's Anti-Lag (1.01).
+    pub lowlat: String,
     pub mins: Vec<Minute>,
     pub stutters: Vec<StutterRec>,
 }
@@ -321,6 +324,17 @@ fn flush(l: &mut Live) {
         // the upscaler mode the game's settings file says, noted with it
         if let Some(t) = crate::upmode::of(&l.exe, None, true).and_then(|u| u.session_text()) {
             append(&l.key, &format!("U|{}|{}", l.start, clean(&t)));
+        }
+        // low latency: the game's setting and the AMD driver's Anti-Lag
+        let mut ll: Vec<String> = Vec::new();
+        if let Some(t) = crate::upmode::of(&l.exe, None, true).and_then(|u| u.latency()) {
+            ll.push(t);
+        }
+        if let Some(d) = crate::amd::driver_antilag() {
+            ll.push(format!("driver {}", d.text()));
+        }
+        if !ll.is_empty() {
+            append(&l.key, &format!("A|{}|{}", l.start, clean(&ll.join(" \u{b7} "))));
         }
         // the game profile's default preset tags the session
         if let Some(p) = crate::settings::profile_of(&l.exe) {
@@ -624,6 +638,12 @@ fn parse_into(text: &str, out: &mut Vec<Sess>, notes: &mut Vec<crate::patches::N
                     // a second source in the same session: mixed
                     let v = p[2].trim();
                     s.lat_src = if s.lat_src.is_empty() || s.lat_src == v { v.to_string() } else { "mixed".into() };
+                }
+            }
+            Some("A") if p.len() >= 3 => {
+                let st: i64 = p[1].parse().unwrap_or(0);
+                if let Some(s) = out.iter_mut().rev().find(|s| s.start == st) {
+                    s.lowlat = p[2].trim().to_string();
                 }
             }
             Some("U") if p.len() >= 3 => {

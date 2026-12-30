@@ -1108,6 +1108,8 @@ pub struct Sampler {
     card: String, // the graphics card the readings were last described for
     adl: Option<crate::amd::Adl>,
     adl_tried: Option<Instant>,
+    igcl: Option<crate::intel::Igcl>,
+    igcl_tried: Option<Instant>,
     hw: Option<(Shm, Offs)>,
     ab: Option<(Shm, Offs)>,
     gz: Option<(Shm, GpuZ)>,
@@ -1217,7 +1219,7 @@ impl Sampler {
     }
 
     pub fn new() -> Sampler {
-        Sampler { nvml: None, nvml_tried: None, tuned: None, card: String::new(), adl: None, adl_tried: None, hw: None, ab: None, gz: None, drive: None, drive_tried: false, cores_prev: Vec::new(), threads_now: Vec::new(), disk: None, disk_t: None, logged: None, scanned: None, cpu_prev: None }
+        Sampler { nvml: None, nvml_tried: None, tuned: None, card: String::new(), adl: None, adl_tried: None, igcl: None, igcl_tried: None, hw: None, ab: None, gz: None, drive: None, drive_tried: false, cores_prev: Vec::new(), threads_now: Vec::new(), disk: None, disk_t: None, logged: None, scanned: None, cpu_prev: None }
     }
 
     pub fn read(&mut self) -> Readings {
@@ -1276,6 +1278,24 @@ impl Sampler {
                 rn.gpu_fan = rn.gpu_fan.or(v.fan);
             }
         }
+        // an Intel card: Intel's own driver library (IGCL), the counterpart of NVML
+        if let Some(a) = main.as_ref().filter(|a| a.make() == "Intel") {
+            if self.igcl.is_none() && self.igcl_tried.map_or(true, |t| t.elapsed() > Duration::from_secs(60)) {
+                self.igcl_tried = Some(Instant::now());
+                self.igcl = crate::intel::Igcl::open(a.luid());
+            }
+            if let Some(g) = &self.igcl {
+                let v = g.read();
+                rn.gpu_util = rn.gpu_util.or(v.util);
+                rn.gpu_temp = rn.gpu_temp.or(v.temp);
+                rn.gpu_mem_t = rn.gpu_mem_t.or(v.mem_t);
+                rn.gpu_power = rn.gpu_power.or(v.power);
+                rn.gpu_clk = rn.gpu_clk.or(v.clk);
+                rn.mem_clk = rn.mem_clk.or(v.mem_clk);
+                rn.gpu_fan = rn.gpu_fan.or(v.fan);
+                rn.gpu_v = rn.gpu_v.or(v.volt);
+            }
+        }
         // Windows' own readouts, any make: the last resort for each reading
         let mut rw = Readings::default();
         {
@@ -1311,9 +1331,10 @@ impl Sampler {
                 }
             }
             let first = self.logged.is_none();
-            let found = format!("sources: NVML {}, AMD ADL {}, HWiNFO {}, GPU-Z {}",
+            let found = format!("sources: NVML {}, AMD ADL {}, Intel IGCL {}, HWiNFO {}, GPU-Z {}",
                                 if self.nvml.is_some() { "yes" } else { "no" },
                                 if self.adl.is_some() { "yes" } else { "no" },
+                                if self.igcl.is_some() { "yes" } else { "no" },
                                 if self.hw.is_some() { "yes" } else { "no" },
                                 match &self.gz {
                                     Some((_, g)) => format!("yes (records of {} bytes, hotspot {}, memory temp {})",
@@ -1537,7 +1558,7 @@ impl Sampler {
         }
         {
             let mut fd = found().lock().unwrap();
-            *fd = Found { nvml: self.nvml.is_some() || self.adl.is_some(), hwinfo: self.hw.is_some(), gpuz: self.gz.is_some(),
+            *fd = Found { nvml: self.nvml.is_some() || self.adl.is_some() || self.igcl.is_some(), hwinfo: self.hw.is_some(), gpuz: self.gz.is_some(),
                           afterburner: self.ab.is_some(), drive: self.drive.is_some(), from: from.clone() };
         }
         // CPU utilisation: share of time not idle since the last reading

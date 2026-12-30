@@ -51,25 +51,42 @@ footer a{color:var(--mute)}
 <a href="index.html#install">Install</a>
 <a href="index.html#faq">FAQ</a>
 <a href="https://github.com/nyessien/FrameLensFPS">GitHub</a>
-<a class="btn" href="https://github.com/nyessien/FrameLensFPS/releases/latest/download/FrameLensFPSSetup.exe">Download 1.0</a>
+<a class="btn" href="https://github.com/nyessien/FrameLensFPS/releases/latest/download/FrameLensFPSSetup.exe">Download 1.01</a>
 </div>
 </nav>
 <header>
 <h1>Release notes</h1>
 <p class="lead">What changed in each version of FrameLens FPS, newest first. FrameLens updates itself: when a new version is out, UPDATE NOW appears in the app.</p>
-<div class="jump"><a href="#v1.0">1.0</a></div>
+<div class="jump"><a href="#v1.01">1.01</a> <a href="#v1.0">1.0</a></div>
 </header>
 <main>
-<article class="ver" id="v1.0"><h2>1.0<span class="tag">Latest</span></h2>
-<p>The first release of FrameLens FPS: an overlay for FPS, frame times, latency and your PC&#x27;s sensors, on top of your games, with a settings app to choose what shows and how. Read only: it never opens or touches a game, and nothing about you or your PC is sent anywhere.</p>
+<article class="ver" id="v1.01"><h2>1.01<span class="tag">Latest</span></h2>
+<p>AMD Anti-Lag and direct Intel Arc readings, read only like everything else in FrameLens: it never opens or touches a game.</p>
+<p>AMD Anti-Lag 2</p>
+<ul><li>A new ANTI-LAG 2 tag on the Games tab for games built with it, next to DLSS, FSR, XeSS, Reflex and XeLL.</li><li>Found by reading the game&#x27;s own exe from disk, the way Explorer would, and looking for the ID of the driver connection Anti-Lag 2 uses (DirectX 12 games). Checked once, and again after the game updates.</li><li>Counter-Strike 2, Dota 2 and Ghost of Tsushima are on a small built-in list too, for when a game&#x27;s file can&#x27;t be read.</li><li>The game card shows AMD Anti-Lag 2 under Tech in this game, and On now when the game&#x27;s settings file says it&#x27;s on.</li><li>Unreal Engine&#x27;s r.AMD.AntiLag2 setting is now read from the game&#x27;s settings files.</li></ul>
+<p>Driver Anti-Lag (AMD cards, beta)</p>
+<ul><li>The Anti-Lag switch in AMD Software (Off, Anti-Lag or Anti-Lag Next) shows on the game card.</li><li>Read from AMD&#x27;s own driver library (ADLX). FrameLens only asks whether it&#x27;s on and which level: it never changes it.</li></ul>
+<p>Intel Arc and Intel graphics</p>
+<ul><li>Temperature, memory temperature, power, load, GPU and memory clocks, fan and voltage now come straight from Intel&#x27;s own driver library (IGCL), like NVML does for NVIDIA. HWiNFO64 is no longer needed for them.</li><li>Read only, and only opened when the main card is an Intel one. The Sources page shows ControlLib.dll (Intel IGCL) when it&#x27;s connected.</li><li>Without it (older drivers), Intel cards are read through Windows as before.</li></ul>
+<p>History</p>
+<ul><li>Each session now keeps its low latency settings (Reflex, XeLL, Anti-Lag 2 and the AMD driver&#x27;s Anti-Lag), shown under Low latency in the session&#x27;s details.</li></ul>
+<p>Reset (App settings &gt; Backup, restore and reset)</p>
+<ul><li>Show tips again: brings back the welcome tour, the getting started checklist, the &quot;right click&quot; note on boxes and What&#x27;s new. Nothing else changes.</li><li>Clear saved lookups: forgets game tags, game pictures and the list of other apps, so they&#x27;re found again. Settings, history, benchmarks and profiles stay.</li><li>Reset settings: back to how a new install starts, with two clicks. Your current settings are kept aside, and UNDO RESET brings them back. History, benchmarks and profiles stay.</li><li>Each one says what goes and what it keeps. The About page&#x27;s SHOW THE CHECKLIST is now SHOW TIPS AGAIN.</li></ul>
+<p>Wording</p>
+<ul><li>The app now describes itself as a way to understand how your games run on your PC. Text that said &quot;play&quot; where it meant a game running now says &quot;run a game&quot;, and the safety banners now say &quot;Read only&quot;. Nothing it does has changed.</li><li>The Frame cap tip is now the Frame cap note, and the session summary lists alerts &quot;during the session&quot;.</li></ul>
+<p>Small fixes</p>
+<ul><li>Windows&#x27; file properties now show &quot;FrameLens FPS&quot; as the description (it said Rust test).</li><li>Tags on the Games tab are sized for their capital letters, so REFLEX and ANTI-LAG 2 no longer sit tight against their borders.</li></ul>
+</article>
+<article class="ver" id="v1.0"><h2>1.0</h2>
+<p>The first release of FrameLens FPS: a way to understand how your games run on your PC, with FPS, frame times, latency and your PC&#x27;s sensors shown as an overlay and kept in a history, and a settings app to choose what shows and how. Read only: it measures from outside and never opens or touches a game, and nothing about you or your PC is sent anywhere.</p>
 <p>Frames and latency</p>
 <ul><li>FPS, 1% and 0.1% lows, and frame time as a number, a graph or both.</li><li>Frame generation: shown FPS and the game&#x27;s real FPS side by side, with the multiplier.</li><li>How much latency frame generation adds, on the Sensors tab, in History, and on the overlay in front of the latency (LAT +24 ms | 46 ms).</li><li>Latency from NVIDIA Reflex or Intel XeLL when the game has them (LAT), or PresentMon&#x27;s estimate (LAT*), always saying which.</li><li>GPU busy, CPU busy and a bottleneck reading (GPU, CPU or capped).</li><li>Stutter warning: a count on the overlay and a flash when a frame spikes, with gentle, normal or strict sensitivity and a likely cause.</li><li>Animation error, session time and a frame pacing panel.</li></ul>
 <p>Hardware readings</p>
 <ul><li>GPU: utilisation, GPU TEMPS (core, hotspot, memory and the hottest now, tagged with which one), VRAM, power draw, 12V cable voltage, GPU clock, memory clock and fans.</li><li>CPU: utilisation as a percentage or per thread, the busiest thread, a thread panel, CPU clock (fastest or average), temperature and power.</li><li>System: RAM use, temperature, read and write speed, system power with your idle watts, ping, battery, clock, and what FrameLens itself uses.</li><li>SSD: temperature with the drive&#x27;s own limits, read and write speed, activity and free space.</li><li>Readings from HWiNFO64, with GPU-Z, MSI Afterburner, RTSS and the NVIDIA driver as backups, and Windows&#x27; own counters.</li><li>Temperatures in °C or °F, everywhere.</li></ul>
 <p>The overlay</p>
-<ul><li>31 styles in six groups (Clean, Glass, Space, Fun, Racing, Textiles), one for all or mixed by section.</li><li>Vertical, or horizontal as one slim line along an edge.</li><li>Any of nine places on any screen, with distance from the edge and fine nudging.</li><li>Background glass, clear or solid, with tint; accent colours, per sensor colours and a colour-blind safe palette.</li><li>Size, FPS size, fonts, and units as normal or superscript.</li><li>Names above, before, where needed or off; game name; full, short or GPU / CPU hardware names.</li><li>Show or hide with a hotkey, hold a key to see the full overlay, quiet mode, and only in games or on the desktop too.</li><li>Optional OC / UV tag after the GPU or CPU name.</li></ul>
+<ul><li>31 styles in six groups (Clean, Glass, Space, Fun, Racing, Textiles), one for all or mixed by section.</li><li>Vertical, or horizontal as one slim line along an edge.</li><li>Any of nine places on any screen, with distance from the edge and fine nudging.</li><li>Background glass, clear or solid, with tint; accent colours, per sensor colours and a colour-blind safe palette.</li><li>Size, FPS size, fonts, and units as normal or superscript.</li><li>Names above, before, where needed or off; game name; full, short or GPU / CPU hardware names.</li><li>Show or hide with a hotkey, hold a key to see the full overlay, quiet mode, and only while a game runs or on the desktop too.</li><li>Optional OC / UV tag after the GPU or CPU name.</li></ul>
 <p>Sensors tab</p>
-<ul><li>Click a box to put a reading on the overlay; the buttons along its bottom choose how it shows.</li><li>Right click and hold to move boxes within a card; RESET ORDER puts it back.</li><li>Now playing, with the game&#x27;s picture and play time.</li><li>Getting started checklist until everything is working.</li></ul>
+<ul><li>Click a box to put a reading on the overlay; the buttons along its bottom choose how it shows.</li><li>Right click and hold to move boxes within a card; RESET ORDER puts it back.</li><li>Now playing, with the game&#x27;s picture and time recorded.</li><li>Getting started checklist until everything is working.</li></ul>
 <p>Alerts</p>
 <ul><li>Limits for every reading, even ones not on the overlay, with automatic limits that suit this PC&#x27;s CPU and graphics card.</li><li>Pop-ups on the overlay, Windows notifications, amber or red numbers, and sound.</li></ul>
 <p>History</p>
@@ -77,7 +94,7 @@ footer a{color:var(--mute)}
 <p>Benchmark</p>
 <ul><li>Start and stop runs with a hotkey, with labels for your settings.</li><li>Results, a result card and comparisons between runs, with every frame saved to CSV.</li><li>Each run keeps how the hardware was tuned; the TUNING view compares tuned runs with your stock runs.</li></ul>
 <p>Hardware (beta)</p>
-<ul><li>Tells when your GPU, CPU or RAM is overclocked, undervolted, at stock, running EXPO / XMP, or tuned beyond it.</li><li>Rated figures for desktop and laptop CPUs and for RTX 30 to 50 and RX 6000 to 9000 graphics cards.</li><li>LEARN MY STOCK: play any game for about 5 minutes at stock and FrameLens saves what your own hardware does.</li><li>Reads MSI Afterburner&#x27;s clock offsets and power limit while it runs.</li></ul>
+<ul><li>Tells when your GPU, CPU or RAM is overclocked, undervolted, at stock, running EXPO / XMP, or tuned beyond it.</li><li>Rated figures for desktop and laptop CPUs and for RTX 30 to 50 and RX 6000 to 9000 graphics cards.</li><li>LEARN MY STOCK: run any game for about 5 minutes at stock and FrameLens saves what your own hardware does.</li><li>Reads MSI Afterburner&#x27;s clock offsets and power limit while it runs.</li></ul>
 <p>Games</p>
 <ul><li>Every game seen, with its cover, banner and icon from Steam, Xbox, Epic, GOG or the game itself.</li><li>Technologies in use: DLSS, FSR, XeSS and their versions, frame generation, NVIDIA Reflex and Intel XeLL.</li><li>Frame limit, V-Sync, window mode and quality read from the game&#x27;s own settings file, and NVIDIA Control Panel&#x27;s V-Sync.</li><li>System requirements.</li><li>Game profiles: a game&#x27;s own Sensors, Look and Place, applied whenever it runs.</li></ul>
 <p>The app</p>

@@ -3345,7 +3345,7 @@ fn draw_cause(st: &Settings) {
         let wait = crate::tuning::learn_wait();
         let m = |s: f64| { let s = s.max(0.0) as i64; format!("{}:{:02}", s / 60, s % 60) };
         ("LEARNING STOCK".into(), format!("{} / {}", m(secs), m(crate::tuning::LEARN_SECS)),
-         "Keep playing at stock".into(),
+         "Keep the game running at stock".into(),
          if wait.is_empty() { "Counts while the GPU is busy. Nothing is changed".into() }
          else if wait.starts_with("Paused") { "Paused: tuning isn't at stock (see Hardware)".into() }
          else { wait.split(':').next().unwrap_or("").to_string() },
@@ -4631,13 +4631,13 @@ fn summary_picture(st: &Settings) -> Option<Canvas> {
     let aw = iw - rw - px(12.0);
     match (&c.worst, c.alerts) {
         (Some((lv, what)), n) if n > 0 => {
-            let lead = format!("Alerts while you played: {n} \u{b7} worst ");
+            let lead = format!("Alerts during the session: {n} \u{b7} worst ");
             let lw = draw::measure(&lead, Face::OMedium, px(9.5)).0;
             cv.text(x, fy, lw + px(2.0), px(16.0), &lead, Face::OMedium, px(9.5), HEAD, LEFT);
             let tag = format!("{what} ({})", if *lv == 2 { "critical" } else { "warning" });
             cv.text(x + lw, fy, (aw - lw).max(0), px(16.0), &tag, Face::OSemi, px(9.5), level_rgb(*lv, st), LEFT);
         }
-        _ => cv.text(x, fy, aw, px(16.0), "No alerts while you played", Face::OMedium, px(9.5), HEAD, LEFT),
+        _ => cv.text(x, fy, aw, px(16.0), "No alerts during the session", Face::OMedium, px(9.5), HEAD, LEFT),
     }
     if mark > 0 {
         // the FrameLens mark, under a thin line above the countdown bar

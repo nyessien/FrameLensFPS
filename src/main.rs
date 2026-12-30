@@ -23,6 +23,7 @@ mod patches;
 mod games;
 mod winsens;
 mod amd;
+mod intel;
 mod hwchange;
 mod hud;
 mod overlay;
@@ -59,7 +60,7 @@ use windows_sys::Win32::System::Pipes::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 pub const APP: &str = "FrameLens FPS";
-pub const VERSION: &str = "1.0";
+pub const VERSION: &str = "1.01";
 
 /// The process whose window is in front.
 pub fn foreground_pid() -> u32 {
@@ -767,6 +768,15 @@ pub fn testenv(_k: &str) -> Result<String, std::env::VarError> {
 }
 
 fn main() {
+    // the short-lived copy that asks AMD's driver about Anti-Lag (see amd.rs):
+    // prints the answer and closes, before anything else starts
+    if std::env::args().any(|a| a == "--adlx-probe") {
+        use std::io::Write;
+        let a = crate::amd::adlx_probe();
+        let _ = std::io::stdout().write_all(a.as_bytes());
+        let _ = std::io::stdout().flush();
+        return;
+    }
     // after an update: wait for the old version to close, and tidy it away
     crate::update::at_start();
     // testing only: print the automatic CPU limits for some names

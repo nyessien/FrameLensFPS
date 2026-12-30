@@ -24,7 +24,7 @@ pub fn tip(cause: u8, evidence: &str) -> String {
         0 => "Normal at the start of a level or a new area".into(),
         1 => {
             let app = evidence.split(' ').next().unwrap_or("that app");
-            format!("Close {app} or pause it while you play")
+            format!("{app} was busy at the same time: it may explain the drops")
         }
         2 => "Lower texture quality one step".into(),
         3 => "Check the case airflow or the GPU's power limit".into(),

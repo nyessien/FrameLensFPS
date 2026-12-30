@@ -1,15 +1,16 @@
 # FrameLens FPS
 
-A free FPS and hardware overlay for Windows 10 and 11. It shows how smooth a game really is (frame times, 1% and 0.1% lows, stutters and their likely cause), what the graphics card and CPU are doing, and ping in multiplayer games. Built in Rust.
+A free tool for understanding how your games run on your PC, for Windows 10 and 11. It shows how smooth a game really is (frame times, 1% and 0.1% lows, stutters and their likely cause), what the graphics card and CPU are doing, and ping in multiplayer games. Built in Rust.
 
 **[Download the latest version](https://github.com/nyessien/FrameLensFPS/releases/latest/download/FrameLensFPS.zip)** · [Website](https://nyessien.github.io/FrameLensFPS/) · [What's new](CHANGELOG.md)
 
-## Safe with anti-cheat
+## Read only, from outside the game
 
 FrameLens never opens the game's process, reads or changes its memory, injects anything, hooks graphics calls or installs drivers. It reads:
 
 - frame timing from Windows' own event tracing, through Intel's open source [PresentMon](https://github.com/GameTechDev/PresentMon) (included in the download)
-- graphics card readings from NVIDIA's driver (NVML), AMD's driver (ADL) or Windows' own GPU counters
+- graphics card readings from NVIDIA's driver (NVML), AMD's driver (ADL and ADLX), Intel's driver (IGCL) or Windows' own GPU counters
+- games' own files read from disk, never changed (to spot DLSS, FSR, XeSS and AMD Anti-Lag 2)
 - HWiNFO's shared sensor data, if HWiNFO is running (optional, for CPU temperature and power)
 - Windows' list of network connections and its standard ping (for the ping reading)
 
@@ -21,15 +22,17 @@ Nothing is sent anywhere: no account, no tracking.
 - Real and shown FPS with DLSS or FSR frame generation, and latency
 - GPU clock that says why it drops: HOT, PWR (power limit) or LIM (NVIDIA)
 - Ping, shown only while the game is online
-- Your screen's refresh rate and VRR range, with a frame cap tip
+- Your screen's refresh rate and VRR range, with a frame cap note
 - Benchmark runs (Ctrl + Shift + B), compared as numbers, bars or frame times
 - Game history, per-game profiles, and alerts with limits that suit each PC
 - Graphics card power cables found by themselves (16-pin, 8-pin or 6-pin), and whole PC power from your own idle figure
 - 31 overlay styles, vertical or horizontal, on the game screen or a second screen
 - GPU TEMPS: core, hotspot, memory and the hottest right now, tagged with which one; temperatures in °C or °F
-- Hardware (beta): tells when your GPU, CPU or RAM is overclocked, undervolted or at stock, and learns your own stock in about 5 minutes of play (MSI Afterburner's settings are read too)
+- Hardware (beta): tells when your GPU, CPU or RAM is overclocked, undervolted or at stock, and learns your own stock in about 5 minutes with any game running (MSI Afterburner's settings are read too)
 - Latency from NVIDIA Reflex or Intel XeLL, and how much frame generation adds
-- Sensors boxes you can rearrange (right click and hold), a welcome tour, and a getting started checklist
+- AMD Anti-Lag 2 found in games that have it, and the AMD driver's Anti-Lag setting (beta)
+- Intel Arc temperatures, power and clocks straight from Intel's driver, no HWiNFO needed
+- Sensors boxes you can rearrange (right click and hold), a welcome tour, a getting started checklist, and a Reset card that says what goes and what stays
 - NVIDIA, AMD and Intel graphics and CPUs; laptops with two graphics chips; handhelds
 
 ## Install

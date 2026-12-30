@@ -125,6 +125,14 @@ pub(super) fn run_act_on(act: Act) {
         Act::CbSafe(v) => settings::update(|s| s.cb_safe = v),
         Act::BackupSave => crate::polish::export_backup(),
         Act::BackupLoad => crate::polish::import_backup(),
+        Act::TipsShow => {
+            crate::polish::show_tips();
+            // the welcome starts now; the checklist and box note follow it
+            TOUR.store(0, std::sync::atomic::Ordering::Relaxed);
+        }
+        Act::LookupsClear => crate::polish::clear_lookups(),
+        Act::SettingsReset => crate::polish::reset_settings(),
+        Act::SettingsUndo => crate::polish::undo_reset(),
         Act::UpdateNow => crate::update::check_now(),
         Act::BenchImage => {
             let key = BENCH_SHOWN_KEY.lock().unwrap().clone();
@@ -643,7 +651,7 @@ pub(super) fn run_act_on(act: Act) {
         Act::ApplyDraft => {
             let name = settings::draft_info().map(|d| d.0).unwrap_or_default();
             ask(format!("APPLY TO {}?", short_name(&name, 30).to_uppercase()),
-                format!("The settings shown now become the {} profile. They're used whenever you play it.", short_name(&name, 34)),
+                format!("The settings shown now become the {} profile. They're used whenever it runs.", short_name(&name, 34)),
                 summary_chips(&settings::get_for_tabs()), "APPLY".into(), Act::ApplyDraftNow);
         }
         Act::ApplyDraftNow => {

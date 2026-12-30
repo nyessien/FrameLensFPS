@@ -98,3 +98,13 @@ pub fn ago(t: i64) -> String {
         crate::history::ago(t)
     }
 }
+
+/// Forgets the list (apps that draw frames are added again as they're seen).
+pub fn forget_all() {
+    let mut s = seen().lock().unwrap();
+    s.apps.clear();
+    s.dirty = false;
+    if let Some(p) = file() {
+        let _ = fs::remove_file(p);
+    }
+}

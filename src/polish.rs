@@ -303,3 +303,91 @@ fn png(cv: &Canvas) -> Vec<u8> {
     out
 }
 
+
+// ---- reset ---------------------------------------------------------------------
+// Three resets, each saying what goes and what stays (App settings > Backup,
+// restore and reset). Game history, benchmarks and profiles are never touched.
+
+/// Which reset last finished (1 tips, 2 lookups, 3 settings, 4 undo), for the
+/// "done" line beside its button.
+pub static RESET_DONE: Mutex<Option<(u8, std::time::Instant)>> = Mutex::new(None);
+/// Reset settings needs a second click within 5 seconds.
+pub static RESET_ARMED: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+
+fn done(n: u8) {
+    *RESET_DONE.lock().unwrap() = Some((n, std::time::Instant::now()));
+}
+
+/// The reset that finished in the last 10 seconds.
+pub fn reset_done() -> Option<u8> {
+    RESET_DONE.lock().unwrap().filter(|(_, t)| t.elapsed().as_secs() < 10).map(|(n, _)| n)
+}
+
+pub fn reset_armed() -> bool {
+    RESET_ARMED.lock().unwrap().map_or(false, |t| t.elapsed().as_secs() < 5)
+}
+
+/// Brings back the one-time tips: the welcome tour, the checklist, the
+/// "right click" note on boxes and What's new. Nothing else changes.
+pub fn show_tips() {
+    crate::settings::update(|s| {
+        s.welcome_seen = false;
+        s.setup_done = false;
+        s.moved_tile = false;
+        s.seen_version.clear();
+    });
+    crate::log("reset: tips shown again");
+    done(1);
+}
+
+/// Forgets what FrameLens worked out and saved, so it's found again: game
+/// tags, cover art and the list of other apps.
+pub fn clear_lookups() {
+    crate::tech::clear();
+    crate::art::clear();
+    crate::apps::forget_all();
+    crate::upmode::clear();
+    crate::log("reset: saved lookups cleared");
+    done(2);
+}
+
+fn before_reset() -> Option<std::path::PathBuf> {
+    crate::settings::path().map(|p| p.with_file_name("settings before reset.txt"))
+}
+
+/// A reset can be undone (until the next reset).
+pub fn can_undo() -> bool {
+    before_reset().map_or(false, |p| p.exists())
+}
+
+/// Settings back to how a new install starts. The current ones are put aside
+/// first, for UNDO RESET.
+pub fn reset_settings() {
+    if !reset_armed() {
+        *RESET_ARMED.lock().unwrap() = Some(std::time::Instant::now());
+        return;
+    }
+    *RESET_ARMED.lock().unwrap() = None;
+    let (Some(sp), Some(bp)) = (crate::settings::path(), before_reset()) else { return };
+    crate::settings::get_normal().save();
+    if std::fs::copy(&sp, &bp).is_err() {
+        note("Couldn't keep a copy of your settings, so nothing was reset".into());
+        return;
+    }
+    crate::settings::Settings::default().save();
+    crate::settings::reload_all();
+    crate::log("reset: settings back to defaults");
+    done(3);
+}
+
+/// Puts back the settings from before the last reset.
+pub fn undo_reset() {
+    let (Some(sp), Some(bp)) = (crate::settings::path(), before_reset()) else { return };
+    let Ok(body) = std::fs::read_to_string(&bp) else { return };
+    if std::fs::write(&sp, body).is_ok() {
+        let _ = std::fs::remove_file(&bp);
+        crate::settings::reload_all();
+        crate::log("reset: undone");
+        done(4);
+    }
+}

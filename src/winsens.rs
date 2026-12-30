@@ -117,6 +117,10 @@ impl Adapter {
             _ => "",
         }
     }
+    /// Windows' id for this card (low, high).
+    pub fn luid(&self) -> (u32, i32) {
+        self.luid
+    }
     /// How Windows' performance counters name this card: "luid_0x00000000_0x0000D1F2".
     fn pdh_id(&self) -> String {
         format!("luid_0x{:08x}_0x{:08x}", self.luid.1 as u32, self.luid.0)
@@ -161,6 +165,10 @@ pub fn adapters() -> Vec<Adapter> {
 /// runs (a laptop with a built-in and a separate GPU can use either), else
 /// the usual card.
 pub fn main_adapter() -> Option<Adapter> {
+    // testing: FLFPS_FAKE_INTEL=1 makes the card an Intel Arc (Windows id 7)
+    if crate::testenv("FLFPS_FAKE_INTEL").is_ok() {
+        return Some(Adapter { name: "Intel(R) Arc(TM) B580 Graphics".into(), vendor: 0x8086, vram: 12 << 30, driver: "32.0.101.6299".into(), h: 0, luid: (7, 0) });
+    }
     if let Some(a) = ACTIVE.lock().unwrap().clone() {
         return Some(a);
     }

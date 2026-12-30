@@ -515,3 +515,15 @@ fn read_img(p: &Path) -> Option<Img> {
     }
     Some(Img { w, h, rgba: b[8..].to_vec() })
 }
+
+/// Forgets every picture (found again as games are shown).
+pub fn clear() {
+    {
+        let mut st = state().lock().unwrap();
+        st.slots.clear();
+        st.queue.clear();
+    }
+    if let Some(d) = dir() {
+        let _ = fs::remove_dir_all(d);
+    }
+}

@@ -239,8 +239,8 @@ fn learn_card(p: &mut P, st: &Settings, x: f64, y: f64, w: f64) -> f64 {
         }
     } else {
         p.text(x + 16.0, y + 12.0, w - 32.0, 16.0, "LEARN MY STOCK", Face::Semi, 11.0, MUTED, LEFT);
-        p.text(x + 16.0, y + 28.0, w - 32.0, 22.0, "Learn your stock figures: about 5 minutes of play, any game", Face::Bold, 16.0, TEXT, LEFT);
-        p.text(x + 16.0, y + 54.0, w - 32.0, 18.0, "First put everything back to stock, then press the button and play:", Face::Medium, 12.5, MUTED, LEFT);
+        p.text(x + 16.0, y + 28.0, w - 32.0, 22.0, "Learn your stock figures: about 5 minutes with any game running", Face::Bold, 16.0, TEXT, LEFT);
+        p.text(x + 16.0, y + 54.0, w - 32.0, 18.0, "First put everything back to stock, then press the button and run a game:", Face::Medium, 12.5, MUTED, LEFT);
         for (i, l) in ["Afterburner or the AMD app reset to default", "PBO, Curve Optimizer or undervolt off in the BIOS", "EXPO / XMP as you normally run it"].iter().enumerate() {
             let ly = y + 78.0 + i as f64 * 22.0;
             p.fill(x + 19.0, ly + 7.0, 6.0, 6.0, lime());
@@ -250,7 +250,7 @@ fn learn_card(p: &mut P, st: &Settings, x: f64, y: f64, w: f64) -> f64 {
         p.button(x + 16.0, y + 144.0, bw, 26.0, "LEARN MY STOCK", true, 11.5, Act::LearnStart);
         let note = crate::tuning::learn_note();
         if note.is_empty() {
-            p.text(x + 28.0 + bw, y + 144.0, w - bw - 44.0, 26.0, "nothing is changed: FrameLens only watches the clocks, voltage and power while you play",
+            p.text(x + 28.0 + bw, y + 144.0, w - bw - 44.0, 26.0, "nothing is changed: FrameLens only reads the clocks, voltage and power while a game runs",
                    Face::Medium, 11.5, FAINT, LEFT);
         } else {
             p.text(x + 28.0 + bw, y + 144.0, w - bw - 44.0, 26.0, &format!("Not started: {note}"), Face::Semi, 12.0, AMBER, LEFT);

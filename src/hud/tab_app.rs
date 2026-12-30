@@ -29,7 +29,7 @@ pub(super) fn tab_app(p: &mut P, st: &Settings, ed: &Editing) {
         (11, "Hardware", false, Some(((if tuned { "TUNED" } else { "STOCK" }).into(), tuned as u8))),
         (9, "Games", false, Some(((if st.read_settings { "BETA" } else { "OFF" }).into(), st.read_settings as u8))),
         (3, "Hotkeys", false, None),
-        (4, "Backup and restore", false, None),
+        (4, "Backup, restore and reset", false, None),
         (5, "About FrameLens", false, None),
     ];
     let mut y = cy + 16.0;
@@ -80,12 +80,12 @@ pub(super) fn tab_app(p: &mut P, st: &Settings, ed: &Editing) {
     let (x, w) = (cx + cw + 24.0, 1568.0 - (cx + cw + 24.0));
     let (title, desc) = match page {
         0 => ("Overlay", "The master switch. When it's off, nothing shows in games or on the desktop."),
-        1 => ("When it shows", "What the overlay shows while you play, and when no game is running."),
+        1 => ("When it shows", "What the overlay shows while a game runs, and when no game is running."),
         7 => ("Alerts", "Warnings when a reading passes a limit, even for readings that aren't on your overlay. Click a limit to change it. \"auto\" limits suit this PC's CPU and graphics card; clear one to go back to auto."),
         8 => ("Sources", "Where FrameLens gets its readings. It sorts this out by itself; change things here only if a reading is missing or wrong."),
         9 => ("Games", "How FrameLens tells which app is your game, and what it reads about it. **All read only: nothing is changed, and nothing is sent except where a card says so.**"),
         3 => ("Hotkeys", "Every key in one place. Click a key, then press the new one (Backspace clears it, Esc keeps it)."),
-        4 => ("Backup and restore", "Your settings and game profiles in one file."),
+        4 => ("Backup, restore and reset", "Your settings and game profiles in one file, and ways to start fresh."),
         11 => ("Hardware", "What stock means on this PC, and how your GPU, CPU and RAM are tuned now. Stock figures fill in by themselves where FrameLens can read them (AUTO); click one to type your own (YOURS)."),
         _ => ("About FrameLens", ""),
     };
@@ -202,7 +202,7 @@ pub(super) fn tab_app(p: &mut P, st: &Settings, ed: &Editing) {
             p.off = None;
             let sub = if sc.hz > 0 { format!("When FPS stays above {} Hz: cap at {} (beside the overlay once a game, and in the summary)", sc.hz, crate::screen::cap(sc.hz)) }
                       else { "When FPS goes above the refresh rate".into() };
-            tick_row(p, y + 104.0, st.vrr_tip, "Frame cap tip", &sub, Act::VrrTip, false);
+            tick_row(p, y + 104.0, st.vrr_tip, "Frame cap note", &sub, Act::VrrTip, false);
             y += 162.0;
             card(p, y, 70.0);
             let auto_on = st.autostart && crate::autostart::is_on();
@@ -211,7 +211,7 @@ pub(super) fn tab_app(p: &mut P, st: &Settings, ed: &Editing) {
             y += 82.0;
             card(p, y, 70.0);
             tick_row(p, y + 18.0, st.credit_mark, "Show the FrameLens mark on result cards",
-                     "benchmark results, the summary after a game and saved benchmark pictures; never on the overlay while you play", Act::CreditMark, false);
+                     "benchmark results, the summary after a game and saved benchmark pictures; never on the overlay while a game runs", Act::CreditMark, false);
             y += 82.0;
             card(p, y, 70.0);
             tick_row(p, y + 18.0, st.dash, "Dashboard",
@@ -352,7 +352,7 @@ pub(super) fn tab_app(p: &mut P, st: &Settings, ed: &Editing) {
                                         else { "ALERTS THAT ARE ON".to_string() });
             p.button(x + w - 166.0, y + 8.0, 150.0, 24.0, if all { "HIDE THE REST" } else { "SHOW ALL" }, false, 11.0, Act::AlertAll);
             if on.is_empty() {
-                p.text(x + 16.0, y + 38.0, w - 32.0, 30.0, "None yet: + ADD AN ALERT shows every reading you can watch.", Face::Medium, 12.5, FAINT, LEFT);
+                p.text(x + 16.0, y + 38.0, w - 32.0, 30.0, "None yet: + ADD AN ALERT shows every reading that can have an alert.", Face::Medium, 12.5, FAINT, LEFT);
             } else {
                 ALERT_GROUP_NAMES.with(|c| c.set(true));
                 alert_rows(p, st, ed, x + 1.0, y + 36.0, w - 2.0, &on);
@@ -460,7 +460,7 @@ pub(super) fn tab_app(p: &mut P, st: &Settings, ed: &Editing) {
             // safe, and the troubleshooting tools
             card(p, y, 52.0);
             p.cv.round_rect(p.s(x + 16.0), p.s(y + 22.0), p.s(9.0), p.s(9.0), (4.5 * p.k) as f32, 0x7EE787, 1.0);
-            p.text(x + 34.0, y, w - 500.0, 52.0, "Safe with anti-cheat: never opens the game or reads its memory, injects nothing, installs no drivers.",
+            p.text(x + 34.0, y, w - 500.0, 52.0, "Read only: never opens the game or reads its memory, injects nothing, installs no drivers.",
                    Face::Medium, 12.0, 0x7EE787, LEFT);
             p.button(x + w - 386.0, y + 12.0, 200.0, 28.0, "SAVE MY SENSOR LIST", false, 11.0, Act::SensorList);
             p.button(x + w - 176.0, y + 12.0, 160.0, 28.0, "OPEN DEBUG LOG", false, 11.0, Act::OpenLog);
@@ -604,6 +604,7 @@ pub(super) fn tab_app(p: &mut P, st: &Settings, ed: &Editing) {
             choices(p, y + 36.0, &["FOREVER", "2 YEARS", "1 YEAR", "6 MONTHS"], st.hist_keep.clamp(0, 3) as usize, Act::HistKeep);
             let k1 = p.para(x + 16.0, y + 82.0, w - 32.0, KEEP_INFO, 11.5, MUTED);
             p.para(x + 16.0, y + 86.0 + k1, w - 32.0, KEEP_MORE, 11.5, FAINT);
+            reset_card(p, x, y + 82.0 + kh + 14.0 + 12.0, w);
         }
         _ => {
             card(p, y, 262.0);
@@ -673,8 +674,7 @@ pub(super) fn tab_app(p: &mut P, st: &Settings, ed: &Editing) {
             card(p, y, 58.0);
             p.text(x + 16.0, y, 260.0, 58.0, "Getting started", Face::Bold, 15.5, TEXT, LEFT);
             p.button(x + 220.0, y + 14.0, 160.0, 30.0, "SHOW THE TOUR", false, 10.5, Act::TourGo(0));
-            let setup_on = !settings::get_normal().setup_done;
-            p.button(x + 386.0, y + 14.0, 200.0, 30.0, if setup_on { "CHECKLIST SHOWING" } else { "SHOW THE CHECKLIST" }, setup_on, 10.5, Act::SetupShow(!setup_on));
+            p.button(x + 386.0, y + 14.0, 200.0, 30.0, "SHOW TIPS AGAIN", false, 10.5, Act::TipsShow);
             // what FrameLens itself uses, live
             let y = y + 72.0;
             card(p, y, 318.0);
@@ -727,5 +727,72 @@ pub(super) fn tab_app(p: &mut P, st: &Settings, ed: &Editing) {
                    Face::Medium, 11.5, FAINT, LEFT);
             p.button(x + w - 146.0, fy + 4.0, 130.0, 22.0, "COPY FIGURES", false, 10.5, Act::CopyUse);
         }
+    }
+}
+
+/// RESET: three ways to start fresh, each saying what goes and what stays.
+fn reset_card(p: &mut P, x: f64, y: f64, w: f64) {
+    let done = crate::polish::reset_done();
+    let armed = crate::polish::reset_armed();
+    let undo = crate::polish::can_undo();
+    let rows: [(&str, &str, Act, bool, &str, &str, &str); 3] = [
+        ("Show tips again", "SHOW TIPS", Act::TipsShow, false,
+         "Tips you've already seen: the welcome tour, the getting started checklist, the \"right click\" note on boxes and What's new.",
+         "Everything else. Nothing you've set changes.",
+         "Tips are back"),
+        ("Clear saved lookups", "CLEAR LOOKUPS", Act::LookupsClear, false,
+         "What FrameLens worked out and saved: game tags (DLSS, FSR, Anti-Lag 2 and the rest), game pictures and the list of other apps. Found again over the next few minutes.",
+         "Your settings, game history, benchmarks and profiles, and Reflex or XeLL already seen in use.",
+         "Cleared: looking again"),
+        ("Reset settings", if armed { "CLICK AGAIN TO RESET" } else { "RESET SETTINGS" }, Act::SettingsReset, true,
+         "All settings back to how a new install starts: overlay, look, place, sensors, alerts, hotkeys and box order. Your current settings are kept aside first.",
+         "Your game history, benchmarks and game profiles. UNDO RESET brings your old settings back.",
+         "Settings reset"),
+    ];
+    let col = (w - 32.0 - 240.0 - 24.0) / 2.0;
+    let gx = x + 16.0 + 240.0;
+    let kx = gx + col + 24.0;
+    // heights first, so the card fits its rows
+    let intro = "Fix something that looks wrong without starting from scratch. Each one says what goes and what stays.";
+    let mut hs = Vec::new();
+    for r in &rows {
+        let h = 18.0 + p.para_h(col, r.4, 11.5).max(p.para_h(col, r.5, 11.5)).max(if undo && r.3 { 92.0 } else { 58.0 });
+        hs.push(h + 14.0);
+    }
+    let total = 60.0 + hs.iter().sum::<f64>() + 4.0;
+    p.card(x, y, w, total, CARD, LINE);
+    p.heading(x + 16.0, y + 12.0, "RESET");
+    p.text(x + 16.0, y + 32.0, w - 32.0, 18.0, intro, Face::Medium, 12.0, MUTED, LEFT);
+    let mut ry = y + 60.0;
+    for (n, r) in rows.iter().enumerate() {
+        if n > 0 {
+            p.fill(x + 16.0, ry - 7.0, w - 32.0, 1.0, LINE);
+        }
+        p.text(x + 16.0, ry, 230.0, 20.0, r.0, Face::Semi, 14.0, TEXT, LEFT);
+        let (bw, bx, by) = (200.0, x + 16.0, ry + 26.0);
+        if r.3 {
+            // red, and filled while it waits for the second click
+            p.fill(bx, by, bw, 32.0, if armed { 0xFF6B6B } else { 0x1A1214 });
+            p.border(bx, by, bw, 32.0, 0xFF6B6B);
+            p.text(bx, by, bw, 32.0, r.1, Face::Bold, 11.0, if armed { 0x07090C } else { 0xFF6B6B }, CENTRE);
+            p.hit(bx, by, bw, 32.0, r.2.clone());
+        } else {
+            p.button(bx, by, bw, 32.0, r.1, false, 11.0, r.2.clone());
+        }
+        p.text(gx, ry, col, 14.0, "GOES", Face::Bold, 10.0, 0xFF8A65, LEFT);
+        p.para(gx, ry + 17.0, col, r.4, 11.5, 0xC9D1D9);
+        p.text(kx, ry, col, 14.0, "KEEPS", Face::Bold, 10.0, 0x7EE787, LEFT);
+        p.para(kx, ry + 17.0, col, r.5, 11.5, 0xC9D1D9);
+        // UNDO RESET under the reset button after a reset, then the done line
+        let line_y = if n == 2 && undo { by + 72.0 } else { by + 36.0 };
+        if done == Some(n as u8 + 1) {
+            p.text(bx, line_y, 240.0, 16.0, r.6, Face::Semi, 10.5, lime(), LEFT);
+        } else if n == 2 && done == Some(4) {
+            p.text(bx, line_y, 240.0, 16.0, "Your old settings are back", Face::Semi, 10.5, lime(), LEFT);
+        }
+        if n == 2 && undo {
+            p.button(bx, by + 38.0, bw, 30.0, "UNDO RESET", false, 11.0, Act::SettingsUndo);
+        }
+        ry += hs[n];
     }
 }

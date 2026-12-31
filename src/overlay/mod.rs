@@ -764,11 +764,6 @@ fn text_of(key: &str, v: Option<f64>) -> String {
     }
 }
 
-/// The widest figure a reading can show, for the Sensors tiles.
-pub fn widest_now(i: usize) -> &'static str {
-    widest_of(i, &settings::get())
-}
-
 /// The widest text a reading can show in its current format (so the panel
 /// keeps its size as numbers change, with no room kept for parts turned off).
 fn widest_of(i: usize, st: &Settings) -> &'static str {

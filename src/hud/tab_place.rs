@@ -29,7 +29,10 @@ pub(super) fn sec_list(st: &Settings) -> Vec<Sec> {
         v.push(Sec::Game);
     }
     for &g in &st.sec_order {
-        v.push(Sec::G(g));
+        // Cooling joined System in 1.0.5: its old place only carries what follows it
+        if g != 4 {
+            v.push(Sec::G(g));
+        }
         if graph_after == g as i32 + 1 {
             v.push(Sec::Graph);
         }
@@ -46,7 +49,11 @@ pub(super) fn sec_list(st: &Settings) -> Vec<Sec> {
 /// Settings from an order list: the sections' order, and what the graph and
 /// Game settings follow.
 pub(super) fn apply_list(s: &mut Settings, list: &[Sec]) {
-    let groups: Vec<u8> = list.iter().filter_map(|x| if let Sec::G(g) = x { Some(*g) } else { None }).collect();
+    let mut groups: Vec<u8> = list.iter().filter_map(|x| if let Sec::G(g) = x { Some(*g) } else { None }).collect();
+    // (Cooling, no longer listed, keeps a place at the end)
+    if !groups.contains(&4) {
+        groups.push(4);
+    }
     if groups.len() == 6 {
         s.sec_order.copy_from_slice(&groups);
     }
@@ -493,7 +500,7 @@ pub(super) fn tab_place(p: &mut P, st: &Settings, ed: &Editing) {
         let sel = SEL.lock().unwrap().filter(|s| s.0 == 1).map(|s| s.1 as usize)
             .unwrap_or(SPLIT_SEL.load(std::sync::atomic::Ordering::Relaxed));
         let mut stack = [0usize; 9];
-        let mut chips: Vec<(u8, i32)> = st.sec_order.iter().map(|&g| (g, st.split_at[g as usize].clamp(0, 8))).collect();
+        let mut chips: Vec<(u8, i32)> = st.sec_order.iter().filter(|&&g| g != 4).map(|&g| (g, st.split_at[g as usize].clamp(0, 8))).collect();
         if gs_any {
             chips.push((6, st.gs_spot.clamp(0, 8)));
         }

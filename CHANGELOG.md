@@ -225,6 +225,14 @@ Average FPS and the lows
 Place
 - Drag the overlay, a section or a row of the order list to move it.
 
+Sensors
+- Each box is as wide as its name, its figure or its buttons, and keeps room for both forms its buttons can pick (VRAM, RAM, CPU clock), so a click never makes it grow.
+- 1% and 0.1% lows share one LOWS box, each with its own button.
+- Cooling is part of System: your fans sit after RAM, power, ping and the clock, on the Sensors tab and on the overlay. The Place and Look tabs no longer list Cooling.
+- Game settings sits under GPU and CPU in smaller boxes, sized so every value and button fits (XeSS Ultra Quality Plus included). Its title reads Game, then Settings below.
+- Upscaler modes are shortened to save room: Ultra Performance shows as Ultra Perf and Performance as Perf.
+
 Fixes
+- The gap after Highest temp on the overlay is gone.
 - Unused code removed.
 ```

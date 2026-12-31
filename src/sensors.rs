@@ -1944,10 +1944,6 @@ const FAN_KEYS: [&str; FAN_SLOTS] = ["fan1", "fan2", "fan3", "fan4", "fan5", "fa
 /// Which tool the fans come from now ("" when none reports them).
 static FAN_SRC: std::sync::Mutex<&'static str> = std::sync::Mutex::new("");
 
-/// Which tool the fans come from now: "HWiNFO64", "AIDA64", "LibreHardwareMonitor", or "".
-pub fn fan_source() -> &'static str {
-    *FAN_SRC.lock().unwrap()
-}
 /// The fans that have spun this session (by name) and the names in each slot.
 static FANS_SEEN: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 static FAN_NAMES: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());

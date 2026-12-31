@@ -44,7 +44,7 @@ pub const METRICS: &[Metric] = &[
     Metric { key: "gpu_hot", group: 1, full: "Hotspot", short: "Hotspot", colour: 0xFFAB91, widest: "000\u{b0}C" },
     Metric { key: "gpu_mem", group: 1, full: "Memory temp", short: "Memory", colour: 0xFFCC80, widest: "000\u{b0}C" },
     // the hottest of the GPU's temperatures right now, tagged with which (2.60)
-    Metric { key: "gpu_hi", group: 1, full: "Highest temp", short: "Highest", colour: 0xFF8A65, widest: "000\u{b0}C\x1eCORE" },
+    Metric { key: "gpu_hi", group: 1, full: "Highest temp", short: "Highest", colour: 0xFF8A65, widest: "000\u{b0}C" },
     Metric { key: "vram", group: 1, full: "VRAM", short: "VRAM", colour: 0x80DEEA, widest: "00.0 GB 100%" },
     Metric { key: "gpu_pwr", group: 1, full: "Power draw", short: "Power", colour: 0xFFD54F, widest: "000 W" },
     Metric { key: "pin16v", group: 1, full: "Power cable voltage", short: "Cable V", colour: 0xFFE0B2, widest: "00.00 V" },
@@ -67,15 +67,16 @@ pub const METRICS: &[Metric] = &[
     Metric { key: "loss", group: 3, full: "Lost packets", short: "Lost", colour: 0xEF9A9A, widest: "00%" },
     Metric { key: "clock", group: 3, full: "Clock", short: "Clock", colour: 0xE6EDF3, widest: "00:00" },
     Metric { key: "self", group: 3, full: "FrameLens itself", short: "FrameLens", colour: 0xC6F432, widest: "000 MB 0.0%" },
-    // each fan that's been seen spinning, named as its tool names it (see metric_full)
-    Metric { key: "fan1", group: 4, full: "Fans", short: "Fan 1", colour: 0xB0BEC5, widest: "0000 RPM" },
-    Metric { key: "fan2", group: 4, full: "Fan 2", short: "Fan 2", colour: 0xB0BEC5, widest: "0000 RPM" },
-    Metric { key: "fan3", group: 4, full: "Fan 3", short: "Fan 3", colour: 0xB0BEC5, widest: "0000 RPM" },
-    Metric { key: "fan4", group: 4, full: "Fan 4", short: "Fan 4", colour: 0xB0BEC5, widest: "0000 RPM" },
-    Metric { key: "fan5", group: 4, full: "Fan 5", short: "Fan 5", colour: 0xB0BEC5, widest: "0000 RPM" },
-    Metric { key: "fan6", group: 4, full: "Fan 6", short: "Fan 6", colour: 0xB0BEC5, widest: "0000 RPM" },
-    Metric { key: "fan7", group: 4, full: "Fan 7", short: "Fan 7", colour: 0xB0BEC5, widest: "0000 RPM" },
-    Metric { key: "fan8", group: 4, full: "Fan 8", short: "Fan 8", colour: 0xB0BEC5, widest: "0000 RPM" },
+    // each fan that's been seen spinning, named as its tool names it (see
+    // metric_full): part of System since 1.0.5 (Cooling was its own section)
+    Metric { key: "fan1", group: 3, full: "Fans", short: "Fan 1", colour: 0xB0BEC5, widest: "0000 RPM" },
+    Metric { key: "fan2", group: 3, full: "Fan 2", short: "Fan 2", colour: 0xB0BEC5, widest: "0000 RPM" },
+    Metric { key: "fan3", group: 3, full: "Fan 3", short: "Fan 3", colour: 0xB0BEC5, widest: "0000 RPM" },
+    Metric { key: "fan4", group: 3, full: "Fan 4", short: "Fan 4", colour: 0xB0BEC5, widest: "0000 RPM" },
+    Metric { key: "fan5", group: 3, full: "Fan 5", short: "Fan 5", colour: 0xB0BEC5, widest: "0000 RPM" },
+    Metric { key: "fan6", group: 3, full: "Fan 6", short: "Fan 6", colour: 0xB0BEC5, widest: "0000 RPM" },
+    Metric { key: "fan7", group: 3, full: "Fan 7", short: "Fan 7", colour: 0xB0BEC5, widest: "0000 RPM" },
+    Metric { key: "fan8", group: 3, full: "Fan 8", short: "Fan 8", colour: 0xB0BEC5, widest: "0000 RPM" },
     Metric { key: "ssd_t", group: 5, full: "SSD temp", short: "Temp", colour: 0xA5D6A7, widest: "000\u{b0}C" },
     Metric { key: "ssd_r", group: 5, full: "SSD read", short: "Read", colour: 0x90CAF9, widest: "0.0 GB/s" },
     Metric { key: "ssd_w", group: 5, full: "SSD write", short: "Write", colour: 0xF48FB1, widest: "0.0 GB/s" },
@@ -239,7 +240,7 @@ pub const ALERTS: &[AlertDef] = &[
     AlertDef { key: "ping", group: 3, name: "Ping high", unit: " ms", warn: 100.0, crit: 150.0, low_is_bad: false, on: false },
     AlertDef { key: "ram_t", group: 3, name: "RAM temperature", unit: "\u{b0}C", warn: 55.0, crit: 65.0, low_is_bad: false, on: true },
     // the slowest spinning fan: quiet fans idle at 300 RPM or so, so only near a stall
-    AlertDef { key: "fan_slow", group: 4, name: "A fan slow", unit: " RPM", warn: 150.0, crit: 80.0, low_is_bad: true, on: true },
+    AlertDef { key: "fan_slow", group: 3, name: "A fan slow", unit: " RPM", warn: 150.0, crit: 80.0, low_is_bad: true, on: true },
     AlertDef { key: "ssd_t", group: 5, name: "SSD temp", unit: "\u{b0}C", warn: 0.0, crit: 0.0, low_is_bad: false, on: true },
     AlertDef { key: "ssd_act", group: 5, name: "SSD busy for 30 s", unit: "%", warn: 95.0, crit: 0.0, low_is_bad: false, on: false },
     AlertDef { key: "ssd_free", group: 5, name: "Free space low", unit: " GB", warn: 50.0, crit: 20.0, low_is_bad: true, on: true },

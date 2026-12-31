@@ -84,15 +84,19 @@ pub(super) fn tab_look(p: &mut P, st: &Settings) {
     if mixing {
         let ps_y = y;
     let ps_row = 31.0;
-    p.card(32.0, ps_y, lw, 6.0 * ps_row + 10.0, 0x0C1117, LINE);
-    let sections = ["FRAME", "GPU", "CPU", "SYSTEM", "COOLING", "SSD"];
+    p.card(32.0, ps_y, lw, 5.0 * ps_row + 10.0, 0x0C1117, LINE);
+    // (Cooling joined System in 1.0.5: no row of its own)
+    let sections = ["FRAME", "GPU", "CPU", "SYSTEM", "", "SSD"];
     let step = 27.0;
     let first_bx = 32.0 + lw - 16.0 - 150.0 - list.len() as f64 * step;
     for (g, name) in sections.iter().enumerate() {
         if comb {
             break;
         }
-        let y = ps_y + 5.0 + g as f64 * ps_row;
+        if name.is_empty() {
+            continue;
+        }
+        let y = ps_y + 5.0 + (if g > 4 { g - 1 } else { g }) as f64 * ps_row;
         let title = if matches!(g, 0 | 3 | 4) { name.to_string() } else { crate::overlay::group_title(g, st).to_uppercase() };
         p.text(48.0, y, first_bx - 60.0, ps_row, &title, Face::Semi, 12.5, if st.mix { TEXT } else { FAINT }, LEFT);
         for (n, &s) in list.iter().enumerate() {
@@ -116,7 +120,7 @@ pub(super) fn tab_look(p: &mut P, st: &Settings) {
         }
     }
 
-        y = ps_y + 6.0 * ps_row + 20.0;
+        y = ps_y + 5.0 * ps_row + 20.0;
     }
 
     prof_mark("colour");

@@ -51,16 +51,8 @@ pub(super) fn tab_sensors(p: &mut P, st: &Settings, ed: &Editing) {
     let (gpu, cpu, ssd, _) = names3();
     let (gd, cd, sd) = details();
     let grp = |g: usize| -> Vec<usize> { (0..METRICS.len()).filter(|&i| METRICS[i].group == g).collect() };
-    // only fans a tool has reported spinning, each under that tool's name;
-    // nothing listed when none can be detected
-    let fan_n = (0..crate::sensors::FAN_SLOTS).filter(|&k| crate::sensors::fan_name(k).is_some()).count();
-    let tool = crate::sensors::fan_source();
-    let fans = match (fan_n, tool) {
-        (0, _) => "No fans detected".to_string(),
-        (n, "") => format!("{n} fan{} \u{b7} RPM", if n == 1 { "" } else { "s" }),
-        (n, t) => format!("{n} fan{} \u{b7} RPM \u{b7} from {t}", if n == 1 { "" } else { "s" }),
-    };
-    let cooling: Vec<usize> = grp(4).into_iter()
+    // the fans a tool has reported spinning (none listed when none is found)
+    let cooling: Vec<usize> = grp(3).into_iter()
         .filter(|&i| settings::fan_slot(i).map_or(false, |k| crate::sensors::fan_name(k).is_some()))
         .collect();
     // a reading's sub-readings sit straight under it, and only while it's on
@@ -105,10 +97,10 @@ pub(super) fn tab_sensors(p: &mut P, st: &Settings, ed: &Editing) {
         (0, "FRAME", "Frame timing".into(), "From PresentMon".into(), rows_of(with_subs(0))),
         (1, "GPU", gpu, gd, rows_of(with_subs(1))),
         (2, "CPU", cpu, cd, rows_of(with_subs(2))),
-        (3, "SYSTEM", "This PC".into(), "RAM, power, ping and the time".into(), rows_of(grp(3).into_iter().filter(|i| !is_gone(i)).collect())),
-        // Cooling under GPU (two rows of fans, its top in line with Game
-        // settings'), SSD under CPU
-        (1, "COOLING", "Fans".into(), fans, rows_of(cooling)),
+        // the fans a tool reports sit in System, after the rest
+        (3, "SYSTEM", "This PC".into(), "RAM, power, ping, time, fans (RPM)".into(),
+         rows_of(grp(3).into_iter().filter(|i| !is_gone(i) && settings::fan_slot(*i).is_none()).chain(cooling.iter().copied()).collect())),
+        // SSD under CPU
         (2, "SSD", ssd, sd, rows_of(grp(5))),
         // for benchmark videos: what's being tested, as a section of the overlay.
         // Upscaler and preset first (with their lines), then the rest, so it
@@ -116,7 +108,7 @@ pub(super) fn tab_sensors(p: &mut P, st: &Settings, ed: &Editing) {
         // one wide box across the CPU and System columns, three boxes a row
         // four boxes a row: resolution, upscaler, preset, ray tracing; then
         // frame gen, V-Sync, low latency
-        (2, "GAME", "Game settings".into(), "Your picks and the frames".into(), [0u8, 1, 2, 6, 3, 4, 5].into_iter().map(Row::Gs).collect()),
+        (1, "GAME", "Game settings".into(), "Your picks and the frames".into(), [0u8, 1, 2, 6, 3, 4, 5].into_iter().map(Row::Gs).collect()),
     ];
     // a card where nothing works on this PC (and nothing is ticked) folds to
     // its title, with a way to open it anyway
@@ -151,20 +143,16 @@ pub(super) fn tab_sensors(p: &mut P, st: &Settings, ed: &Editing) {
     let head = |j: usize| if wide(j) { 10.0 } else if slim(j) { 46.0 } else { 92.0 };
     let tail = |j: usize| if wide(j) { 10.0 } else { 14.0 };
     let side = |j: usize| if wide(j) { GS_SIDE } else { 0.0 };
-    let tiles: Vec<Vec<Tile>> = cards.iter().enumerate().map(|(j, c)| {
+    let tiles: Vec<Vec<Tile>> = cards.iter().map(|c| {
         let mut t = ordered(tiles_of(p, st, &c.4, idle_w, ed), st, c.1);
-        // Cooling: three fans a row, the speed without "RPM" (said once, in
-        // the header)
-        if c.1 == "COOLING" {
-            let w: f64 = ((cw - 32.0) - 2.0 * tgap) / 3.0;
+        // fans: the speed without "RPM" (said once, in System's header); every
+        // box, here and on the other cards, hugs its name, figure or buttons
+        if c.1 == "SYSTEM" {
             for x in t.iter_mut() {
-                x.w = w.floor();
-                if let Some(v) = x.value.strip_suffix(" RPM") { x.value = v.to_string(); }
+                if let Some(v) = x.value.strip_suffix(" RPM") {
+                    x.value = v.to_string();
+                }
             }
-        }
-        if wide(j) {
-            let w: f64 = ((card_w(j) - 32.0 - side(j)) - 3.0 * tgap) / 4.0;
-            for x in t.iter_mut() { x.w = w.floor(); }
         }
         t
     }).collect();
@@ -202,8 +190,8 @@ pub(super) fn tab_sensors(p: &mut P, st: &Settings, ed: &Editing) {
     let game_h = (0..cards.len()).find(|&j| wide(j)).map_or(0.0, |j| natural(j).max(lower));
     let lower = lower.max(game_h);
     let lower_of = |_j: usize| lower;
-    // CPU and System hold the Game settings box at their foot
-    let foot_of = |c: usize| match c { 2 | 3 if game_h > 0.0 => gap + game_h, _ => 0.0 };
+    // GPU and CPU hold the Game settings box at their foot
+    let foot_of = |c: usize| match c { 1 | 2 if game_h > 0.0 => gap + game_h, _ => 0.0 };
     let col_need: Vec<f64> = pairs.iter().enumerate().map(|(c, p)| foot_of(c) + match p.len() {
         0 => 0.0,
         1 => natural(p[0]),
@@ -263,9 +251,11 @@ pub(super) fn tab_sensors(p: &mut P, st: &Settings, ed: &Editing) {
             p.outline(x + 16.0, y + 16.0, 40.0, 40.0, 2.0, lime());
             p.fill(x + 30.0, y + 30.0, 12.0, 12.0, lime());
             p.text(x + 16.0, y + 66.0, GS_SIDE - 16.0, 14.0, kind, Face::Semi, 11.0, MUTED, LEFT);
-            p.text(x + 16.0, y + 80.0, GS_SIDE - 16.0, 22.0, name, Face::Bold, 16.0, TEXT, LEFT);
-            for (k, l) in ["Click a box to show it", "on the overlay."].iter().enumerate() {
-                p.text(x + 16.0, y + 106.0 + k as f64 * 16.0, GS_SIDE - 16.0, 16.0, l, Face::Medium, 11.5, MUTED, LEFT);
+            // the name stacked, a word a line ("Game", then "Settings")
+            for (k, w) in name.split(' ').enumerate() {
+                let mut c = w.chars();
+                let word: String = c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default();
+                p.text(x + 16.0, y + 80.0 + k as f64 * 20.0, GS_SIDE - 16.0, 22.0, &word, Face::Bold, 16.0, TEXT, LEFT);
             }
             p.fill(x + 16.0 + GS_SIDE - 12.0, y + 12.0, 1.0, h - 24.0, LINE);
         } else if slim(ci_card) {
@@ -831,7 +821,7 @@ pub(super) enum Row {
 }
 
 /// How wide the name column down the left of the Game settings box is.
-const GS_SIDE: f64 = 150.0;
+const GS_SIDE: f64 = 112.0;
 
 
 /// The Game settings boxes: resolution, upscaler, preset, frame generation,
@@ -843,6 +833,7 @@ pub(super) const GS_COLOUR: u32 = 0x4FC3F7;
 /// Versions of one reading that share a row: (id, row name, its readings with
 /// their short labels for the cells).
 pub(super) const GROUPS: &[(&str, &str, &[(&str, &str)])] = &[
+    ("lows", "Lows", &[("low1", "1%"), ("low01", "0.1%")]),
     ("gtemp", "Temperatures", &[("gpu_t", "CORE"), ("gpu_hot", "HOTSPOT"), ("gpu_mem", "MEMORY"), ("gpu_hi", "HIGHEST")]),
     ("gpwr", "Power", &[("gpu_pwr", "DRAW"), ("pin16v", "CABLE")]),
     ("gclk", "Clocks", &[("gpu_clk", "GPU"), ("mem_clk", "MEMORY")]),
@@ -934,13 +925,13 @@ fn gs_entries(n: u8, ed: &Editing) -> Vec<Entry> {
             }));
             for (i, (nm, share)) in gs::modes(p.maker).iter().enumerate() {
                 let res = now.out.map(|o| gs::render(o, *share)).map_or(String::new(), |(w, h)| format!(" \u{b7} {w} \u{d7} {h}"));
-                v.push(Pick(format!("{nm} \u{b7} {}{res}", gs::pct_text(*share)), p.mode == i as i32, Act::GsMode(i as i32)));
+                v.push(Pick(format!("{} \u{b7} {}{res}", gs::short(nm), gs::pct_text(*share)), p.mode == i as i32, Act::GsMode(i as i32)));
             }
             let typed = match ed { Editing::GsCustom(t) => Some(format!("{t}|")), _ => None };
             let cur = typed.unwrap_or_else(|| if p.custom >= 20.0 { gs::pct_text(p.custom / 100.0) } else { "type a %".into() });
             v.push(Pick(format!("Custom \u{b7} {cur}"), p.mode == gs::CUSTOM, Act::EditGsCustom));
             if now.up_from == "NVIDIA app override" {
-                v.push(Note(format!("NVIDIA app override in use: {}", now.mode.clone().unwrap_or_default())));
+                v.push(Note(format!("NVIDIA app override in use: {}", gs::short(&now.mode.clone().unwrap_or_default()))));
             } else if !yours && p.mode >= 0 {
                 v.push(Note("Suggested by the game's settings file: your pick always wins".into()));
             } else {
@@ -1025,6 +1016,7 @@ fn entries_of_inner(st: &Settings, r: &Row) -> Vec<Entry> {
         Row::G(g) => {
             let name = group(g).map_or("", |x| x.1);
             let mut v = match *g {
+                "lows" => vec![Head("PICK ANY"), Member("1% low", mi("low1")), Member("0.1% low", mi("low01"))],
                 "gtemp" => vec![Head("PICK ANY"), Member("Core", mi("gpu_t")), Member("Hotspot", mi("gpu_hot")), Member("Memory", mi("gpu_mem")),
                                 Member("Highest (the hottest now)", mi("gpu_hi"))],
                 "gpwr" => vec![Head("PICK ANY"), Member("Power draw", mi("gpu_pwr")), Member("Power cable", mi("pin16v"))],
@@ -1276,6 +1268,21 @@ fn tiles_of(p: &P, st: &Settings, rows: &[Row], idle_w: i32, ed: &Editing) -> Ve
                 }
                 out.push(one(*i, foot, more.then_some(*r)));
             }
+            Row::G("lows") => {
+                // the 1% and 0.1% lows in one box: each figure over its own
+                // button (lime: on the overlay)
+                let mut cells = Vec::new();
+                let mut foot = Vec::new();
+                for (i, lab) in [(settings::metric("low1"), "1%"), (settings::metric("low01"), "0.1%")] {
+                    let v = crate::overlay::text_plain(METRICS[i].key);
+                    let v = if v == "--" { "NA".to_string() } else { v };
+                    cells.push((lab, v, String::new(), METRICS[i].colour, st.on[i]));
+                    foot.push((lab.to_string(), st.on[i], Act::Metric(i)));
+                }
+                let any = members("lows").iter().any(|&i| st.on[i]);
+                out.push(Tile { name: "LOWS".into(), sub: None, key: None, value: String::new(), colour: METRICS[settings::metric("low1")].colour, on: any,
+                                act: Act::GroupTick("lows"), foot, more: None, cells, w: 0.0, h: 0.0 });
+            }
             Row::G("gtemp") => {
                 // the GPU's temperatures in one tile: core, hotspot, memory and
                 // the hottest now; the strip picks which go on the overlay
@@ -1336,7 +1343,7 @@ fn tiles_of(p: &P, st: &Settings, rows: &[Row], idle_w: i32, ed: &Editing) -> Ve
                             (m, Some(md)) => {
                                 let maker = crate::gamesettings::MAKERS[m as usize].split(' ').next().unwrap_or("");
                                 let custom = md.strip_prefix("Custom ");
-                                (match custom { Some(pc) => format!("{maker} {pc}"), None => format!("{maker} {md}") },
+                                (match custom { Some(pc) => format!("{maker} {pc}"), None => format!("{maker} {}", crate::gamesettings::short(md)) },
                                  match (g.render, g.share) {
                                      (Some(r), Some(_)) if custom.is_some() => format!("{} \u{b7} custom", sz(r)),
                                      (Some(r), Some(s)) => format!("{} \u{b7} {}", sz(r), crate::gamesettings::pct_text(s)),
@@ -1392,74 +1399,83 @@ fn tiles_of(p: &P, st: &Settings, rows: &[Row], idle_w: i32, ed: &Editing) -> Ve
     }
     for t in out.iter_mut() {
         t.w = tile_w(p, t);
-        // Game settings boxes: room for their longer lines (never shrinking)
+    }
+    for t in out.iter_mut() {
+        // Game settings boxes: room for their longer lines (never shrinking),
+        // measured at the small size they're drawn at (small text isn't
+        // exactly 70% as wide as big text, so scaling the big width falls short)
         if t.colour == GS_COLOUR && t.key.is_none() {
-            let need = (p.width(t.sub.as_deref().unwrap_or(""), Face::Semi, SUB_PX) + 20.0)
-                .max(p.width(&t.value, Face::Mono, FIG_PX) + 20.0).min(340.0);
             static GSW: Mutex<[f64; 7]> = Mutex::new([0.0; 7]);
             let i = GS_NAMES.iter().position(|x| *x == t.name).unwrap_or(0);
+            // room from the start for the longest each box can show, so it
+            // never grows mid game (a game's own longer preset name still fits)
+            let (vals, subs): (&[&str], &[&str]) = match i {
+                0 => (&["0000 \u{d7} 0000"], &[]),
+                1 => (&["XeSS Ultra Quality Plus"], &["0000 \u{d7} 0000 \u{b7} 76.9%", "file from older hardware", "NVIDIA app override"]),
+                2 => (&["Very high"], &["file says Very high", "file from older hardware"]),
+                3 => (&["4\u{d7} DLSS", "4\u{d7} XeSS", "4\u{d7} FSR"], &[]),
+                4 => (&["Off"], &[]),
+                5 => (&["Anti-Lag 2"], &[]),
+                _ => (&["Path tracing"], &["file says Path tracing", "file from older hardware"]),
+            };
+            let k = tile_k(t);
+            let nw = p.width(&t.name, Face::Semi, NAME_PX * k);
+            let vw = vals.iter().map(|v| p.width(v, Face::Mono, FIG_PX * k)).fold(p.width(&t.value, Face::Mono, FIG_PX * k), f64::max);
+            let sw = subs.iter().map(|v| p.width(v, Face::Semi, SUB_PX * k)).fold(p.width(t.sub.as_deref().unwrap_or(""), Face::Semi, SUB_PX * k), f64::max);
+            let fw: f64 = t.foot.iter().map(|c| p.width(&c.0, Face::Semi, FOOT_PX * k) + 16.0 * k).sum::<f64>() + if t.more.is_some() { 22.0 * k } else { 0.0 };
+            // (4 px spare, for how each PC draws small text)
+            let need = (nw.max(vw).max(sw) + 20.0 * k + 4.0).max(fw + 6.0);
             let mut g = GSW.lock().unwrap();
-            g[i] = g[i].max(need).max(t.w);
+            g[i] = g[i].max(need);
             t.w = g[i].ceil();
         }
-        t.h = TILE_TOP + if t.sub.is_some() { SUB_H } else { 0.0 } + if t.foot.is_empty() && t.more.is_none() { 0.0 } else { TILE_FOOT };
+        let k = tile_k(t);
+        t.h = (TILE_TOP + if t.sub.is_some() { SUB_H } else { 0.0 } + if t.foot.is_empty() && t.more.is_none() { 0.0 } else { TILE_FOOT }) * k;
     }
     out
 }
 
 /// A tile's width: as wide as its name, its figure (measured with each digit
-/// as a 0 and never shrinking back, so tiles don't jump as figures change) or
-/// its strip of options, whichever is widest.
+/// as a 0, so a changing figure doesn't make it jump, and with room for
+/// every form its buttons can pick) or its strip of option buttons,
+/// whichever is widest, and no wider. It never shrinks back while
+/// the app is open, so nothing reflows when a figure gets shorter.
 fn tile_w(p: &P, t: &Tile) -> f64 {
     static WIDEST: Mutex<Option<std::collections::HashMap<String, f64>>> = Mutex::new(None);
+    let held = |k: String, v: f64| -> f64 {
+        let mut g = WIDEST.lock().unwrap();
+        let e = g.get_or_insert_with(std::collections::HashMap::new).entry(k).or_insert(0.0);
+        *e = e.max(v);
+        *e
+    };
+    let fw: f64 = t.foot.iter().map(|c| p.width(&c.0, Face::Semi, FOOT_PX) + 16.0).sum::<f64>() + if t.more.is_some() { 22.0 } else { 0.0 };
     if !t.cells.is_empty() {
-        // room for 100°C in every cell and the tag, so a hot card never squeezes
-        let cw: f64 = t.cells.iter().map(|c| cell_w(p, c) + COL_PAD * 2.0).sum::<f64>();
-        return (cw + 2.0).max(p.width(&t.name, Face::Semi, NAME_PX) + 20.0).ceil();
+        // several readings: each column as wide as its figure (and tag) or
+        // its button's label
+        let cw: f64 = t.cells.iter().map(|c| held(format!("{}|{}", t.name, c.0), cell_w(p, c)) + COL_PAD * 2.0).sum::<f64>();
+        return held(format!("{}|tile", t.name), (cw + 2.0).max(p.width(&t.name, Face::Semi, NAME_PX) + 20.0).max(fw).ceil());
     }
     let nw = p.width(&t.name, Face::Semi, NAME_PX);
-    let shape: String = t.value.chars().map(|ch| if ch.is_ascii_digit() { '0' } else if ch == '\x1e' { ' ' } else { ch }).collect();
-    // readings that can show one form or both keep room for both, so picking
-    // one doesn't change the box
+    let (fig, tag) = t.value.split_once('\x1e').unwrap_or((&t.value, ""));
+    // fan speeds show without "RPM" (the Cooling card says it once)
+    let fig = fig.strip_suffix(" RPM").unwrap_or(fig);
+    let shape: String = fig.chars().map(|ch| if ch.is_ascii_digit() { '0' } else { ch }).collect();
+    let tw = if tag.is_empty() { 0.0 } else { 4.0 + p.width(tag, Face::Bold, 11.0) };
+    // readings whose buttons pick one form or both keep room for both at all
+    // times, so a click never makes the box grow or shrink (VRAM and RAM
+    // with room for a two digit figure, as a 16 to 96 GB card or PC reaches)
     let both = match t.key {
         Some("ram" | "vram") => "00.0 GB 100%",
-        // room for big figures from the start, so a box never grows later
-        Some("fps") => "0000",
-        Some("avg" | "low1" | "low01") => "0000",
-        Some("ft") => "00.0 \u{b7} 000.0 ms",
-        Some("gpu_busy" | "cpu_busy") => "000.0 ms",
-        Some("lat" | "ping") => "0000 ms",
-        Some("ssd_r" | "ssd_w") => "00.0 GB/s",
-        Some("gpu_pwr" | "cpu_pwr") => "0000 W",
         Some("cpu_clk") => "0000 / 0000 MHz",
         Some("self") => "0000 MB 00.0%",
         Some("anim") => "0.0 / +00.0 ms",
         _ => "",
     };
-    // and every reading keeps room for the widest figure it can show
-    let widest = t.key.map_or("", |k| crate::overlay::widest_now(settings::metric(k)));
-    let vw0 = p.width(&shape, Face::Mono, FIG_PX).max(p.width(&t.value, Face::Mono, FIG_PX)).max(p.width(both, Face::Mono, FIG_PX))
-        .max(p.width(widest, Face::Mono, FIG_PX));
-    let vw = {
-        let mut g = WIDEST.lock().unwrap();
-        let m = g.get_or_insert_with(std::collections::HashMap::new);
-        let e = m.entry(t.name.clone()).or_insert(0.0);
-        *e = e.max(vw0);
-        *e
-    };
-    let fw: f64 = t.foot.iter().map(|c| p.width(&c.0, Face::Semi, FOOT_PX) + 16.0).sum::<f64>() + if t.more.is_some() { 22.0 } else { 0.0 };
-    // the capped reason's line: room for the longest one
-    let sw = if t.sub.is_some() {
-        ["V-SYNC (DRIVER)", "GAME LIMIT 000", "REFLEX 000", "~000 ms from FG"].iter().map(|x| p.width(x, Face::Semi, SUB_PX)).fold(0.0, f64::max)
-    } else { 0.0 };
+    let vw = held(format!("{}|fig", t.name), p.width(&shape, Face::Mono, FIG_PX).max(p.width(fig, Face::Mono, FIG_PX)).max(p.width(both, Face::Mono, FIG_PX)) + tw);
+    // the capped reason's line, as it reads now
+    let sw = t.sub.as_ref().map_or(0.0, |s| p.width(s, Face::Semi, SUB_PX));
     let w = (nw.max(vw).max(sw) + 20.0).max(fw).ceil();
-    // the whole tile never shrinks back either (a figure getting shorter),
-    // so nothing reflows and the boxes stay put
-    let mut g = WIDEST.lock().unwrap();
-    let m = g.get_or_insert_with(std::collections::HashMap::new);
-    let e = m.entry(format!("{}|tile", t.name)).or_insert(0.0);
-    *e = e.max(w);
-    *e
+    held(format!("{}|tile", t.name), w)
 }
 
 
@@ -1467,12 +1483,13 @@ const CELL_PX: f64 = 18.0;
 const COL_PAD: f64 = 8.0;
 const TAG_PX: f64 = 10.0;
 
-/// A column's width in a several-readings tile (inside its padding): room for
-/// three digits (100°C, or 212°F) with the widest tag for Highest, or its
-/// button's label.
+/// A column's width in a several-readings tile (inside its padding): its
+/// figure (digits measured as 0) and tag, or its button's label.
 fn cell_w(p: &P, c: &(&'static str, String, String, u32, bool)) -> f64 {
-    let fig = p.width("100", Face::Mono, CELL_PX).max(p.width(&c.1, Face::Mono, CELL_PX));
-    let tag = if c.0 == "HIGH" { 3.0 + p.width("CORE", Face::Semi, TAG_PX) } else { 0.0 };
+    let shape: String = c.1.chars().map(|ch| if ch.is_ascii_digit() { '0' } else { ch }).collect();
+    // room for three digits (100, 100°C) in every column
+    let fig = p.width(&shape, Face::Mono, CELL_PX).max(p.width(&c.1, Face::Mono, CELL_PX)).max(p.width("100", Face::Mono, CELL_PX));
+    let tag = if c.2.is_empty() { 0.0 } else { 3.0 + p.width(&c.2, Face::Semi, TAG_PX) };
     (fig + tag).max(p.width(c.0, Face::Semi, FOOT_PX))
 }
 
@@ -1498,27 +1515,34 @@ fn flow(tiles: &[Tile], avail: f64, gap: f64) -> Vec<(Vec<usize>, f64)> {
 }
 
 /// Draw one tile; Some(row) when its list of options is open (to hang under it).
+/// How big a tile draws: the Game settings boxes at 70%, so seven fit in
+/// two rows; everything else full size.
+fn tile_k(t: &Tile) -> f64 {
+    if t.colour == GS_COLOUR && t.key.is_none() && t.cells.is_empty() { 0.7 } else { 1.0 }
+}
+
 fn draw_tile(p: &mut P, t: &Tile, x: f64, y: f64, h: f64, open: Option<&'static str>) -> Option<Row> {
     let acc = lime();
+    let k = tile_k(t);
     p.fill(x, y, t.w, h, if t.on { 0x0E1510 } else { 0x0A0F15 });
     p.border(x, y, t.w, h, if t.on { acc } else { LINE2 });
-    p.text(x + 10.0, y + 6.0, t.w - 14.0, 17.0, &t.name, Face::Semi, NAME_PX, if t.on { acc } else { FAINT }, LEFT);
-    let vy = y + 23.0;
+    p.text(x + 10.0 * k, y + 6.0 * k, t.w - 14.0 * k, 17.0 * k, &t.name, Face::Semi, NAME_PX * k, if t.on { acc } else { FAINT }, LEFT);
+    let vy = y + 23.0 * k;
     if t.cells.is_empty() {
         // a figure with a small tag after it (HOT, MEM: which temperature)
         let (fig, tag) = t.value.split_once('\x1e').unwrap_or((&t.value, ""));
-        p.text(x + 10.0, vy, t.w - 14.0, 30.0, fig, Face::Mono, FIG_PX, if t.on { t.colour } else { 0x4A5563 }, LEFT);
+        p.text(x + 10.0 * k, vy, t.w - 14.0 * k, 30.0 * k, fig, Face::Mono, FIG_PX * k, if t.on { t.colour } else { 0x4A5563 }, LEFT);
         if !tag.is_empty() {
             let fw = p.width(fig, Face::Mono, FIG_PX);
             p.text(x + 10.0 + fw + 4.0, vy + 9.0, 60.0, 16.0, tag, Face::Bold, 11.0, if t.on { 0xFF8A65 } else { 0x4A5563 }, LEFT);
         }
     }
-    let mut top_h = TILE_TOP;
+    let mut top_h = TILE_TOP * k;
     if let Some(sub) = &t.sub {
         // what frame generation adds is a cost: amber, like the overlay's note
         let sc = if t.key == Some("lat") { 0xF2C14E } else { MUTED };
-        p.text(x + 10.0, y + TILE_TOP - 6.0, t.w - 14.0, SUB_H, sub, Face::Semi, SUB_PX, if t.on { sc } else { 0x4A5563 }, LEFT);
-        top_h += SUB_H;
+        p.text(x + 10.0 * k, y + (TILE_TOP - 6.0) * k, t.w - 14.0 * k, SUB_H * k, sub, Face::Semi, SUB_PX * k, if t.on { sc } else { 0x4A5563 }, LEFT);
+        top_h += SUB_H * k;
     }
     // the tile is the tick (the strip's cells sit above it, so they win)
     p.hit(x, y, t.w, top_h.min(h), t.act.clone());
@@ -1554,28 +1578,29 @@ fn draw_tile(p: &mut P, t: &Tile, x: f64, y: f64, h: f64, open: Option<&'static 
     }
     let mut opened = None;
     if (!t.foot.is_empty() || t.more.is_some()) && t.cells.is_empty() {
-        let fy = y + h - TILE_FOOT;
+        let tf = TILE_FOOT * k;
+        let fy = y + h - tf;
         p.fill(x + 1.0, fy, t.w - 2.0, 1.0, if t.on { 0x2E3A1C } else { LINE2 });
         let mut cx = x + 1.0;
         for (label, sel, act) in &t.foot {
-            let w = p.width(label, Face::Semi, FOOT_PX) + 16.0;
+            let w = p.width(label, Face::Semi, FOOT_PX * k) + 16.0 * k;
             if *sel {
-                p.fill(cx, fy + 1.0, w, TILE_FOOT - 2.0, if t.on { acc } else { 0x2A3440 });
+                p.fill(cx, fy + 1.0, w, tf - 2.0, if t.on { acc } else { 0x2A3440 });
             }
-            p.text(cx, fy, w, TILE_FOOT, label, Face::Semi, FOOT_PX, if *sel { if t.on { ink() } else { TEXT } } else { FAINT }, CENTRE);
-            p.hit(cx, fy, w, TILE_FOOT, act.clone());
+            p.text(cx, fy, w, tf, label, Face::Semi, FOOT_PX * k, if *sel { if t.on { ink() } else { TEXT } } else { FAINT }, CENTRE);
+            p.hit(cx, fy, w, tf, act.clone());
             cx += w;
         }
         // a lone PICK opens the list from anywhere along the strip
         if t.more.is_some() && t.foot.len() == 1 && matches!(t.foot[0].2, Act::Drop(_)) {
-            p.hit(x + 1.0, fy, t.w - 24.0, TILE_FOOT, t.foot[0].2.clone());
+            p.hit(x + 1.0, fy, t.w - 24.0 * k, tf, t.foot[0].2.clone());
         }
         if let Some(r) = t.more {
             let is_open = open == Some(r.id());
-            let w = 22.0;
+            let w = 22.0 * k;
             let ax = x + t.w - w - 1.0;
-            p.text(ax, fy, w, TILE_FOOT, if is_open { "\u{25b2}" } else { "\u{25bc}" }, Face::Semi, 9.5, acc, CENTRE);
-            p.hit(ax, fy, w, TILE_FOOT, Act::Drop(r.id()));
+            p.text(ax, fy, w, tf, if is_open { "\u{25b2}" } else { "\u{25bc}" }, Face::Semi, 9.5 * k, acc, CENTRE);
+            p.hit(ax, fy, w, tf, Act::Drop(r.id()));
             if is_open {
                 opened = Some(r);
             }

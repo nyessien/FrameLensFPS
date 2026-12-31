@@ -55,6 +55,12 @@ pub fn modes(maker: u8) -> &'static [(&'static str, f64)] {
     }
 }
 
+/// A mode's name as shown, shortened to save space: "Ultra Perf", "Perf".
+/// (Picks are saved and matched by the full name.)
+pub fn short(mode: &str) -> String {
+    mode.replace("Ultra Performance", "Ultra Perf").replace("Performance", "Perf")
+}
+
 /// The render size for an output size at a share of each side.
 pub fn render((w, h): (i32, i32), share: f64) -> (i32, i32) {
     ((w as f64 * share).round().max(1.0) as i32, (h as f64 * share).round().max(1.0) as i32)
@@ -480,7 +486,7 @@ pub fn lines(n: &Now, on: &[bool; 7], res: i32) -> Vec<(String, String)> {
         if n.maker == 0 {
             v.push(("UPSCALER".into(), "OFF".into()));
         } else if let Some(m) = &n.mode {
-            v.push((MAKERS[n.maker as usize].split(' ').next().unwrap_or("").to_uppercase(), m.to_uppercase()));
+            v.push((MAKERS[n.maker as usize].split(' ').next().unwrap_or("").to_uppercase(), short(m).to_uppercase()));
         }
     }
     if on[0] {

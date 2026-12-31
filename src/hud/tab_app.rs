@@ -125,7 +125,7 @@ pub(super) fn tab_app(p: &mut P, st: &Settings, ed: &Editing) {
         }
         let hk = if editing { "press keys\u{2026}".to_string() } else { hotkey_text(key) };
         // beside the box: why a key was refused, or that another app holds it
-        let which = match act { Act::EditPeek => 1, Act::EditReset => 3, _ => 0 };
+        let which = match act { Act::EditPeek => 1, Act::EditReset => 3, Act::EditGsKey(j) => 4 + (j as usize).min(3), _ => 0 };
         let note = HK_NOTE.lock().unwrap().clone();
         if editing && !note.is_empty() {
             p.text(x + w - 736.0, y + 14.0, 488.0, 30.0, &note, Face::Semi, 12.0, 0xFFB74D, RIGHT);
@@ -337,6 +337,14 @@ pub(super) fn tab_app(p: &mut P, st: &Settings, ed: &Editing) {
                 wx += ww + 8.0;
             }
             y += 86.0;
+            // why the colours change
+            let why = "**Amber and red come from the limits below.** A reading turns amber when it reaches its warning level and red when it passes its limit. Every style does the same: the figure changes colour, and glass styles tint their panel too. Change a limit and the colours follow; untick Number turns amber / red to keep the normal colours.";
+            let tw_ = w - 32.0;
+            let wh = p.para_h(tw_, why, 12.0);
+            card(p, y, 44.0 + wh);
+            p.heading(x + 16.0, y + 12.0, "WHY COLOURS CHANGE");
+            p.para(x + 16.0, y + 34.0, tw_, why, 12.0, MUTED);
+            y += 44.0 + wh + 12.0;
             // the alerts that are on
             // the 8 that matter most (temperatures first); the rest with SHOW ALL
             const PRIORITY: [&str; 20] = ["gpu_t", "gpu_hot", "cpu_t", "gpu_mem", "ssd_t", "ram_t", "fps", "vram", "pin16", "pin16w",
@@ -542,7 +550,7 @@ pub(super) fn tab_app(p: &mut P, st: &Settings, ed: &Editing) {
             p.para(x + 16.0, y + 70.0, pw, NV_INFO, 11.5, MUTED);
             // game pictures, and what's looked up online for Epic, Xbox and GOG games
             let y = y + 72.0 + nh + 16.0 + 12.0;
-            const ART_INFO: &str = "Covers and banners on History, Sensors, Benchmark and Games: from Steam, Xbox games or the game's own icon.";
+            const ART_INFO: &str = "Covers and banners on each game's page in Games and on a session's page in History: from Steam, Xbox games or the game's own icon.";
             const ON_INFO: &str = "First from the store the game came from (Epic's own catalog copy, GOG, the Microsoft Store), then Steam's store by the game's name. **Only the game's name or store number is sent: nothing about you or your PC.**";
             const ON_MORE: &str = "Pictures need Game pictures set to PC + STEAM ONLINE above.";
             let ah = p.para_h(pw, ART_INFO, 11.5);
@@ -577,8 +585,14 @@ pub(super) fn tab_app(p: &mut P, st: &Settings, ed: &Editing) {
             y += 70.0;
             key_box(p, y, "Peek at the full overlay (hold)", st.peek_key, *ed == Editing::PeekKey, Act::EditPeek, "");
             y += 70.0;
-            key_box(p, y, "Reset frame figures (Average FPS and the lows)", st.reset_key, *ed == Editing::ResetKey, Act::EditReset, "");
+            key_box(p, y, "Reset frame figures (Average FPS and the lows start again)", st.reset_key, *ed == Editing::ResetKey, Act::EditReset, "");
             y += 70.0;
+            // the Game settings section's keys, for changing the label mid recording
+            for (j, l) in ["Game settings: next upscaler mode", "Game settings: previous upscaler mode",
+                           "Game settings: next preset", "Game settings: show / hide the section"].iter().enumerate() {
+                key_box(p, y, l, st.gs_keys[j], *ed == Editing::GsKey(j as u8), Act::EditGsKey(j as u8), "");
+                y += 70.0;
+            }
             card(p, y, 58.0);
             p.text(x + 16.0, y + 12.0, 500.0, 34.0, "Start / stop a benchmark", Face::Semi, 14.0, TEXT, LEFT);
             p.text(x + w - 236.0, y + 14.0, 220.0, 30.0, "Ctrl + Shift + B (fixed)", Face::Mono, 13.0, MUTED, LEFT);
@@ -598,7 +612,7 @@ pub(super) fn tab_app(p: &mut P, st: &Settings, ed: &Editing) {
                 p.button(x + 16.0 + n as f64 * 216.0, y + 54.0, 200.0, 36.0, lab, false, 12.5, act);
             }
             let y = y + 124.0;
-            const KEEP_INFO: &str = "Older sessions keep their totals and averages as one line each, so **years, months, days and the heatmap stay the same.**";
+            const KEEP_INFO: &str = "Older sessions keep their totals and averages as one line each, so **History's weeks, months, years and day cards stay the same.**";
             const KEEP_MORE: &str = "Only a single session's minute graph goes, and it can't be brought back: copy the history folder in %APPDATA%\\FrameLens FPS first if you want it.";
             let kh = p.para_h(w - 32.0, KEEP_INFO, 11.5) + 4.0 + p.para_h(w - 32.0, KEEP_MORE, 11.5);
             card(p, y, 82.0 + kh + 14.0);

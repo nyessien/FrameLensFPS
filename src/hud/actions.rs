@@ -21,6 +21,11 @@ pub(super) fn run_act_on(act: Act) {
             LOOK_BIG.store(false, std::sync::atomic::Ordering::Relaxed);
             // the old Alerts and Sources tabs are App settings pages now
             let t = old_tab(t);
+            // Games: read the launchers' lists again, so an uninstalled game
+            // drops off as soon as the tab opens
+            if t == 7 {
+                crate::games::refresh();
+            }
             UI.with(|u| u.borrow_mut().tab = t)
         }
         Act::GameOpen(k) => {
@@ -147,11 +152,6 @@ pub(super) fn run_act_on(act: Act) {
                 crate::need_pcl_now("REFLEX chosen");
             }
         }
-        Act::LowSes(n, ses) => settings::update(|s| match n {
-            0 => s.avg_ses = ses,
-            1 => s.low1_ses = ses,
-            _ => s.low01_ses = ses,
-        }),
         Act::AnimAs(shown) => settings::update(|s| {
             if shown { s.anim_avg = !s.anim_avg } else { s.anim_real = !s.anim_real }
             if !s.anim_real && !s.anim_avg {
@@ -188,25 +188,12 @@ pub(super) fn run_act_on(act: Act) {
         Act::Place(v) => {
             if settings::get_normal().split {
                 let g = SPLIT_SEL.load(std::sync::atomic::Ordering::Relaxed);
-                settings::update(|s| s.split_at[g] = v);
+                // (6: Game settings)
+                if g == 6 { settings::update(|s| s.gs_spot = v) } else { settings::update(|s| s.split_at[g.min(5)] = v) }
             } else {
                 settings::update(|s| s.place = v);
             }
         }
-        Act::Split(b) => settings::update(|s| s.split = b),
-        Act::SplitSel(g) => SPLIT_SEL.store(g, std::sync::atomic::Ordering::Relaxed),
-        Act::SplitPlace(g, v) => {
-            SPLIT_SEL.store(g, std::sync::atomic::Ordering::Relaxed);
-            settings::update(|s| s.split_at[g] = v);
-        }
-        Act::SplitStyle(g, v) => settings::update(|s| {
-            // from one style to a style per section: every section starts from the one style
-            if !s.mix {
-                s.style_sec = [s.style_all; 6];
-                s.mix = true;
-            }
-            s.style_sec[g] = v;
-        }),
         Act::Nudge(dx, dy) => settings::update(|s| {
             s.nudge_x += dx;
             s.nudge_y += dy;
@@ -318,10 +305,8 @@ pub(super) fn run_act_on(act: Act) {
         Act::Accent(i) => settings::update(|s| s.accent = i),
         Act::Font(i) => settings::update(|s| s.font = i),
         Act::FpsPos(i) => settings::update(|s| s.fps_pos = i),
-        Act::FrameSlot(i) => settings::update(|s| s.frame_slot = i.clamp(0, 5)),
         Act::FtgOn => settings::update(|s| s.ftg_on = !s.ftg_on),
 
-        Act::FtgSlot(i) => settings::update(|s| s.ftg_slot = i.clamp(0, 6)),
         Act::ThrPanel => settings::update(|s| s.thr_panel = !s.thr_panel),
         Act::CardScroll(c, n) => {
             let mut f = CARD_FIRST.lock().unwrap();
@@ -436,121 +421,77 @@ pub(super) fn run_act_on(act: Act) {
                 crate::selfuse::copy(&t);
             }
         }
+        Act::Popup(n) => {
+            let cur = POPUP.load(std::sync::atomic::Ordering::Relaxed);
+            POPUP.store(if cur == n { 0 } else { n }, std::sync::atomic::Ordering::Relaxed);
+        }
         Act::HistLevel(l) => {
-            let dd = current_hist_key().map(|k| history::days(&k));
+            let Some(k) = current_hist_key() else { return };
+            let dd = history::days(&k);
             let mut v = history::view().lock().unwrap();
-            if l == 3 && v.level != 3 {
-                // the latest month played in the year in view
-                if let Some(dd) = &dd {
-                    let yr = if v.level == 0 { dd.days.last().map_or(v.year, |d| d.y) } else { v.year };
-                    if let Some(d) = dd.days.iter().filter(|d| d.y == yr).last() {
-                        v.year = d.y;
-                        v.month = d.m;
-                    }
-                }
+            // the newest day played in what's shown now, else the newest of all
+            let shown: Vec<usize> = hist_buckets(&dd, &v).iter().flat_map(|b| b.days.clone()).collect();
+            let at = shown.iter().max().or(dd.days.len().checked_sub(1).as_ref()).copied().map(|i| (dd.days[i].y, dd.days[i].m, dd.days[i].d));
+            match (l, at) {
+                // an empty week opens the month it starts in
+                (3, _) if v.level == 2 && shown.is_empty() => { v.year = v.wk.0; v.month = v.wk.1; }
+                (3, Some((y, m, _))) => { v.year = y; v.month = m; }
+                (2, Some((y, m, d))) => v.wk = history::monday_of(y, m, d),
+                (1, Some((y, _, _))) if v.level != 3 || shown.is_empty() => v.year = y,
+                _ => {}
             }
             v.level = l;
             v.sel = None;
-            v.spage = None;
-            v.anim = None;
-            v.cal = None;
             v.page = 0;
         }
         Act::HistPick(i) => {
             let Some(k) = current_hist_key() else { return };
             let dd = history::days(&k);
             let mut v = history::view().lock().unwrap();
-            let (items, _) = hist_items(&dd, &v);
-            let per = strip_per(v.level);
-            let pages = ((items.len() + per - 1) / per).max(1);
-            let page = v.spage.unwrap_or(pages - 1).min(pages - 1);
-            let Some(it) = items.get(page_span(items.len(), per, page).0 + i) else { return };
-            v.cal = None;
             v.page = 0;
-            if let Some((l, y, m)) = it.open {
-                // years and months open on one click
-                v.level = l;
-                v.year = y;
-                if l == 3 {
-                    v.month = m;
-                }
+            if i == usize::MAX {
                 v.sel = None;
-                v.spage = None;
-                v.anim = None;
-            } else if v.sel != Some(i) {
-                // weeks and days: the graph slides across to it
-                let from = v.sel.map_or(-1, |s| s as i32);
-                v.anim = Some((std::time::Instant::now(), from, i as i32));
-                v.sel = Some(i);
-                v.spage = Some(page);
+                return;
             }
-        }
-        Act::HistCrumb(c) => {
-            let mut v = history::view().lock().unwrap();
-            match c {
-                0 => { v.level = 0; v.spage = None; }
-                1 => { v.level = 1; v.spage = None; }
-                9 => return,
-                _ => {}
+            let bk = hist_buckets(&dd, &v);
+            let Some(b) = bk.get(i) else { return };
+            if let Some((y, m)) = b.month {
+                // a month opens on one click
+                v.level = 3;
+                v.year = y;
+                v.month = m;
+                v.sel = None;
+            } else if let Some(&di) = b.days.first() {
+                v.sel = if v.sel == Some(di) { None } else { Some(di) };
             }
-            if v.sel.is_some() && c >= 2 {
-                let from = v.sel.map_or(-1, |s| s as i32);
-                v.anim = Some((std::time::Instant::now(), from, -1));
-            } else {
-                v.anim = None;
-            }
-            v.sel = None;
-            v.cal = None;
-            v.page = 0;
         }
         Act::HistSPage(d) => {
             let Some(k) = current_hist_key() else { return };
             let dd = history::days(&k);
+            let (Some(first), Some(_)) = (dd.days.first(), dd.days.last()) else { return };
+            let (ty, tm, td, _, _, _) = history::local(history::unix_now());
             let mut v = history::view().lock().unwrap();
-            let (items, _) = hist_items(&dd, &v);
-            let per = strip_per(v.level);
-            let pages = ((items.len() + per - 1) / per).max(1);
-            let page = v.spage.unwrap_or(pages - 1).min(pages - 1) as i32;
-            v.spage = Some((page + d).clamp(0, pages as i32 - 1) as usize);
+            // from the first month played up to today, no further
+            match v.level {
+                1 => v.year = (v.year + d).clamp(first.y, ty),
+                2 => {
+                    let (ly, lm, ld) = history::monday_of(first.y, first.m, first.d);
+                    let lo = history::day_num(ly, lm, ld);
+                    let (hy, hm, hd) = history::monday_of(ty, tm, td);
+                    let hi = history::day_num(hy, hm, hd);
+                    let (y, m, dy) = v.wk;
+                    v.wk = history::date_of((history::day_num(y, m, dy) + 7 * d as i64).clamp(lo, hi));
+                }
+                3 => {
+                    let t = (v.year * 12 + v.month as i32 - 1 + d).clamp(first.y * 12 + first.m as i32 - 1, ty * 12 + tm as i32 - 1);
+                    v.year = t.div_euclid(12);
+                    v.month = t.rem_euclid(12) as u32 + 1;
+                }
+                _ => {}
+            }
             v.sel = None;
-            v.anim = None;
             v.page = 0;
         }
-        Act::HistCal(d) => {
-            let dd = current_hist_key().map(|k| history::days(&k));
-            let mut v = history::view().lock().unwrap();
-            if d == 0 {
-                v.cal = if v.cal.is_some() {
-                    None
-                } else if v.level == 3 {
-                    Some((v.year, v.month))
-                } else {
-                    dd.as_ref().and_then(|dd| dd.days.last().map(|x| (x.y, x.m))).or(Some((v.year, v.month)))
-                };
-            } else if let Some((y, m)) = v.cal {
-                let t = y * 12 + m as i32 - 1 + d;
-                v.cal = Some((t.div_euclid(12), t.rem_euclid(12) as u32 + 1));
-            }
-        }
-        Act::HistDay(y, m, d) => {
-            let Some(k) = current_hist_key() else { return };
-            let dd = history::days(&k);
-            let in_month: Vec<&history::Day> = dd.days.iter().filter(|x| x.y == y && x.m == m).collect();
-            let idx = in_month.iter().position(|x| x.d == d);
-            let mut v = history::view().lock().unwrap();
-            v.level = 3;
-            v.year = y;
-            v.month = m;
-            v.cal = None;
-            v.anim = None;
-            v.page = 0;
-            if let Some(i) = idx {
-                let (pg, at) = page_of(in_month.len(), strip_per(3), i);
-                v.spage = Some(pg);
-                v.sel = Some(at);
-            }
-        }
-        Act::HistHeat(h) => history::view().lock().unwrap().heat_hours = h,
         Act::HistOpen(t) => {
             let mut v = history::view().lock().unwrap();
             v.sess = if t == 0 { None } else { Some(t) };
@@ -558,8 +499,14 @@ pub(super) fn run_act_on(act: Act) {
             v.note.clear();
         }
         Act::HistPage(d) => {
+            // the day card's sessions (the card keeps the page within them)
+            let ns = current_hist_key().map(|k| history::days(&k)).and_then(|dd| {
+                let v = history::view().lock().unwrap();
+                v.sel.and_then(|i| dd.days.get(i).map(|x| x.sess.len()))
+            }).unwrap_or(0);
+            let pages = ns.div_ceil(4).max(1);
             let mut v = history::view().lock().unwrap();
-            v.page = (v.page as i32 + d).max(0) as usize;
+            v.page = (v.page as i32 + d).clamp(0, pages as i32 - 1) as usize;
         }
         Act::HistList(d) => {
             let n = hist_shown(&history::games(), &HIST_SEARCH.lock().unwrap().clone()).len();
@@ -575,6 +522,12 @@ pub(super) fn run_act_on(act: Act) {
             HIST_SORT.store(n, std::sync::atomic::Ordering::Relaxed);
             history::view().lock().unwrap().list = 0;
         }
+        Act::EditGamesSearch => UI.with(|u| {
+            let mut ui = u.borrow_mut();
+            if !matches!(ui.edit, Editing::GamesSearch(..)) {
+                ui.edit = Editing::GamesSearch(GAMES_SEARCH.lock().unwrap().clone());
+            }
+        }),
         Act::EditHistSearch => UI.with(|u| {
             let mut ui = u.borrow_mut();
             if !matches!(ui.edit, Editing::HistSearch(..)) {
@@ -614,6 +567,75 @@ pub(super) fn run_act_on(act: Act) {
         Act::SetLogReport => report_game(&crate::upmode::last_log().map(|g| g.0).unwrap_or_else(|| "a game".into())),
         Act::ReportGame(g) => report_game(&g),
         Act::ReportBug => report_bug(),
+        Act::GsTick(n) => settings::update(|s| s.gs_on[(n as usize).min(6)] = !s.gs_on[(n as usize).min(6)]),
+        Act::GsRt(v) => {
+            let n = crate::gamesettings::now();
+            crate::gamesettings::set(&n.key, &n.exe, |p| p.rt = v.clamp(-1, 2));
+        }
+        Act::GsAlways => {
+            let n = crate::gamesettings::now();
+            let exe = n.exe.clone();
+            crate::gamesettings::set(&n.key, &n.exe, |p| {
+                let on = crate::gamesettings::always_on(p, &exe);
+                p.always = if on { 2 } else { 1 };
+                // marked always on: an Off pick no longer fits
+                if !on && p.rt == 0 {
+                    p.rt = -1;
+                }
+            });
+        }
+        Act::GsRes(i) => settings::update(|s| s.gs_res = i.clamp(0, 2)),
+        Act::GsMaker(i) => {
+            let n = crate::gamesettings::now();
+            crate::gamesettings::set(&n.key, &n.exe, |p| {
+                if p.maker != i {
+                    p.maker = i;
+                    // a new maker starts on its Quality mode
+                    p.mode = crate::gamesettings::modes(i).iter().position(|m| m.0 == "Quality").map_or(-1, |q| q as i32);
+                }
+            });
+        }
+        Act::GsMode(i) => {
+            let n = crate::gamesettings::now();
+            crate::gamesettings::set(&n.key, &n.exe, |p| p.mode = i);
+        }
+        Act::GsPreset(i) => {
+            let n = crate::gamesettings::now();
+            crate::gamesettings::set(&n.key, &n.exe, |p| p.preset = i.clamp(-1, 6));
+        }
+        Act::EditGsCustom => {
+            let n = crate::gamesettings::now();
+            let (p, _) = crate::gamesettings::pick(&n.key, &n.exe);
+            if n.game {
+                UI.with(|u| u.borrow_mut().edit = Editing::GsCustom(if p.custom >= 20.0 { format!("{}", p.custom) } else { String::new() }));
+            }
+        }
+        Act::EditGsName => {
+            let n = crate::gamesettings::now();
+            let (p, _) = crate::gamesettings::pick(&n.key, &n.exe);
+            if n.game {
+                UI.with(|u| u.borrow_mut().edit = Editing::GsName(p.name.clone()));
+            }
+        }
+        Act::Layout(i) => settings::update(|s| match i {
+            0 => { s.split = false; s.horizontal = false; }
+            1 => { s.split = false; s.horizontal = true; }
+            _ => s.split = true,
+        }),
+        Act::FineTune => {
+            super::tab_place::toggle_fine();
+            redraw();
+        }
+        Act::ResetSecOrder => settings::update(|s| {
+            s.sec_order = [0, 1, 2, 3, 4, 5];
+            s.ftg_slot = 1;
+            s.gs_slot = 7;
+            s.frame_slot = 0;
+        }),
+        // (started by the mouse: see the window's button handling)
+        Act::PlaceDrag(..) => {}
+        Act::GsShow => settings::update(|s| s.gs_show = !s.gs_show),
+        Act::EditGsKey(j) => UI.with(|u| u.borrow_mut().edit = Editing::GsKey(j.min(3))),
         Act::OpenFaq => open_faq(),
         Act::SetSeen => settings::update(|s| s.set_seen = true),
         Act::OnlineYes(k) => crate::online::answer(&k, true),
@@ -759,7 +781,20 @@ pub(super) fn run_act_on(act: Act) {
             *BENCH_GAME.lock().unwrap() = Some(k);
             BENCH_PICK.lock().unwrap().clear();
         }
-        Act::BenchStart(n) => crate::bench::start(n),
+        Act::BenchStart(n) => {
+            POPUP.store(0, std::sync::atomic::Ordering::Relaxed);
+            crate::bench::start(n);
+        }
+        Act::BenchTimes(n) => BENCH_TIMES.store(n, std::sync::atomic::Ordering::Relaxed),
+        Act::BenchRow(t) => {
+            let mut r = BENCH_ROW.lock().unwrap();
+            if popup_is(POP_ROW) && *r == Some(t) {
+                POPUP.store(0, std::sync::atomic::Ordering::Relaxed);
+            } else {
+                *r = Some(t);
+                POPUP.store(POP_ROW, std::sync::atomic::Ordering::Relaxed);
+            }
+        }
         Act::BenchStop => crate::bench::stop(),
         Act::BenchFolder => {
             if let Some(d) = crate::bench::dir() {
@@ -773,7 +808,12 @@ pub(super) fn run_act_on(act: Act) {
         Act::CpuAs(b) => settings::update(|s| s.cpu_threads = b),
         Act::StutSens(v) => settings::update(|s| s.stutter_sens = v),
         Act::StutFlash(v) => settings::update(|s| s.stutter_flash = v),
-        Act::ShowScreen(i) => settings::update(|s| { s.show_on = if i > 0 { 1 } else { 0 }; if i > 0 { s.show_mon = i; } }),
+        Act::ShowScreen(i) => {
+            // the screen kept by its identity too, so rearranging screens in
+            // Windows doesn't move the overlay to another one
+            let id = if i > 0 { crate::overlay::screens().get(i as usize).map(|(m, _)| crate::overlay::screen_id(*m)).unwrap_or_default() } else { String::new() };
+            settings::update(|s| { s.show_on = if i > 0 { 1 } else { 0 }; if i > 0 { s.show_mon = i; s.show_mon_id = id; } })
+        }
         Act::ShowSize(i) => settings::update(|s| s.show_size = i),
         Act::VrrTip => settings::update(|s| s.vrr_tip = !s.vrr_tip),
         Act::CreditMark => settings::update(|s| s.credit_mark = !s.credit_mark),
@@ -891,6 +931,7 @@ pub(super) fn run_act_on(act: Act) {
                 v.del = false;
                 v.game = None;
                 v.sess = None;
+                POPUP.store(0, std::sync::atomic::Ordering::Relaxed);
             } else {
                 v.del = true;
             }

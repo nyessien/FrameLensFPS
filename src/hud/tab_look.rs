@@ -72,7 +72,7 @@ pub(super) fn tab_look(p: &mut P, st: &Settings) {
     }
     // the line under the tiles: one short hint, and (horizontal only) Compact and mixing
     if comb {
-        p.text(46.0, foot_y, lw - 28.0, 30.0, "Vertical: everything in one panel, in this style. Horizontal (Place tab) is one slim line, with a style per section if you like.",
+        p.text(46.0, foot_y, lw - 28.0, 30.0, "Vertical: everything in one panel, in this style. Horizontal (Place tab) is one slim line, with a style per section if you like. Amber and red: see App settings, Alerts.",
                Face::Medium, 11.5, FAINT, LEFT);
     } else {
         p.text(46.0, foot_y, 560.0, 30.0, "Horizontal: one slim line across the screen. Glass pill keeps its own pill.", Face::Medium, 11.5, FAINT, LEFT);

@@ -8,18 +8,14 @@ pub(super) fn section(c: &Ctx, g: usize, items: &[usize], horizontal: bool) -> B
     MINE_NOW.with(|v| v.set(c.st.font_figures));
     let style = c.st.style_of(g);
     let compact = compact_of(c.st, g);
-    if style == 21 {
-        return cards_block(c, g, items, horizontal || compact, compact);
-    }
     let Some(t) = theme_of_style(style) else {
         if !compact {
             return section_base(c, g, items, horizontal);
         }
         // compact: laid out like the Glass pill on that style's panel
-        // (Underline keeps its thin bar under each figure)
         let mut st2 = c.st.clone();
         st2.mix = false;
-        st2.style_all = if style == 8 { 8 } else { 0 };
+        st2.style_all = 0;
         let c2 = Ctx { k: c.k, st: &st2, s: c.s, graph: c.graph, hist: c.hist };
         COMPACT_NOW.with(|v| v.set(true));
         let mut b = section_base(&c2, g, items, true);
@@ -38,42 +34,13 @@ pub(super) fn section(c: &Ctx, g: usize, items: &[usize], horizontal: bool) -> B
     // figures in one colour, so only real alerts come out amber or red
     st2.hud_colours = true;
     let c2 = Ctx { k: c.k, st: &st2, s: c.s, graph: c.graph, hist: c.hist };
-    let has_fps = g == 0 && items.iter().any(|&i| METRICS[i].key == "fps");
-    // the combined panel: every style the same size, so no bubble or big dash
+    // the combined panel: every style the same size
     let combined = c.st.combined_now();
-    let bubble = t == T_GLASS_BUBBLE && has_fps && !combined;
     COMPACT_NOW.with(|v| v.set(compact));
     SECTOR_NOW.with(|v| v.set(t == T_SECTOR));
-    let mut b = measuring_as(Some(t), c.k, || if bubble {
-        bubble_block(&c2, items, horizontal, compact)
-    } else if has_fps && !compact && !combined && t == T_WHEEL {
-        wheel_block(&c2, items, horizontal)
-    } else {
-        section_base(&c2, g, items, horizontal)
-    });
+    let mut b = measuring_as(Some(t), c.k, || section_base(&c2, g, items, horizontal));
     SECTOR_NOW.with(|v| v.set(false));
     COMPACT_NOW.with(|v| v.set(false));
-    if has_fps && combined && t == T_WHEEL {
-        // combined: a strip of shift lights across the top of the frame part
-        let n = 10;
-        let d = c.px(8.0) as f32;
-        let gap = (d * 0.45).max(2.0);
-        let lw = ((d + gap) * n as f32 - gap).ceil() as i32;
-        let top = d as i32 + c.px(6.0);
-        shift_ops(&mut b.ops, 0, top);
-        let mut lights = Vec::new();
-        lights_ops(&mut lights, ((b.w - lw).max(0) / 2) as f32, c.px(2.0) as f32, d, gap, n, lights_lit(&c2, n));
-        b.ops.extend(lights);
-        b.h += top;
-    }
-    if has_fps && compact && t == T_WHEEL {
-        // compact: a short strip of shift lights in front
-        let gap = c.px(6.0);
-        let (lead, ops) = mini_lights(&c2, b.h);
-        shift_ops(&mut b.ops, lead + gap, 0);
-        b.ops.extend(ops);
-        b.w += lead + gap;
-    }
     let th = theme(t);
     // chips (frame generation, bottleneck): a filled box with dark text after it
     for i in 0..b.ops.len().saturating_sub(1) {
@@ -93,7 +60,8 @@ pub(super) fn section(c: &Ctx, g: usize, items: &[usize], horizontal: bool) -> B
         }
     }
     // the combined panel: one padding for every style, so they're the same size
-    let pad = c.px(if combined { 5.0 } else { th.pad });
+    // the slim line: thin, only room for the style's decoration
+    let pad = c.px(if combined { 5.0 } else if compact { THIN_PAD } else { th.pad });
     shift_ops(&mut b.ops, pad, pad);
     b.w += pad * 2;
     b.h += pad * 2;
@@ -145,7 +113,7 @@ pub(super) fn section_base_at(c: &Ctx, g: usize, items: &[usize], horizontal: bo
     };
 
     // extra frame figures: frame generation
-    let fg_tag = if st.fg_tag { fs.and_then(fg_text) } else { None };
+    let fg_tag = if fg_tag_wanted(st, fs.is_some()) { fs.and_then(fg_text) } else { None };
     let real = if frame && st.real_fps { fs.and_then(|f| f.rendered).map(|r| format!("{r:.0}")) } else { None };
 
     if style == 0 {
@@ -242,7 +210,7 @@ pub(super) fn section_base_at(c: &Ctx, g: usize, items: &[usize], horizontal: bo
 
     if horizontal {
         // ---- one line across the screen ----
-        // the slim line (Underline): names as the Look tab says
+        // the slim line: names as the Look tab says
         let cmode = if COMPACT_NOW.with(|v| v.get()) { st.cnames } else { -1 };
         let above = cmode == 2;
         let line_h = if frame && has_fps { c.px(40.0 * (st.fps_size as f64 / 100.0).max(1.0)) } else { c.px(28.0) };
@@ -280,17 +248,6 @@ pub(super) fn section_base_at(c: &Ctx, g: usize, items: &[usize], horizontal: bo
                 x += lw + c.px(4.0);
             }
             match style {
-                8 if !big && !settings::is_text(key(i)) => {
-                    // I: the value with a thin bar under it
-                    let vw = slot_w(i, &val(i), Face::OMono, val_px, st).max(c.px(46.0)).max(top_w);
-                    let ty = if above { pad + c.px(12.0) } else { pad };
-                    ops.push(text_op(x, ty, vw, line_h - c.px(6.0) - (ty - pad), &val(i), Face::OMono, val_px, 0xFFFFFF, LEFT));
-                    let by = pad + line_h - c.px(5.0);
-                    ops.push(Op::Fill { x, y: by, w: vw, h: c.px(3.0), rgb: 0xFFFFFF, a: 0.25 });
-                    let f = frac_of(key(i), num(key(i), s), s);
-                    ops.push(Op::Fill { x, y: by, w: (vw as f32 * f) as i32, h: c.px(3.0), rgb: col(i), a: 1.0 });
-                    x += vw;
-                }
                 _ => {
                     let px = if big { ((big_px as f64) * st.fps_size as f64 / 100.0) as i32 } else { val_px };
                     let vw = slot_w(i, &val(i), Face::OMono, px, st);
@@ -581,29 +538,13 @@ pub(super) fn section_base_at(c: &Ctx, g: usize, items: &[usize], horizontal: bo
     }
     // other rows
     for &i in &rest {
-        let (lab, v, cl, fr, k2) = if i == usize::MAX {
-            ("Real".to_string(), real.clone().unwrap_or_default(), 0x4FC3F7, 0.0, "real")
+        let (lab, v, cl) = if i == usize::MAX {
+            ("Real".to_string(), real.clone().unwrap_or_default(), 0x4FC3F7)
         } else {
-            (label(i), val(i), col(i), frac_of(key(i), num(key(i), s), s), key(i))
+            (label(i), val(i), col(i))
         };
-        let word = k2 != "real" && settings::is_text(k2);
-        match style {
-            8 if !word => {
-                // I: name and value, a thin bar under (no panel)
-                let lh = c.px(17.0);
-                if names {
-                    ops.push(text_op(inner_x, y, c.px(120.0), lh, &lab, Face::OSemi, c.px(12.0), 0xE6EDF3, LEFT));
-                }
-                let vw = draw::measure(&v, Face::OMono, c.px(14.0)).0;
-                let row_w = inner_w(w).max(c.px(150.0));
-                w = w.max(inner_x + row_w + pad);
-                ops.push(text_op(inner_x + row_w - vw, y, vw, lh, &v, Face::OMono, c.px(14.0), 0xFFFFFF, RIGHT));
-                y += lh + c.px(1.0);
-                ops.push(Op::Fill { x: inner_x, y, w: row_w, h: c.px(3.0), rgb: 0xFFFFFF, a: 0.25 });
-                ops.push(Op::Fill { x: inner_x, y, w: (row_w as f32 * fr) as i32, h: c.px(3.0), rgb: cl, a: 1.0 });
-                y += c.px(8.0);
-            }
-            _ => {
+        {
+            {
                 // B list / F no panel
                 let lh = c.px(22.0);
                 let vw = if i == usize::MAX { draw::measure("000", Face::OMono, val_px).0 } else { slot_w(i, &v, Face::OMono, val_px, st) };
@@ -662,142 +603,6 @@ pub(super) fn section_base_at(c: &Ctx, g: usize, items: &[usize], horizontal: bo
     Block { w, h: y + pad, ops, panel: panel_of(style), edge, lvl: 0, aux: (0, 0) }
 }
 
-/// Mini cards: every reading on its own small tile, its name on top and the
-/// figure under it, three to a row (one row when laid out across or compact).
-pub(super) fn cards_block(c: &Ctx, g: usize, items: &[usize], across: bool, compact: bool) -> Block {
-    let st = c.st;
-    let s = c.s;
-    LAT_STAR.with(|v| v.set(s.fs.as_ref().map_or(false, |f| f.lat_src == 2)));
-    let key = |i: usize| METRICS[i].key;
-    let items: Vec<usize> = items.iter().cloned().filter(|&i| !(key(i) == "ft" && !st.ft_number)).collect();
-    // the FPS tile first
-    let mut items = items;
-    if let Some(at) = items.iter().position(|&i| key(i) == "fps") {
-        let f = items.remove(at);
-        items.insert(0, f);
-    }
-    let alpha = (if st.background == 2 { 1.0 } else { st.tint as f32 / 100.0 }).max(0.55);
-    let scale = if compact { 0.82 } else { 1.0 };
-    let (lab_px, val_px, big_px) = (c.px(9.5 * scale), c.px(15.0 * scale), c.px(20.0 * scale * (st.fps_size as f64 / 100.0).clamp(0.85, 2.0)));
-    let (padx, pady, gap) = (c.px(9.0 * scale), c.px(6.0 * scale), c.px(5.0));
-    let fs = s.fs.as_ref();
-    let fg_tag = if g == 0 && st.fg_tag { fs.and_then(fg_text) } else { None };
-    struct Tile { lab: String, val: String, rgb: u32, big: bool }
-    let mut tiles: Vec<Tile> = items.iter().map(|&i| {
-        let k = key(i);
-        let lab = match compact_name(k) {
-            Some(n) => n.to_string(),
-            None => if k == "lat" && LAT_STAR.with(|c| c.get()) { format!("{}*", METRICS[i].short) } else { short_label(i) },
-        }.to_uppercase();
-        let val = shown_with(k, s, st);
-        let val = if val.trim().is_empty() { "--".to_string() } else { val };
-        let rgb = colour_of(k, &val, s, st);
-        Tile { lab, val, rgb, big: k == "fps" }
-    }).collect();
-    // compact, frame generation on and REAL ticked: "150 | 50" in the FPS tile
-    if compact && st.real_fps {
-        if let (Some(t), Some(r)) = (tiles.first_mut().filter(|t| t.big), fs.and_then(|f| f.rendered)) {
-            t.val = format!("{} | {r:.0}", t.val);
-        }
-    }
-    if st.combined_now() && g == 0 && tiles.first().map_or(false, |t| t.big) {
-        // the vertical panel: a big FPS card beside the other frame cards
-        let real = if st.real_fps { fs.and_then(|f| f.rendered).map(|r| format!("{r:.0}")) } else { None };
-        if let Some(rv) = real {
-            let at = items.iter().rposition(|&i| matches!(key(i), "avg" | "low1" | "low01" | "lat")).map_or(1, |p| p + 1);
-            tiles.insert(at.min(tiles.len()), Tile { lab: "REAL".into(), val: rv, rgb: 0x4FC3F7, big: false });
-        }
-        let fps = tiles.remove(0);
-        return cards_frame_vertical(c, fps.val, fps.rgb, fg_tag, tiles.into_iter().map(|t| (t.lab, t.val, t.rgb)).collect(),
-                                    (lab_px, val_px, padx, pady, gap));
-    }
-    if let Some(t) = &fg_tag {
-        let lab = if t.contains("FG") || t.starts_with("AFMF") { "FRAME GEN" } else { "UPSCALER" };
-        let lab = lab.to_string();
-        tiles.insert(1.min(tiles.len()), Tile { lab, val: t.replace("FG ", ""), rgb: TAG_GOLD, big: false });
-    }
-    let mut ops = Vec::new();
-    // the section's name: at the side of its tiles; on top in the vertical panel
-    let comb = st.combined_now();
-    let edge = if comb { c.px(10.0) } else { 0 };
-    let mut x0 = edge;
-    let mut y_top = if comb { c.px(8.0) } else { 0 };
-    if st.names && g != 0 && !tiles.is_empty() {
-        let head = group_title(g, st).to_uppercase();
-        let hp = c.px(10.0);
-        let (hw, _) = draw::measure(&head, Face::OBold, hp);
-        if comb {
-            brand_name_ops(&mut ops, c, edge, y_top, hw, hp + c.px(6.0), &head, hp, brand_head(g));
-            y_top += hp + c.px(12.0);
-        } else {
-            let shift = brand_name_ops(&mut ops, c, 0, c.px(4.0), hw, hp + c.px(6.0), &head, hp, brand_head(g));
-            x0 = hw + shift + c.px(8.0);
-        }
-    }
-    if tiles.is_empty() {
-        return Block { w: 0, h: 0, ops: Vec::new(), panel: 0, edge: 0, lvl: 0, aux: (0, 0) };
-    }
-    // every tile fits its own name and figure; a tile that grows doesn't
-    // widen the others. A tile follows its figure at once, shrinking half a
-    // second after it gets narrower (see fig_w).
-    let lab_h = lab_px + c.px(3.0);
-    let sizes: Vec<(i32, i32)> = tiles.iter().map(|t| {
-        let (lw, _) = draw::measure(&t.lab, Face::OSemi, lab_px);
-        let vp = if t.big { big_px } else { val_px };
-        let vw = fig_w(&t.lab, &t.val, Face::OMono, vp);
-        let want = lw.max(vw) + 2 * padx;
-        let w = CARD_W.with(|m| {
-            let mut m = m.borrow_mut();
-            // a setting changed (CPU use between % and thread bars, GB and
-            // %...): every tile takes the room it needs now, not seconds later
-            thread_local! { static SEEN: std::cell::Cell<u32> = const { std::cell::Cell::new(u32::MAX) }; }
-            let edits = crate::settings::EDITS.load(std::sync::atomic::Ordering::Relaxed);
-            if SEEN.with(|c| c.replace(edits)) != edits {
-                m.clear();
-            }
-            let e = m.entry((g, t.lab.clone())).or_insert((want, None));
-            if want >= e.0 {
-                *e = (want, None);
-            } else {
-                match e.1 {
-                    Some(t) if t.elapsed() >= SHRINK_AFTER => *e = (want, None),
-                    Some(_) => {}
-                    None => e.1 = Some(Instant::now()),
-                }
-            }
-            e.0
-        });
-        (w, pady + lab_h + vp + c.px(4.0) + pady)
-    }).collect();
-    let cols = if across { tiles.len() } else { 3.min(tiles.len()) };
-    let levels = items.iter().filter_map(|&i| s.levels.get(key(i))).cloned().max().unwrap_or(0);
-    let (mut w, mut y) = (x0, y_top);
-    // on the vertical panel the tiles are a shade lighter, so they show on it
-    let tile_rgb = if comb { 0x1B232D } else { 0x0A0E12 };
-    let alpha = if comb { 1.0 } else { alpha };
-    for (r, row) in tiles.chunks(cols).enumerate() {
-        let mut x = x0;
-        let mut row_h = 0;
-        for (n, t) in row.iter().enumerate() {
-            let (tw, th) = sizes[r * cols + n];
-            ops.push(Op::Round { x, y, w: tw, h: th, r: c.px(6.0) as f32, rgb: tile_rgb, a: alpha });
-            // a reading past its limit gets a coloured line along the bottom
-            if t.rgb == RED || t.rgb == AMBER {
-                ops.push(Op::Fill { x: x + c.px(6.0), y: y + th - c.px(2.0), w: tw - c.px(12.0), h: c.px(2.0), rgb: t.rgb, a: 1.0 });
-            }
-            let vp = if t.big { big_px } else { val_px };
-            ops.push(text_op(x + padx, y + pady, tw - 2 * padx, lab_px + c.px(2.0), &t.lab, Face::OSemi, lab_px, DIM, LEFT));
-            ops.push(text_op(x + padx, y + pady + lab_h, tw - 2 * padx, vp + c.px(4.0), &t.val, Face::OMono, vp, t.rgb, LEFT));
-            x += tw + gap;
-            row_h = row_h.max(th);
-        }
-        w = w.max(x - gap);
-        y += row_h + gap;
-    }
-    let h = y - gap + if comb { c.px(8.0) } else { 0 };
-    let w = w + edge;
-    Block { w, h, ops, panel: 0, edge: 0, lvl: levels, aux: (0, 0) }
-}
 
 pub(super) fn ftg_block(c: &Ctx, inner_w: Option<i32>) -> Block {
     FIG_G.with(|v| v.set(101));
@@ -809,18 +614,18 @@ pub(super) fn ftg_block(c: &Ctx, inner_w: Option<i32>) -> Block {
     let panel = match theme_t {
         Some(t) => theme_panel(t, g),
         None => match style {
-            7 => 7,
             6 => 6,
-            5 | 8 => 0,
+            5 => 0,
             _ => 1,
         },
     };
     // Glass pill's graph is a glass pill too; Mini cards' graph is one of
     // its tiles (no panel; the tile is drawn below)
-    let panel = if style == 0 { 2 } else if style == 21 { 0 } else { panel };
+    let panel = if style == 0 { 2 } else { panel };
     // the same insets as the sections around it, so its box lines up with their
     // figures (compact: as tall as the compact sections beside it)
-    let theme_pad = theme_t.map_or(0, |t| c.px(theme(t).pad));
+    // the slim line: thin, as the sections beside it
+    let theme_pad = theme_t.map_or(0, |t| c.px(if compact { THIN_PAD } else { theme(t).pad }));
     let pad_x = c.px(if compact { 14.0 } else { 10.0 }) + theme_pad;
     let pad_y = c.px(if compact { 4.0 } else { 10.0 }) + theme_pad;
     let w = inner_w.unwrap_or(c.px(if compact { 300.0 * 0.9 - 2.8 } else { 300.0 })).max(c.px(if st.combined_now() { 160.0 } else { 200.0 }));
@@ -833,8 +638,6 @@ pub(super) fn ftg_block(c: &Ctx, inner_w: Option<i32>) -> Block {
     let mut ops = Vec::new();
     // the still part: the name (when names show) and the graph's box, in the
     // style's own corner shape
-    let light = panel == 7 || matches!(theme_t, Some(2) | Some(T_EINK) | Some(T_COMIC) | Some(T_RALLY));
-    let track = if light { (0x000000, 0.07) } else { (0x000000, 0.26) };
     // slim: FT, then (frame generation on) the shown frame time, the graph,
     // then the frame time (or with frame generation, the real one); every
     // figure in its own space beside the graph, never inside it
@@ -893,25 +696,15 @@ pub(super) fn ftg_block(c: &Ctx, inner_w: Option<i32>) -> Block {
         }
         t1 = t1.max(t0 + c.px(20.0));
     }
-    let (tx, ty, tw, th) = if compact { (t0, 0, t1 - t0, h) } else { (0, c.px(22.0), w - c.px(TALL_SCALE), h - c.px(22.0)) };
-    let r = match (panel, theme_t) {
-        (2, _) => th as f32 / 2.0,
-        (_, Some(T_EINK)) => c.px(2.0) as f32,
-        (_, Some(t)) if theme(t).big == draw::TF_STENCIL => 0.0,
-        (_, Some(_)) => c.px(4.0) as f32,
-        _ => c.px(if compact { 6.0 } else { 5.0 }) as f32,
-    };
-    if st.names && style == 21 && !compact {
-        // named like a Mini cards tile
-        ops.push(text_op(0, 0, c.px(40.0), c.px(18.0), "FT", Face::OSemi, c.px(11.0), DIM, LEFT));
-    } else if st.names {
+    // the graph has no box: only its line (and a faint dotted guide) shows
+    let (tx, tw) = if compact { (t0, t1 - t0) } else { (0, w - c.px(TALL_SCALE)) };
+    if st.names {
         if compact {
             ops.push(text_op(0, 0, c.px(24.0), h, "FT", Face::OBold, c.px(10.5), HEAD, LEFT));
         } else {
             ops.push(text_op(0, 0, c.px(40.0), c.px(18.0), "FT", Face::OBold, c.px(11.0), HEAD, LEFT));
         }
     }
-    ops.push(Op::Round { x: tx, y: ty, w: tw, h: th, r, rgb: track.0, a: track.1 });
     ops.extend(figs);
     let (ax, aw) = if compact { (tx, tw) } else { (0, w) };
     ops.push(Op::FtgArea { x: ax, y: 0, w: aw, h, compact });
@@ -922,14 +715,6 @@ pub(super) fn ftg_block(c: &Ctx, inner_w: Option<i32>) -> Block {
         }
     }
     shift_ops(&mut ops, pad_x, pad_y);
-    if style == 21 {
-        // a Mini cards tile: the same dark rounded card as the readings
-        let comb = st.combined_now();
-        let a = if comb || st.background == 2 { 1.0 } else { st.tint as f32 / 100.0 };
-        let tile = Op::Round { x: 0, y: 0, w: w + 2 * pad_x, h: h + 2 * pad_y, r: c.px(6.0) as f32,
-                               rgb: if comb { 0x1B232D } else { 0x0A0E12 }, a };
-        ops.insert(0, tile);
-    }
     let edge = if panel == 1 { st.accent() } else { 0 };
     Block { w: w + 2 * pad_x, h: h + 2 * pad_y, ops, panel, edge, lvl: 0, aux: (0, 0) }
 }

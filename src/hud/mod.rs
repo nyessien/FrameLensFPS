@@ -21,7 +21,6 @@ use crate::{wide, APP, VERSION};
 
 const BG: u32 = 0x07090C;
 const CARD: u32 = 0x0E1319;
-const CARD_OFF: u32 = 0x0A0D11;
 const LINE: u32 = 0x1E2630;
 const LINE2: u32 = 0x2A3440;
 const LINE3: u32 = 0x161C24;
@@ -80,6 +79,8 @@ const HOTKEY_ID: i32 = 1;
 const BENCH_HOTKEY: i32 = 2;
 const PEEK_HOTKEY: i32 = 4;
 const RESET_HOTKEY: i32 = 6;
+/// The Game settings keys: next mode, previous mode, next preset, show / hide (7 to 10).
+const GS_HOTKEY0: i32 = 7;
 const PEEK_TIMER: usize = 12;
 const ANIM_TIMER: usize = 14;
 const TIMER_ID: usize = 3;
@@ -126,7 +127,6 @@ enum Act {
     SettingsUndo,            // Reset: put the old settings back
     UpdateNow,         // look for a newer FrameLens now
     BenchImage,
-    LowSes(u8, bool), // Average FPS (0), 1% low (1), 0.1% low (2): the whole session (true) or the last 30 s
     AnimAs(bool), // animation error: tick or untick AVERAGE (true) or REAL (false)
 
     FgTag,
@@ -148,10 +148,6 @@ enum Act {
     LookBig,
     Horizontal(bool),
     Place(i32),
-    Split(bool),
-    SplitSel(usize),
-    SplitPlace(usize, i32),
-    SplitStyle(usize, i32),
     Nudge(i32, i32),
     Overlay,
     AppMenu,
@@ -184,10 +180,8 @@ enum Act {
     Accent(i32),
     Font(i32),
     FpsPos(i32),
-    FrameSlot(i32),
     FtgOn,
 
-    FtgSlot(i32),
     ThrPanel,
     CardScroll(u8, i32), // a Sensors box scrolled: which box, rows (+ down)
     ThrAcross(bool),
@@ -201,13 +195,10 @@ enum Act {
     EditIgnore,
     AddIgnore,
     HistGame(String),
-    HistLevel(u8),     // the strip's scale: 0 years, 1 months, 2 weeks, 3 days
-    HistPick(usize),   // a button on the strip's page
-    HistCrumb(u8),     // back out along the trail
-    HistSPage(i32),    // the strip's page
-    HistCal(i32),      // 0 open or close the calendar, -1 / 1 its month
-    HistDay(i32, u32, u32), // open a day
-    HistHeat(bool),    // heatmap by hours (true) or real FPS
+    HistLevel(u8),     // the chart's span: 0 all time, 1 a year, 2 a week, 3 a month
+    HistPick(usize),   // a point on the chart (usize::MAX: close the day's card)
+    HistSPage(i32),    // the span before (-1) or after (1)
+    Popup(u8),         // open or close a small menu (see POPUP)
     Noop,
     CopyUse,           // put what FrameLens uses on the clipboard
     Outline(bool),     // No panel: outline (true) or shadow round the text
@@ -221,7 +212,7 @@ enum Act {
     DashCol(usize, u32),
     DashOledOk,
     HistOpen(i64), // 0: back to the game
-    HistPage(i32),
+    HistPage(i32),     // the day card's page of sessions
     HistList(i32),
     HistSort(u8),      // History's games list: last played, most played, A to Z
     PaceOn,            // the frame pacing panel on or off
@@ -247,7 +238,22 @@ enum Act {
     UpdateLater,       // not this version
     ReportGame(String),
     ReportBug,
-    OpenFaq, // a GitHub issue for a game's settings recipe
+    OpenFaq,
+    GsTick(u8),              // a Game settings box on (or off) the overlay
+    GsRes(i32),              // its resolution: output, render or both
+    GsMaker(u8),
+    GsRt(i32),
+    GsAlways,                // tick or untick "Always on in this game"               // a Game settings ray tracing pick (-1 not set)             // the upscaler picked for this game
+    GsMode(i32),             // its mode
+    GsPreset(i32),           // the preset (-1: not set)
+    EditGsCustom,
+    EditGsName,
+    Layout(u8),              // Place: 0 vertical, 1 horizontal, 2 split
+    FineTune,                // Place: show or hide fine tuning
+    ResetSecOrder,           // Place: the sections back in their usual order
+    PlaceDrag(u8, u8),       // Place: something to drag (see tab_place::PDrag)
+    GsShow,
+    EditGsKey(u8), // a GitHub issue for a game's settings recipe
     HistPreset(String, i64),
     HistExport,
     HistDelete,
@@ -274,6 +280,8 @@ enum Act {
     ProfRescan,
     BenchGame(String),
     BenchStart(u32),
+    BenchTimes(u8),    // Start run: once or three times
+    BenchRow(i64),     // open or close a run's own menu
     BenchStop,
     BenchFolder,
     BenchLen(i32),
@@ -319,6 +327,7 @@ enum Act {
     SetupShow(bool),         // the getting started checklist: show again, or close
     NewsClose,               // What's new: seen
     GameOpen(String),
+    EditGamesSearch,
     GameBack,
     GameMake(String),
     GameHistory(String),
@@ -342,8 +351,12 @@ enum Editing {
     Label(String),
     BenchSearch(String),
     HistSearch(String),
+    GamesSearch(String),
     IdleW(String),
     Stock(u8, String),
+    GsCustom(String),        // the Game settings upscaler's custom %, being typed
+    GsName(String),          // the game's own name for its preset, being typed
+    GsKey(u8),               // a Game settings key: next mode, previous mode, next preset, show / hide
 }
 
 /// A held left press in a scrolling area (see PRESS).
@@ -737,10 +750,12 @@ fn hwinfo_note(p: &mut P, st: &Settings) {
     let link = "HOW TO SET IT UP \u{203a}";
     let lw = p.width(link, Face::Bold, 11.0);
     let tw = p.width(&t, Face::Medium, 11.0);
-    let x1 = 1568.0;
-    p.text(x1 - lw, 936.0, lw, 18.0, link, Face::Bold, 11.0, AMBER, LEFT);
-    p.hit(x1 - lw - 6.0, 932.0, lw + 12.0, 26.0, Act::OpenSources);
-    p.text(x1 - lw - 14.0 - tw, 936.0, tw, 18.0, &t, Face::Medium, 11.0, MUTED, LEFT);
+    // in the Now playing strip, left of the playtime (Sensors runs to the
+    // bottom edge)
+    let (x1, ny) = (990.0, 170.0);
+    p.text(x1 - lw, ny, lw, 18.0, link, Face::Bold, 11.0, AMBER, LEFT);
+    p.hit(x1 - lw - 6.0, ny - 4.0, lw + 12.0, 26.0, Act::OpenSources);
+    p.text(x1 - lw - 14.0 - tw, ny, tw, 18.0, &t, Face::Medium, 11.0, MUTED, LEFT);
 }
 
 fn source_of(key: &str) -> String {
@@ -965,16 +980,6 @@ fn mini_style(p: &mut P, x: f64, y: f64, w: f64, h: f64, s: usize) {
     p.fill(x, y, w, h, 0x1C2733);
     let (cx, cy) = (x + w / 2.0, y + h / 2.0);
     match s {
-        21 => {
-            // mini cards: a little grid of tiles
-            let k = p.k;
-            for n in 0..6 {
-                let (tx, ty) = (cx - 42.0 + (n % 3) as f64 * 29.0, cy - 15.0 + (n / 3) as f64 * 16.0);
-                p.cv.round_rect((tx * k) as i32, (ty * k) as i32, (26.0 * k) as i32, (13.0 * k) as i32, (3.0 * k) as f32, 0x0A0E12, 0.9);
-                p.fill(tx + 4.0, ty + 3.0, 9.0, 2.0, 0x6B7680);
-                p.fill(tx + 4.0, ty + 7.0, 14.0, 3.0, if n == 0 { lime() } else { 0xDDE3EA });
-            }
-        }
         0 => {
             let k = p.k;
             p.cv.round_rect(((cx - 40.0) * k) as i32, ((cy - 8.0) * k) as i32, (80.0 * k) as i32, (16.0 * k) as i32,
@@ -996,23 +1001,6 @@ fn mini_style(p: &mut P, x: f64, y: f64, w: f64, h: f64, s: usize) {
             p.fill(cx - 31.0, cy - 15.0, 62.0, 30.0, 0x9EAE7E);
             p.text(cx - 31.0, cy - 15.0, 62.0, 30.0, "144", Face::Lcd, 20.0, 0x1C2214, CENTRE);
         }
-        7 => {
-            // light
-            p.fill(cx - 34.0, cy - 16.0, 68.0, 32.0, 0xE9EDF1);
-            p.fill(cx - 26.0, cy - 8.0, 16.0, 4.0, 0x5C6775);
-            p.fill(cx + 4.0, cy - 8.0, 22.0, 4.0, 0x0369A1);
-            p.fill(cx - 26.0, cy + 4.0, 16.0, 4.0, 0x5C6775);
-            p.fill(cx + 4.0, cy + 4.0, 22.0, 4.0, 0xB91C1C);
-        }
-        8 => {
-            // underline bars
-            for (i, (c, f)) in [(0x4FC3F7, 0.9), (0xFF8A80, 0.6), (0xCE93D8, 0.4)].iter().enumerate() {
-                let yy = cy - 14.0 + i as f64 * 11.0;
-                p.fill(cx - 30.0, yy, 22.0, 4.0, TEXT);
-                p.fill(cx - 30.0, yy + 6.0, 60.0, 2.0, LINE2);
-                p.fill(cx - 30.0, yy + 6.0, 60.0 * f, 2.0, *c);
-            }
-        }
         _ => {
             p.fill(cx + 8.0, cy - 15.0, 26.0, 12.0, lime());
             p.fill(cx + 12.0, cy + 1.0, 22.0, 6.0, 0x4FC3F7);
@@ -1027,7 +1015,6 @@ static LOOK_BIG: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::
 
 /// The section the Place tab moves when split.
 static SPLIT_SEL: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-const SPLIT_NAMES: [&str; 6] = ["FRAMES", "GPU", "CPU", "SYSTEM", "COOLING", "SSD"];
 
 
 // ---- welcome, tour, getting started, what's new (2.60) -----------------------
@@ -1205,9 +1192,9 @@ fn tour_overlay(ui: &mut Ui) {
 /// What's new in this version, three short lines at most, shown once after an
 /// update.
 const WHATS_NEW: [&str; 3] = [
-    "AMD Anti-Lag 2 tag, and the driver's Anti-Lag",
-    "Intel Arc temps, power and clocks, no HWiNFO",
-    "Average FPS, over 30 seconds or the session",
+    "Simpler History, Benchmark and Games tabs",
+    "Average FPS and the lows cover the whole session",
+    "New Mono style, and a tidier set of styles",
 ];
 
 /// Getting started (a new install, until done or closed) or What's new (after
@@ -1779,6 +1766,8 @@ fn win_k(h: HWND) -> (f64, i32) {
             2 => (by_dpi * 1.2).min(fit_w),
             _ => by_dpi.min(fit_w).min(fit_h.max(0.85)),
         }.max(0.5);
+        // testing only: FLFPS_K forces the window's scale (a big window on a 5K screen)
+        let k = crate::testenv("FLFPS_K").ok().and_then(|v| v.parse::<f64>().ok()).unwrap_or(k);
         let view_h = ((960.0 * k).round() as i32).min(sh as i32);
         (k, view_h)
     }
@@ -1860,9 +1849,6 @@ fn tab_at_end(n: i32) -> bool {
 
 fn render(ui: &mut Ui) {
     render_tab(ui);
-    if history::view().lock().unwrap().anim.is_some() && !ui.hwnd.is_null() {
-        unsafe { SetTimer(ui.hwnd, ANIM_TIMER, 15, None) };
-    }
     draw_apply(ui);
     draw_hw_notice(ui);
     draw_why(ui);
@@ -1999,14 +1985,54 @@ fn render_tab(ui: &mut Ui) {
     // the Sensors, Look and Place tabs show the running game's profile when it's on
     let st = if ui.tab <= 2 { settings::get_for_tabs() } else { settings::get_normal() };
     let (w, h) = ((1600.0 * ui.k).round() as i32, (960.0 * ui.k).round() as i32);
+    let mut fresh = false;
     let mut cv = match ui.cv.take() {
         Some(c) if c.w == w && c.h == h => c,
-        _ => Canvas::new(w, h),
+        _ => { fresh = true; Canvas::new(w, h) }
     };
     let light = ui_light();
     cv.light = light;
     cv.cleartype = true;
     tc_title(ui.hwnd, light);
+    // Sensors, moving a box: the same, the tab kept still and only the box
+    // held and its landing bar drawn over it
+    if ui.tab == 0 && tab_sensors::MOVE.lock().unwrap().is_some() {
+        let t0 = std::time::Instant::now();
+        if tab_sensors::paint_move(&mut cv, ui.k, fresh) {
+            if crate::testenv("FLFPS_DRAGTIME").is_ok() {
+                crate::log(&format!("move frame {:.2} ms at {}x{}", t0.elapsed().as_secs_f64() * 1000.0, cv.w, cv.h));
+            }
+            ui.cv = Some(cv);
+            return;
+        }
+        // (only when the tab fits the window, as it's built to: a scrolled
+        // tab is drawn in full each move instead)
+        if ui.tab_h[0] <= 962.0 {
+            tab_sensors::MOVE_MODE.store(1, std::sync::atomic::Ordering::Relaxed);
+        }
+    } else {
+        tab_sensors::drop_move_back();
+    }
+    // Place, mid-drag: the still picture of the window kept when the drag
+    // began, with only what moves drawn over it (smooth, not laggy)
+    if ui.tab == 2 && tab_place::dragging() {
+        let t0 = std::time::Instant::now();
+        if tab_place::paint_backdrop(&mut cv, fresh) {
+            let t1 = t0.elapsed().as_secs_f64() * 1000.0;
+            let mut none = Vec::new();
+            let mut p = P { cv: &mut cv, k: ui.k, hits: &mut none, maxy: 0.0, off: None };
+            tab_place::set_mode(2);
+            tab_place(&mut p, &st, &ui.edit);
+            tab_place::set_mode(0);
+            if crate::testenv("FLFPS_DRAGTIME").is_ok() {
+                crate::log(&format!("drag frame {:.2} ms (restore {:.2}) at {}x{} {}", t0.elapsed().as_secs_f64() * 1000.0, t1, cv.w, cv.h, tab_place::timing()));
+            }
+            ui.cv = Some(cv);
+            return;
+        }
+        // the first frame of the drag: draw it without what moves, keep that
+        tab_place::set_mode(1);
+    }
     cv.clear(BG);
     ui.hits.clear();
     WHEEL.with(|z| z.borrow_mut().clear());
@@ -2015,8 +2041,11 @@ fn render_tab(ui: &mut Ui) {
     {
         let mut p = P { cv: &mut cv, k, hits: &mut ui.hits, maxy: 0.0, off: None };
         header(&mut p, ui.tab);
-        p.text(32.0, 936.0, 600.0, 18.0, &format!("{APP} {VERSION} \u{b7} closing this window keeps the overlay running (tray icon by the clock)"),
-               Face::Medium, 11.0, FAINT, LEFT);
+        // (Sensors: its boxes reach the bottom edge, so no footer line there)
+        if ui.tab != 0 {
+            let foot = format!("{APP} {VERSION} \u{b7} closing this window keeps the overlay running (tray icon by the clock)");
+            p.text(32.0, 936.0, 600.0, 18.0, &foot, Face::Medium, 11.0, FAINT, LEFT);
+        }
         if ui.tab == 0 {
             hwinfo_note(&mut p, &st);
         }
@@ -2024,8 +2053,9 @@ fn render_tab(ui: &mut Ui) {
     // the tab itself: drawn straight onto the window when it fits, or onto a
     // taller picture that the window shows part of, scrolled with the wheel
     const TOP: f64 = 102.0;
-    const BOTTOM: f64 = 928.0;
-    let tall = ui.tab_h[tab] > BOTTOM + 10.0;
+    // (Sensors runs to the window's bottom edge)
+    let bottom: f64 = if tab == 0 { 952.0 } else { 928.0 };
+    let tall = ui.tab_h[tab] > bottom + 10.0;
     let wheel_from = WHEEL.with(|z| z.borrow().len());
     let mut tab_hits: Vec<(RECT, Act)> = Vec::new();
     let mut tcv = if tall {
@@ -2054,17 +2084,21 @@ fn render_tab(ui: &mut Ui) {
             6 => tab_bench(&mut p, &st, &ui.edit),
             APP_TAB => {
                 // the sidebar stays put while the page beside it scrolls
-                let max_scroll = (ui.tab_h[tab] + 16.0 - BOTTOM).max(0.0);
+                let max_scroll = (ui.tab_h[tab] + 16.0 - bottom).max(0.0);
                 APP_SCROLL.with(|c| c.set(if tall { ui.scroll[tab].clamp(0.0, max_scroll) } else { 0.0 }));
                 tab_app(&mut p, &st, &ui.edit)
             }
-            _ => tab_games(&mut p, &st),
+            _ => tab_games(&mut p, &st, &ui.edit),
         };
         PROFILE_INK.with(|c| c.set(None));
         let _ = r;
         p.maxy
     };
     let was_tall = tall;
+    if was_tall {
+        // (a scrolled tab never keeps a still picture for moving a box)
+        tab_sensors::MOVE_MODE.store(0, std::sync::atomic::Ordering::Relaxed);
+    }
     ui.tab_h[tab] = used;
     if crate::testenv("FLFPS_PROFILE").is_ok() {
         crate::log(&format!("tab {tab} content ends at {used:.0}"));
@@ -2072,9 +2106,23 @@ fn render_tab(ui: &mut Ui) {
     if !was_tall {
         ui.scroll[tab] = 0.0;
         ui.hits.extend(tab_hits);
+        if tab_sensors::MOVE_MODE.swap(0, std::sync::atomic::Ordering::Relaxed) == 1 {
+            // keep the tab still, then draw the box held over it
+            tab_sensors::keep_move_back(&cv);
+            let _ = tab_sensors::paint_move(&mut cv, k, false);
+        }
+        if tab_place::mode() == 1 {
+            // keep the still picture, then draw what moves over it
+            tab_place::keep_backdrop(&cv);
+            let mut none = Vec::new();
+            let mut p = P { cv: &mut cv, k, hits: &mut none, maxy: 0.0, off: None };
+            tab_place::set_mode(2);
+            tab_place(&mut p, &st, &ui.edit);
+            tab_place::set_mode(0);
+        }
         ui.cv = Some(cv);
         // it no longer fits: draw it again, scrollable
-        if used > BOTTOM + 10.0 {
+        if used > bottom + 10.0 {
             render_tab(ui);
         } else {
             tour_overlay(ui);
@@ -2082,10 +2130,10 @@ fn render_tab(ui: &mut Ui) {
         return;
     }
     // copy the part in view onto the window
-    let max_scroll = (used + 16.0 - BOTTOM).max(0.0);
+    let max_scroll = (used + 16.0 - bottom).max(0.0);
     let sc = ui.scroll[tab].clamp(0.0, max_scroll);
     ui.scroll[tab] = sc;
-    let (vt, vb, off) = ((TOP * k).round() as i32, (BOTTOM * k).round() as i32, (sc * k).round() as i32);
+    let (vt, vb, off) = ((TOP * k).round() as i32, (bottom * k).round() as i32, (sc * k).round() as i32);
     for y in vt..vb {
         let sy = y + off;
         if sy < 0 || sy >= tcv.h || y >= cv.h {
@@ -2120,7 +2168,7 @@ fn render_tab(ui: &mut Ui) {
     // a scroll bar down the right edge
     {
         let mut p = P { cv: &mut cv, k, hits: &mut ui.hits, maxy: 0.0, off: None };
-        let vh = BOTTOM - TOP;
+        let vh = bottom - TOP;
         let th = (vh * vh / (used + 16.0 - TOP)).max(40.0);
         let ty = TOP + (vh - th) * if max_scroll > 0.0 { sc / max_scroll } else { 0.0 };
         p.fill_a(1590.0, TOP, 5.0, vh, 0xFFFFFF, 0.06);
@@ -2172,6 +2220,21 @@ fn commit_edit(ui: &mut Ui) {
         }
         Editing::HistSearch(t) => {
             *HIST_SEARCH.lock().unwrap() = t.trim().to_string();
+        }
+        Editing::GamesSearch(t) => {
+            *GAMES_SEARCH.lock().unwrap() = t.trim().to_string();
+        }
+        Editing::GsCustom(t) => {
+            let n = crate::gamesettings::now();
+            if let Ok(v) = t.trim().replace(',', ".").parse::<f64>() {
+                if (20.0..=100.0).contains(&v) {
+                    crate::gamesettings::set(&n.key, &n.exe, |p| { p.mode = crate::gamesettings::CUSTOM; p.custom = v; });
+                }
+            }
+        }
+        Editing::GsName(t) => {
+            let n = crate::gamesettings::now();
+            crate::gamesettings::set(&n.key, &n.exe, |p| p.name = t.trim().to_string());
         }
         Editing::IdleW(t) => {
             // typed at the desktop: note the CPU and GPU draw now, so the rest of
@@ -2277,13 +2340,20 @@ fn click(mx: i32, my: i32) {
                             | (Some(Act::EditLabel), Editing::Label(..))
                             | (Some(Act::EditBenchSearch), Editing::BenchSearch(..))
                             | (Some(Act::EditHistSearch), Editing::HistSearch(..))
-                            | (Some(Act::EditIdleW), Editing::IdleW(..)))
+                            | (Some(Act::EditGamesSearch), Editing::GamesSearch(..))
+                            | (Some(Act::EditIdleW), Editing::IdleW(..))
+                            | (Some(Act::EditGsCustom), Editing::GsCustom(..))
+                            | (Some(Act::EditGsName), Editing::GsName(..)))
             || matches!((&hit, &ui.edit), (Some(Act::EditStock(a)), Editing::Stock(b, _)) if a == b);
         if ui.edit != Editing::None && !keep {
             commit_edit(&mut ui);
         }
         hit
     });
+    // an open menu closes with any click that isn't a choice in it
+    if POPUP.load(std::sync::atomic::Ordering::Relaxed) != 0 && !act.as_ref().is_some_and(keeps_popup) {
+        POPUP.store(0, std::sync::atomic::Ordering::Relaxed);
+    }
     let Some(act) = act else {
         redraw();
         return;
@@ -2428,7 +2498,7 @@ fn current_hist_key() -> Option<String> {
 }
 
 /// Keys another app already holds: show / hide, peek, benchmark.
-static HK_TAKEN: [std::sync::atomic::AtomicBool; 4] = [const { std::sync::atomic::AtomicBool::new(false) }; 4];
+static HK_TAKEN: [std::sync::atomic::AtomicBool; 8] = [const { std::sync::atomic::AtomicBool::new(false) }; 8];
 /// Why the key just pressed wasn't taken (shown beside the key while choosing).
 static HK_NOTE: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
 
@@ -2437,9 +2507,12 @@ static HK_NOTE: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
 fn hotkey_refused(key: (u32, u32), which: u8) -> Option<&'static str> {
     let st = settings::get_normal();
     let fkey = (0x70..=0x87).contains(&key.1);
-    // the other FrameLens keys (0 show / hide, 1 peek, 2 reset figures)
+    // the other FrameLens keys (0 show / hide, 1 peek, 2 reset figures, 3 to 6
+    // the Game settings keys)
     let others = [(0u8, st.hotkey, "That's the show / hide key"), (1, st.peek_key, "That's the peek key"),
-                  (2, st.reset_key, "That's the reset figures key")];
+                  (2, st.reset_key, "That's the reset figures key"), (3, st.gs_keys[0], "That's the next mode key"),
+                  (4, st.gs_keys[1], "That's the previous mode key"), (5, st.gs_keys[2], "That's the next preset key"),
+                  (6, st.gs_keys[3], "That's the Game settings show / hide key")];
     let clash = others.iter().find(|(w, k, _)| *w != which && k.1 != 0 && *k == key);
     if key.0 == 0 && !fkey {
         Some("Add Ctrl, Shift or Alt: a single key would stop working in games")
@@ -2479,6 +2552,11 @@ fn register_hotkey(h: HWND) {
     if lone(st.reset_key) {
         st.reset_key = (0, 0);
     }
+    for k in st.gs_keys.iter_mut() {
+        if lone(*k) {
+            *k = (0, 0);
+        }
+    }
     unsafe {
         UnregisterHotKey(h, HOTKEY_ID);
         taken(0, st.hotkey.1 != 0 && RegisterHotKey(h, HOTKEY_ID, st.hotkey.0 | 0x4000, st.hotkey.1) == 0);
@@ -2491,7 +2569,12 @@ fn register_hotkey(h: HWND) {
         // the reset figures key (none to start with)
         UnregisterHotKey(h, RESET_HOTKEY);
         taken(3, st.reset_key.1 != 0 && RegisterHotKey(h, RESET_HOTKEY, st.reset_key.0 | 0x4000, st.reset_key.1) == 0);
-        for (i, n) in ["show / hide", "peek", "benchmark", "reset figures"].iter().enumerate() {
+        // the Game settings keys (none to start with)
+        for (j, k) in st.gs_keys.iter().enumerate() {
+            UnregisterHotKey(h, GS_HOTKEY0 + j as i32);
+            taken(4 + j, k.1 != 0 && RegisterHotKey(h, GS_HOTKEY0 + j as i32, k.0 | 0x4000, k.1) == 0);
+        }
+        for (i, n) in ["show / hide", "peek", "benchmark", "reset figures", "next mode", "previous mode", "next preset", "Game settings show / hide"].iter().enumerate() {
             if HK_TAKEN[i].load(std::sync::atomic::Ordering::Relaxed) {
                 crate::log(&format!("the {n} key is taken by another app"));
             }
@@ -2727,6 +2810,19 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             let (x, y) = ((lp & 0xFFFF) as i16 as i32, ((lp >> 16) & 0xFFFF) as i16 as i32 + win_y());
             // inside a scrolling area (and not on a slider): wait to see whether
             // it's a click or a drag
+            // Place: the overlay, a section or an order row picked up to drag
+            let pd = UI.with(|u| u.borrow().hits.iter().rev()
+                .find(|(r, _)| x >= r.left && x < r.right && y >= r.top && y < r.bottom)
+                .and_then(|(_, a)| if let Act::PlaceDrag(w, i) = a { Some((*w, *i)) } else { None }));
+            if let Some((what, id)) = pd {
+                *tab_place::PDRAG.lock().unwrap() = Some(tab_place::PDrag { what, id, x0: x, y0: y, x, y });
+                if what == 1 {
+                    SPLIT_SEL.store(id as usize, std::sync::atomic::Ordering::Relaxed);
+                }
+                SetCapture(h);
+                redraw();
+                return 0;
+            }
             let slider = UI.with(|u| u.borrow().hits.iter().rev()
                 .find(|(r, _)| x >= r.left && x < r.right && y >= r.top && y < r.bottom)
                 .map_or(false, |(_, a)| matches!(a, Act::Slide(..))));
@@ -2760,6 +2856,18 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
         WM_MOUSEMOVE => {
             let x = (lp & 0xFFFF) as i16 as i32;
             let y = ((lp >> 16) & 0xFFFF) as i16 as i32 + win_y();
+            let placing = {
+                let mut g = tab_place::PDRAG.lock().unwrap();
+                if let Some(d) = g.as_mut() { d.x = x; d.y = y; true } else { false }
+            };
+            if placing {
+                let since = MOVE_AT.with(|t| t.get().map_or(u128::MAX, |t| t.elapsed().as_millis()));
+                if since >= 16 {
+                    MOVE_AT.with(|t| t.set(Some(std::time::Instant::now())));
+                    redraw();
+                }
+                return 0;
+            }
             if tab_sensors::MOVE.lock().unwrap().is_some() {
                 tab_sensors::move_to(x, y);
                 let since = MOVE_AT.with(|t| t.get().map_or(u128::MAX, |t| t.elapsed().as_millis()));
@@ -2768,6 +2876,10 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                     redraw();
                 }
                 return 0;
+            }
+            // the Games list: a hint for the row under the mouse
+            if UI.with(|u| u.borrow().tab) == 7 && games_hover_at(x, y) {
+                redraw();
             }
             // the note on moving boxes shows over a card until a box is moved once
             if UI.with(|u| u.borrow().tab) == 0 && !settings::get_normal().moved_tile && tab_sensors::hover_at(x, y) {
@@ -2792,6 +2904,23 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             0
         }
         WM_LBUTTONUP => {
+            let pd = tab_place::PDRAG.lock().unwrap().take();
+            tab_place::drop_backdrop();
+            if let Some(mut d) = pd {
+                d.x = (lp & 0xFFFF) as i16 as i32;
+                d.y = ((lp >> 16) & 0xFFFF) as i16 as i32 + win_y();
+                ReleaseCapture();
+                // to the profile shown on the tab, as a click would
+                settings::TAB_EDITS.store(true, std::sync::atomic::Ordering::Relaxed);
+                if d.moved() {
+                    tab_place::drop_drag(d);
+                } else {
+                    tab_place::select(d);
+                }
+                settings::TAB_EDITS.store(false, std::sync::atomic::Ordering::Relaxed);
+                redraw();
+                return 0;
+            }
             if let Some(pr) = PRESS.with(|p| p.borrow_mut().take()) {
                 ReleaseCapture();
                 if !pr.moved {
@@ -2839,6 +2968,26 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                             t.pop();
                         } else if ch == '\r' {
                             done = true;
+                        }
+                    }
+                    Editing::GsCustom(t) => {
+                        if ch.is_ascii_digit() || ch == '.' {
+                            if t.len() < 5 {
+                                t.push(ch);
+                            }
+                        } else if ch == '\u{8}' {
+                            t.pop();
+                        } else if ch == '\r' {
+                            done = true;
+                        }
+                    }
+                    Editing::GsName(t) => {
+                        if ch == '\u{8}' {
+                            t.pop();
+                        } else if ch == '\r' {
+                            done = true;
+                        } else if !ch.is_control() && ch != '|' && t.chars().count() < 20 {
+                            t.push(ch);
                         }
                     }
                     Editing::IdleW(t) => {
@@ -2894,6 +3043,16 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                         *HIST_SEARCH.lock().unwrap() = t.clone();
                         history::view().lock().unwrap().list = 0;
                     }
+                    Editing::GamesSearch(t) => {
+                        if ch == '\u{8}' {
+                            t.pop();
+                        } else if ch == '\r' || ch == '\u{1b}' {
+                            done = true;
+                        } else if !ch.is_control() && t.chars().count() < 40 {
+                            t.push(ch);
+                        }
+                        *GAMES_SEARCH.lock().unwrap() = t.clone();
+                    }
                     Editing::Label(t) => {
                         if ch == '\u{8}' {
                             t.pop();
@@ -2921,6 +3080,23 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 redraw();
                 return 0;
             }
+            // Place: the arrow keys move what's selected one spot
+            if UI.with(|u| u.borrow().tab) == 2 && editing == Editing::None {
+                let step = match vk { 0x25 => Some((-1, 0)), 0x27 => Some((1, 0)), 0x26 => Some((0, -1)), 0x28 => Some((0, 1)), _ => None };
+                if let Some((dx, dy)) = step {
+                    settings::TAB_EDITS.store(true, std::sync::atomic::Ordering::Relaxed);
+                    let moved = tab_place::step(dx, dy);
+                    settings::TAB_EDITS.store(false, std::sync::atomic::Ordering::Relaxed);
+                    if moved {
+                        redraw();
+                        return 0;
+                    }
+                }
+                if vk == VK_ESCAPE as u32 && tab_place::deselect() {
+                    redraw();
+                    return 0;
+                }
+            }
             // Esc puts a box being moved back
             if vk == VK_ESCAPE as u32 && tab_sensors::MOVE.lock().unwrap().is_some() {
                 tab_sensors::move_end(true);
@@ -2940,9 +3116,14 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 return 0;
             }
             match editing {
-                Editing::Hotkey | Editing::PeekKey | Editing::ResetKey => {
-                    let which: u8 = match editing { Editing::PeekKey => 1, Editing::ResetKey => 2, _ => 0 };
-                    let set = |s: &mut settings::Settings, k: (u32, u32)| match which { 1 => s.peek_key = k, 2 => s.reset_key = k, _ => s.hotkey = k };
+                Editing::Hotkey | Editing::PeekKey | Editing::ResetKey | Editing::GsKey(_) => {
+                    let which: u8 = match editing { Editing::PeekKey => 1, Editing::ResetKey => 2, Editing::GsKey(j) => 3 + j.min(3), _ => 0 };
+                    let set = |s: &mut settings::Settings, k: (u32, u32)| match which {
+                        1 => s.peek_key = k,
+                        2 => s.reset_key = k,
+                        3..=6 => s.gs_keys[(which - 3) as usize] = k,
+                        _ => s.hotkey = k,
+                    };
                     if vk == VK_ESCAPE as u32 {
                         HK_NOTE.lock().unwrap().clear();
                         UI.with(|u| u.borrow_mut().edit = Editing::None);
@@ -2997,6 +3178,24 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 redraw();
             } else if wp as i32 == RESET_HOTKEY {
                 crate::frames::reset_figures();
+                crate::overlay::refresh(true);
+                redraw();
+            } else if (GS_HOTKEY0..GS_HOTKEY0 + 4).contains(&(wp as i32)) {
+                // the Game settings keys: change the label mid recording, with a
+                // short note on the overlay to confirm it
+                let n = crate::gamesettings::now();
+                let note = match wp as i32 - GS_HOTKEY0 {
+                    0 => crate::gamesettings::step_mode(&n.key, &n.exe, 1),
+                    1 => crate::gamesettings::step_mode(&n.key, &n.exe, -1),
+                    2 => crate::gamesettings::step_preset(&n.key, &n.exe),
+                    _ => {
+                        settings::update(|s| s.gs_show = !s.gs_show);
+                        Some(if settings::get_normal().gs_show { "Game settings shown" } else { "Game settings hidden" }.to_string())
+                    }
+                };
+                if let Some(t) = note {
+                    crate::gamesettings::note(t);
+                }
                 crate::overlay::refresh(true);
                 redraw();
             } else if wp as i32 == BENCH_HOTKEY {
@@ -3152,7 +3351,6 @@ const C_SHOWN: u32 = 0x4FC3F7;
 const C_REAL: u32 = 0xFFB74D;
 const C_LOW: u32 = 0xF48FB1;
 const C_OK: u32 = 0x7EE787;
-const C_CHANGE: u32 = 0xCE93D8;
 
 fn num_or(v: f32, d: usize) -> String {
     if v.is_finite() { format!("{v:.d$}") } else { "\u{2013}".into() }
@@ -3217,6 +3415,45 @@ impl P<'_> {
         }).collect();
         self.line(&pts, w, rgb, 1.0);
     }
+    /// A filled shape (any outline, even with dents).
+    fn poly(&mut self, pts: &[(f64, f64)], rgb: u32, a: f32) {
+        let k = self.k as f32;
+        let v: Vec<(f32, f32)> = pts.iter().map(|(x, y)| (*x as f32 * k, *y as f32 * k)).collect();
+        self.cv.fill_poly(&v, rgb, a);
+    }
+    /// A filled round dot.
+    fn dot(&mut self, cx: f64, cy: f64, r: f64, rgb: u32) {
+        let pts: Vec<(f64, f64)> = (0..24).map(|i| {
+            let a = i as f64 / 24.0 * std::f64::consts::TAU;
+            (cx + r * a.cos(), cy + r * a.sin())
+        }).collect();
+        self.poly(&pts, rgb, 1.0);
+    }
+    /// The small "⋯" button that opens a tab's menu.
+    fn more_button(&mut self, x: f64, y: f64, which: u8) {
+        let on = popup_is(which);
+        self.fill(x, y, 44.0, 30.0, if on { 0x18212B } else { 0x0B0F14 });
+        self.border(x, y, 44.0, 30.0, if on { lime() } else { LINE2 });
+        for k in 0..3 {
+            self.dot(x + 15.0 + k as f64 * 7.0, y + 15.0, 1.8, TEXT);
+        }
+        self.hit(x, y, 44.0, 30.0, Act::Popup(which));
+    }
+    /// A small menu under a button, its right edge at `right`: one row per item.
+    fn menu(&mut self, right: f64, y: f64, items: &[(String, Act, u32)]) {
+        let w = items.iter().map(|(t, _, _)| self.width(t, Face::Medium, 13.0)).fold(160.0f64, f64::max) + 36.0;
+        let h = items.len() as f64 * 34.0 + 8.0;
+        let x = right - w;
+        self.fill(x - 3.0, y - 3.0, w + 6.0, h + 6.0, 0x000000);
+        self.fill(x, y, w, h, 0x141C25);
+        self.border(x, y, w, h, 0x2E3A48);
+        self.hit(x, y, w, h, Act::Noop);
+        for (i, (t, a, rgb)) in items.iter().enumerate() {
+            let ry = y + 4.0 + i as f64 * 34.0;
+            self.text(x + 18.0, ry, w - 30.0, 34.0, t, Face::Medium, 13.0, *rgb, LEFT);
+            self.hit(x + 2.0, ry, w - 4.0, 34.0, a.clone());
+        }
+    }
     /// A number card: label, big value and unit, a line under it.
     fn stat(&mut self, x: f64, y: f64, w: f64, label: &str, val: &str, unit: &str, sub: &str, sub_rgb: u32, rgb: u32) {
         self.fill(x, y, w, 84.0, 0x0B0F14);
@@ -3239,22 +3476,33 @@ fn chart_top(v: f32) -> f32 {
     4000.0
 }
 
-fn change_text(v: Option<f32>, better_up: bool) -> (String, u32) {
-    match v {
-        Some(c) if c.abs() < 0.5 => ("no change".into(), MUTED),
-        Some(c) => {
-            let good = (c > 0.0) == better_up;
-            (format!("{} {:.0}%", if c > 0.0 { "\u{25b2}" } else { "\u{25bc}" }, c.abs()), if good { C_OK } else { AMBER })
-        }
-        None => (String::new(), MUTED),
-    }
+/// The small menu or panel open over a tab, if any (see Act::Popup).
+static POPUP: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+const POP_HIST: u8 = 1;
+const POP_BENCH: u8 = 2;
+const POP_RUN: u8 = 3;
+const POP_GAMES: u8 = 4;
+const POP_ROW: u8 = 5;
+/// The benchmark run whose own menu is open (POP_ROW).
+static BENCH_ROW: std::sync::Mutex<Option<i64>> = std::sync::Mutex::new(None);
+/// Start run: once (1) or three times (3).
+static BENCH_TIMES: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(1);
+
+fn popup_is(which: u8) -> bool {
+    POPUP.load(std::sync::atomic::Ordering::Relaxed) == which
+}
+
+/// What a click does to an open menu: these leave it open (choices made in
+/// it, a delete waiting for its second click), anything else closes it.
+fn keeps_popup(a: &Act) -> bool {
+    matches!(a, Act::Popup(_) | Act::Noop | Act::HistDelete | Act::PatchNotes | Act::BenchLen(_) | Act::BenchTimes(_) | Act::BenchRow(_) | Act::EditLabel)
 }
 
 /// History's games list: the search typed and the order (0 last played,
 /// 1 most played, 2 A to Z).
 static HIST_SEARCH: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
 static HIST_SORT: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
-const HIST_PER: usize = 7;
+const HIST_PER: usize = 12;
 
 /// The games list as shown: searched and in the chosen order.
 fn hist_shown(games: &[history::Game], q: &str) -> Vec<history::Game> {
@@ -3271,115 +3519,63 @@ fn hist_shown(games: &[history::Game], q: &str) -> Vec<history::Game> {
 
 fn hist_list(p: &mut P, all: &[history::Game], key: &str, v: &history::View, ed: &Editing) {
     let (x, y, w, h) = (32.0, 116.0, 300.0, 804.0);
-    p.fill(x, y, w, h, 0x0B0F14);
-    p.border(x, y, w, h, LINE);
     // search and order
     let typing = matches!(ed, Editing::HistSearch(_));
     let q = match ed { Editing::HistSearch(t) => t.clone(), _ => HIST_SEARCH.lock().unwrap().clone() };
     let shown_list = hist_shown(all, &q);
     let games = &shown_list[..];
     let head = if q.trim().is_empty() { format!("YOUR GAMES \u{b7} {}", all.len()) } else { format!("YOUR GAMES \u{b7} {} OF {}", games.len(), all.len()) };
-    p.text(x + 14.0, y + 10.0, 200.0, 16.0, &head, Face::Semi, 10.5, FAINT, LEFT);
-    p.fill(x + 12.0, y + 34.0, w - 24.0, 26.0, if typing { 0x121A23 } else { 0x0E1319 });
-    p.border(x + 12.0, y + 34.0, w - 24.0, 26.0, if typing { lime() } else { LINE2 });
-    let qs = if typing { format!("{q}|") } else if q.is_empty() { "search your games".into() } else { q.clone() };
-    p.text(x + 20.0, y + 34.0, w - 40.0, 26.0, &qs, Face::Medium, 12.0, if q.is_empty() && !typing { FAINT } else { TEXT }, LEFT);
-    p.hit(x + 12.0, y + 34.0, w - 24.0, 26.0, Act::EditHistSearch);
+    p.text(x, y, 200.0, 16.0, &head, Face::Semi, 10.5, FAINT, LEFT);
     let sort = HIST_SORT.load(std::sync::atomic::Ordering::Relaxed);
-    let mut bx = x + 12.0;
-    for (i, l) in ["LAST PLAYED", "MOST PLAYED", "A TO Z"].iter().enumerate() {
-        let bw = (w - 24.0 - 8.0) / 3.0;
-        p.button(bx, y + 66.0, bw, 22.0, l, sort == i as u8, 10.0, Act::HistSort(i as u8));
-        bx += bw + 4.0;
-    }
-    p.fill(x, y + 96.0, w, 1.0, LINE);
+    let sl = format!("{} \u{25bc}", ["LAST PLAYED", "MOST PLAYED", "A TO Z"][sort as usize % 3]);
+    let sw = p.width(&sl, Face::Semi, 10.5);
+    p.text(x + w - sw - 4.0, y, sw + 4.0, 16.0, &sl, Face::Semi, 10.5, MUTED, LEFT);
+    p.hit(x + w - sw - 10.0, y - 4.0, sw + 14.0, 24.0, Act::HistSort((sort + 1) % 3));
+    p.fill(x, y + 24.0, w, 30.0, if typing { 0x121A23 } else { 0x0E1319 });
+    p.border(x, y + 24.0, w, 30.0, if typing { lime() } else { LINE2 });
+    let qs = if typing { format!("{q}|") } else if q.is_empty() { "search your games".into() } else { q.clone() };
+    p.text(x + 10.0, y + 24.0, w - 20.0, 30.0, &qs, Face::Medium, 12.0, if q.is_empty() && !typing { FAINT } else { TEXT }, LEFT);
+    p.hit(x, y + 24.0, w, 30.0, Act::EditHistSearch);
     let per = HIST_PER;
+    let rh = 56.0;
+    let ly = y + 62.0;
     let first = v.list.min(games.len().saturating_sub(per));
     if games.len() > per {
-        p.text(x + w - 160.0, y + 7.0, 84.0, 20.0, &format!("{}\u{2013}{} of {}", first + 1, (first + per).min(games.len()), games.len()),
-               Face::Medium, 10.5, FAINT, RIGHT);
-        p.button(x + w - 70.0, y + 7.0, 28.0, 20.0, "\u{25b2}", false, 10.0, Act::HistList(-3));
-        p.button(x + w - 38.0, y + 7.0, 28.0, 20.0, "\u{25bc}", false, 10.0, Act::HistList(3));
-        p.scrollbar(x + w - 7.0, y + 100.0, per as f64 * 84.0 - 6.0, first, per, games.len());
+        p.scrollbar(x + w - 4.0, ly, per as f64 * rh, first, per, games.len());
     }
-    p.wheel(x, y + 97.0, w, per as f64 * 84.0, Act::HistList(1), 84.0);
+    p.wheel(x, ly, w, per as f64 * rh, Act::HistList(1), rh);
     if games.is_empty() {
-        p.text(x + 14.0, y + 112.0, w - 28.0, 20.0, "No game matches", Face::Medium, 12.5, MUTED, LEFT);
+        p.text(x + 14.0, ly + 12.0, w - 28.0, 20.0, "No game matches", Face::Medium, 12.5, MUTED, LEFT);
     }
     for (i, g) in games.iter().skip(first).take(per).enumerate() {
-        let gy = y + 97.0 + i as f64 * 84.0;
-        let on = g.key == key;
-        if on {
-            p.fill(x + 1.0, gy, w - 2.0, 84.0, 0x121A23);
-            p.fill(x + 1.0, gy, 3.0, 84.0, lime());
+        let gy = ly + i as f64 * rh;
+        if g.key == key {
+            p.fill(x, gy, w - 8.0, rh, 0x121A23);
+            p.fill(x, gy, 3.0, rh, lime());
         }
-        p.fill(x, gy + 84.0, w, 1.0, LINE3);
-        let when = history::ago(g.last);
-        let ww = p.width(&when, Face::Medium, 11.0);
-        p.game_thumb(x + 14.0, gy + 12.0, 40.0, 60.0, &g.key, &g.title, &[crate::art::Kind::Cover]);
-        let x = x + 50.0;
-        let w = w - 50.0;
-        p.text(x + 16.0, gy + 10.0, w - ww - 40.0, 20.0, &g.title, Face::Bold, 14.5, TEXT, LEFT);
-        p.text(x + w - ww - 14.0, gy + 12.0, ww + 4.0, 16.0, &when, Face::Medium, 11.0, FAINT, LEFT);
-        p.text(x + 16.0, gy + 34.0, 126.0, 16.0,
-               &format!("{} \u{b7} {} session{}", history::played(g.secs), g.sessions, if g.sessions == 1 { "" } else { "s" }),
-               Face::Medium, 11.5, MUTED, LEFT);
-        // real FPS, session by session
-        if g.trend.len() >= 2 {
-            let (lo, hi) = g.trend.iter().fold((f32::MAX, f32::MIN), |(a, b), &v| (a.min(v), b.max(v)));
-            let n = g.trend.len() as f64 - 1.0;
-            let pts: Vec<(f64, f64)> = g.trend.iter().enumerate().map(|(j, &t)| {
-                (x + 150.0 + j as f64 / n * (w - 166.0), gy + 52.0 - ((t - lo) / (hi - lo).max(0.5)) as f64 * 20.0)
-            }).collect();
-            p.line(&pts, 1.6, C_REAL, 1.0);
-            let (t, c) = match pct(g.trend[0], *g.trend.last().unwrap()) {
-                Some(c) if c >= 0.5 => (format!("Real FPS +{c:.0}% since first session"), C_OK),
-                Some(c) if c <= -0.5 => (format!("Real FPS {c:.0}% since first session"), AMBER),
-                _ => ("Real FPS steady since first session".into(), MUTED),
-            };
-            p.text(x + 16.0, gy + 58.0, w - 30.0, 16.0, &t, Face::Medium, 11.0, c, LEFT);
-        } else {
-            p.text(x + 16.0, gy + 58.0, w - 30.0, 16.0, "First session logged", Face::Medium, 11.0, MUTED, LEFT);
-        }
-        p.hit(x, gy, w, 84.0, Act::HistGame(g.key.clone()));
+        p.fill(x, gy + rh, w - 8.0, 1.0, LINE3);
+        // real FPS from the first session to the latest
+        let (t, c) = match g.trend.first().zip(g.trend.last()).filter(|_| g.trend.len() >= 2).and_then(|(a, b)| pct(*a, *b)) {
+            Some(c) if c >= 0.5 => (format!("\u{25b2} {c:.0}%"), C_OK),
+            Some(c) if c <= -0.5 => (format!("\u{25bc} {:.0}%", -c), 0xFF8A80),
+            Some(_) => ("steady".into(), MUTED),
+            None => ("new".into(), FAINT),
+        };
+        let tw = p.width(&t, Face::Bold, 12.0);
+        p.text(x + w - 22.0 - tw, gy, tw + 4.0, rh, &t, Face::Bold, 12.0, c, LEFT);
+        p.text(x + 16.0, gy + 9.0, w - tw - 50.0, 20.0, &g.title, Face::Semi, 14.5, TEXT, LEFT);
+        p.text(x + 16.0, gy + 30.0, w - tw - 50.0, 16.0, &history::played(g.secs), Face::Medium, 11.5, MUTED, LEFT);
+        p.hit(x, gy, w - 8.0, rh, Act::HistGame(g.key.clone()));
     }
-    let total: f32 = games.iter().map(|g| g.secs).sum();
-    let since = games.iter().map(|g| g.first).min().unwrap_or(0);
-    p.fill(x, y + h - 96.0, w, 1.0, LINE);
-    // what's logged, and where pictures are set (App settings, Games)
-    p.text(x + 14.0, y + h - 84.0, w - 28.0, 16.0, &format!("{} logged since {}.", history::played(total), history::short_day(since)),
-           Face::Medium, 11.5, MUTED, LEFT);
-    p.text(x + 14.0, y + h - 66.0, w - 28.0, 16.0, "Saved on this PC. Nothing is shared.", Face::Medium, 11.5, MUTED, LEFT);
-    p.text(x + 14.0, y + h - 40.0, w - 28.0, 16.0, "Game pictures: App settings, Games \u{203a}", Face::Medium, 11.0, FAINT, LEFT);
-    p.hit(x + 10.0, y + h - 44.0, w - 20.0, 24.0, Act::SetMore);
+    p.text(x, y + h - 22.0, w, 16.0, "\u{25b2} \u{25bc} real FPS since the first session \u{b7} saved on this PC only", Face::Medium, 11.0, FAINT, LEFT);
 }
 
-const C_PATCH: u32 = 0x80CBC4;
-const C_WIN: u32 = 0x90CAF9;
 
 /// Something that changed between two sessions: a game patch, a driver, Windows.
 struct Change {
-    at: usize, // the session it came before (index into the sessions shown)
-    kind: u8,  // 0 driver, 1 game patch, 2 Windows update, 3 patch notes only
-    label: String,
-    text: String,
-    url: String,
-}
-
-fn before_after(sel: &[&history::Sess], i: usize) -> String {
-    // three sessions each side, each with its own lows, weighted by length
-    let side = |r: &[&history::Sess]| history::merge(r.iter().map(|s| s.sum()).collect::<Vec<_>>().iter());
-    let (sb, sa) = (side(&sel[i.saturating_sub(3)..i]), side(&sel[i..(i + 3).min(sel.len())]));
-    // stutters only when both sides were counted the 1.39 way
-    let st = if sb.stut_h.is_finite() && sa.stut_h.is_finite() {
-        format!(", stutters {} \u{2192} {} an hour", num_or(sb.stut_h, 1), num_or(sa.stut_h, 1))
-    } else {
-        String::new()
-    };
-    format!("Real FPS {} \u{2192} {}{}, 1% low {} \u{2192} {}{st}.",
-            num_or(sb.real, 0), num_or(sa.real, 0),
-            pct(sb.real, sa.real).map(|c| format!(" ({}{c:.0}%)", if c >= 0.0 { "+" } else { "" })).unwrap_or_default(),
-            num_or(sb.low1, 0), num_or(sa.low1, 0))
+    at: usize,     // the session it came before (index into the sessions)
+    label: String, // "New driver 591.59", "Game update 1.2.4"...
+    url: String,   // the Steam patch notes, when found
 }
 
 fn changes(sel: &[&history::Sess], notes: &[crate::patches::Note]) -> Vec<Change> {
@@ -3388,422 +3584,89 @@ fn changes(sel: &[&history::Sess], notes: &[crate::patches::Note]) -> Vec<Change
     for i in 1..sel.len() {
         let (a, b) = (sel[i - 1], sel[i]);
         let (ka, kb) = (a.version_key(), b.version_key());
-        // the newest patch note from around the time the version changed,
-        // and each note confirms one patch only
-        let note = notes.iter().filter(|n| n.patch && n.t > a.start - 86400 && n.t <= b.start + 86400 && !used.contains(&n.url.as_str())).last();
         if !ka.is_empty() && !kb.is_empty() && ka != kb {
-            let (label, check) = match note {
-                Some(n) => ("PATCH CONFIRMED".to_string(), format!(" Confirmed by Steam patch notes: \u{201c}{}\u{201d}.", n.title)),
-                None if !b.appid.is_empty() => ("PATCH".to_string(), " No Steam patch note found to confirm it yet.".to_string()),
-                None => ("PATCH".to_string(), String::new()),
-            };
+            // the newest patch note from around the time the version changed,
+            // and each note confirms one patch only
+            let note = notes.iter().filter(|n| n.patch && n.t > a.start - 86400 && n.t <= b.start + 86400 && !used.contains(&n.url.as_str())).last();
             if let Some(n) = note {
                 used.push(n.url.as_str());
             }
-            out.push(Change {
-                at: i,
-                kind: 1,
-                label,
-                text: format!("Game update {} \u{2192} {}.{check} {}", a.version_text(), b.version_text(), before_after(sel, i)),
-                url: note.map(|n| n.url.clone()).unwrap_or_default(),
-            });
+            out.push(Change { at: i, label: format!("Game update {}", b.version_text()), url: note.map(|n| n.url.clone()).unwrap_or_default() });
         } else if ka.is_empty() || kb.is_empty() {
             // no version on disk to compare: Steam's note alone says a patch came out
             if let Some(n) = notes.iter().filter(|n| n.patch && n.t > a.end() && n.t <= b.start).last() {
-                out.push(Change {
-                    at: i,
-                    kind: 3,
-                    label: "PATCH NOTES".into(),
-                    text: format!("Steam patch notes posted between sessions: \u{201c}{}\u{201d}. {}", n.title, before_after(sel, i)),
-                    url: n.url.clone(),
-                });
+                out.push(Change { at: i, label: "Steam patch notes posted".into(), url: n.url.clone() });
             }
         }
         if !a.driver.is_empty() && !b.driver.is_empty() && a.driver != b.driver {
-            out.push(Change { at: i, kind: 0, label: format!("DRIVER {}", b.driver),
-                              text: format!("Driver {} \u{2192} {}. {}", a.driver, b.driver, before_after(sel, i)), url: String::new() });
+            out.push(Change { at: i, label: format!("New driver {}", b.driver), url: String::new() });
         }
         if !a.os.is_empty() && !b.os.is_empty() && a.os != b.os {
-            out.push(Change { at: i, kind: 2, label: "WINDOWS".into(),
-                              text: format!("Windows update {} \u{2192} {}. {}", a.os, b.os, before_after(sel, i)), url: String::new() });
+            out.push(Change { at: i, label: "Windows update".into(), url: String::new() });
         }
     }
     out
 }
 
-fn change_rgb(kind: u8) -> u32 {
-    match kind {
-        0 => C_CHANGE,
-        1 | 3 => C_PATCH,
-        _ => C_WIN,
-    }
-}
 
-/// One button on the History strip: a year, a month, a week or a day.
-struct Item {
-    top: String,
-    big: String,
-    name: String,
-    title: String,
+/// One point on the History chart: a day, or a month (which opens on a click).
+struct Bucket {
+    label: String,
     days: Vec<usize>, // into history::Days::days
-    open: Option<(u8, i32, u32)>, // a level to open on one click (years and months)
-    panel: Panel,
+    month: Option<(i32, u32)>,
 }
 
-enum Panel {
-    Buckets(Vec<(String, Vec<usize>)>), // one point per bucket of days
-    Sessions(usize),                    // one day, its sessions minute by minute
-    Heat,                               // every day, as squares
-}
-
-const HEAT_FPS: [u32; 5] = [0x3A1712, 0x7A2E14, 0xB7791F, 0x9DB82A, 0xC6F432];
-const HEAT_HOURS: [u32; 5] = [0x0F2738, 0x15435F, 0x1F6E96, 0x33A3D6, 0x7DD3FC];
-
-fn hist_items(dd: &history::Days, v: &history::View) -> (Vec<Item>, Item) {
+/// The chart's points for the stretch in view.
+fn hist_buckets(dd: &history::Days, v: &history::View) -> Vec<Bucket> {
     let days = &dd.days;
     let mon = history::MONTHS;
     let of = |f: &dyn Fn(&history::Day) -> bool| -> Vec<usize> { (0..days.len()).filter(|&i| f(&days[i])).collect() };
-    let (y, m) = (v.year, v.month);
     // nothing past today
-    let (ty, tm, td, _, _, _) = history::local(history::unix_now());
-    let last_month = if y == ty { tm } else { 12 };
-    let mut items = Vec::new();
-    let overview;
+    let (ty, tm, _, _, _, _) = history::local(history::unix_now());
     match v.level {
+        // every month from the first played to the last
         0 => {
-            let (y0, y1) = (days.first().map_or(y, |d| d.y), days.last().map_or(y, |d| d.y));
-            for yy in y0..=y1 {
-                let ds = of(&|d| d.y == yy);
-                let era = ds.last().map(|&i| dd.eras.get(days[i].era).map(|e| e.gpu.clone()).unwrap_or_default()).unwrap_or_default();
-                let b = (1..=12u32).map(|mm| (mon[mm as usize - 1].to_string(), of(&|d| d.y == yy && d.m == mm))).collect();
-                items.push(Item { top: if era.is_empty() { "YEAR".into() } else { era.to_uppercase() }, big: yy.to_string(), name: yy.to_string(),
-                                  title: format!("{yy} \u{b7} ONE POINT PER MONTH"), days: ds, open: Some((1, yy, 1)), panel: Panel::Buckets(b) });
-            }
-            overview = Item { top: String::new(), big: String::new(), name: "all time".into(),
-                              title: format!("ALL TIME \u{b7} EVERY DAY YOU PLAYED{}", if v.heat_hours { ", BY HOURS" } else { ", REAL FPS AGAINST ITS GPU'S AVERAGE" }),
-                              days: (0..days.len()).collect(), open: None, panel: Panel::Heat };
+            let (Some(a), Some(b)) = (days.first(), days.last()) else { return Vec::new() };
+            let (t0, t1) = (a.y * 12 + a.m as i32 - 1, b.y * 12 + b.m as i32 - 1);
+            (t0..=t1).map(|t| {
+                let (y, m) = (t.div_euclid(12), t.rem_euclid(12) as u32 + 1);
+                let label = if m == 1 || t == t0 { format!("{} {y}", mon[m as usize - 1]) } else { mon[m as usize - 1].to_string() };
+                Bucket { label, days: of(&|d| d.y == y && d.m == m), month: Some((y, m)) }
+            }).collect()
         }
+        // a year's months
         1 => {
-            for mm in 1..=last_month {
-                let ds = of(&|d| d.y == y && d.m == mm);
-                let b = ds.iter().map(|&i| (days[i].d.to_string(), vec![i])).collect();
-                items.push(Item { top: y.to_string(), big: mon[mm as usize - 1].into(), name: format!("{} {y}", mon[mm as usize - 1]),
-                                  title: format!("{} {y} \u{b7} ONE POINT PER DAY PLAYED", mon[mm as usize - 1].to_uppercase()), days: ds,
-                                  open: Some((3, y, mm)), panel: Panel::Buckets(b) });
-            }
-            let b = (1..=12u32).map(|mm| (mon[mm as usize - 1].to_string(), of(&|d| d.y == y && d.m == mm))).collect();
-            overview = Item { top: String::new(), big: String::new(), name: y.to_string(), title: format!("{y} \u{b7} ONE POINT PER MONTH"),
-                              days: of(&|d| d.y == y), open: None, panel: Panel::Buckets(b) };
+            let last = if v.year == ty { tm } else { 12 };
+            (1..=last).map(|m| Bucket { label: mon[m as usize - 1].into(), days: of(&|d| d.y == v.year && d.m == m), month: Some((v.year, m)) }).collect()
         }
+        // a week's seven days
         2 => {
-            let last = if y == ty { history::week_of(ty, tm, td) } else { history::week_of(y, 12, 31) };
-            let jan1 = (history::weekday(y, 1, 1) + 6) % 7; // Monday = 0
-            let start_of = |w: u32| -> (u32, u32) {
-                // the week's first day in this year
-                let mut doy = (w * 7).saturating_sub(jan1);
-                let mut mm = 1;
-                while mm < 12 && doy >= history::month_len(y, mm) {
-                    doy -= history::month_len(y, mm);
-                    mm += 1;
-                }
-                (mm, doy + 1)
-            };
-            let mut wb = Vec::new();
-            for w in 0..=last {
-                let ds = of(&|d| d.y == y && history::week_of(d.y, d.m, d.d) == w);
-                let (mm, d0) = start_of(w);
-                let b = (0..7u32).map(|k| {
-                    let doy = (w * 7 + k) as i64 - jan1 as i64;
-                    let hit: Vec<usize> = ds.iter().copied().filter(|&i| history::day_of_year(y, days[i].m, days[i].d) as i64 == doy).collect();
-                    (history::DAYS[((k + 1) % 7) as usize].to_string(), hit)
-                }).collect();
-                wb.push((if w % 4 == 0 { format!("W{}", w + 1) } else { String::new() }, ds.clone()));
-                items.push(Item { top: format!("WEEK {}", w + 1), big: format!("{d0} {}", mon[mm as usize - 1]),
-                                  name: format!("Week of {d0} {}", mon[mm as usize - 1]),
-                                  title: format!("WEEK OF {d0} {} {y} \u{b7} EACH DAY", mon[mm as usize - 1].to_uppercase()), days: ds, open: None,
-                                  panel: Panel::Buckets(b) });
-            }
-            overview = Item { top: String::new(), big: String::new(), name: y.to_string(), title: format!("{y} \u{b7} ONE POINT PER WEEK"),
-                              days: of(&|d| d.y == y), open: None, panel: Panel::Buckets(wb) };
+            let (y, m, d) = v.wk;
+            let n0 = history::day_num(y, m, d);
+            (0..7).map(|k| {
+                let (yy, mm, dd2) = history::date_of(n0 + k);
+                Bucket { label: format!("{} {dd2}", history::DAYS[((k + 1) % 7) as usize]), days: of(&|x| (x.y, x.m, x.d) == (yy, mm, dd2)), month: None }
+            }).collect()
         }
-        _ => {
-            let ds = of(&|d| d.y == y && d.m == m);
-            for &i in &ds {
-                let d = &days[i];
-                items.push(Item { top: history::DAYS[d.wd as usize % 7].to_uppercase(), big: d.d.to_string(),
-                                  name: format!("{} {} {}", history::DAYS[d.wd as usize % 7], d.d, mon[m as usize - 1]),
-                                  title: format!("{} {} {} {y} \u{b7} EACH SESSION, MINUTE BY MINUTE", history::DAYS[d.wd as usize % 7].to_uppercase(), d.d,
-                                                 mon[m as usize - 1].to_uppercase()),
-                                  days: vec![i], open: None, panel: Panel::Sessions(i) });
-            }
-            let b = ds.iter().map(|&i| (days[i].d.to_string(), vec![i])).collect();
-            overview = Item { top: String::new(), big: String::new(), name: format!("{} {y}", mon[m as usize - 1]),
-                              title: format!("{} {y} \u{b7} ONE POINT PER DAY PLAYED", mon[m as usize - 1].to_uppercase()), days: ds, open: None,
-                              panel: Panel::Buckets(b) };
-        }
+        // a month's days played
+        _ => of(&|d| d.y == v.year && d.m == v.month).into_iter().map(|i| Bucket { label: days[i].d.to_string(), days: vec![i], month: None }).collect(),
     }
-    (items, overview)
 }
 
-/// The strip's pages run back from the newest, so the last page is always
-/// full and the first may be short. Which items a page holds:
-fn page_span(len: usize, per: usize, page: usize) -> (usize, usize) {
-    let pages = ((len + per - 1) / per).max(1);
-    let end = len.saturating_sub((pages - 1 - page.min(pages - 1)) * per);
-    (end.saturating_sub(per), end)
-}
-/// The page and place on it of item i.
-fn page_of(len: usize, per: usize, i: usize) -> (usize, usize) {
-    let pages = ((len + per - 1) / per).max(1);
-    let from_end = len - 1 - i.min(len.saturating_sub(1));
-    let page = pages - 1 - from_end / per;
-    (page, i - page_span(len, per, page).0)
-}
-
-/// How many strip buttons fit on a page at this level.
-fn strip_per(level: u8) -> usize {
-    if level == 2 { 13 } else { 14 }
-}
-
-/// The view that suits a game's record: days for a few weeks, months for a
-/// year, the heatmap beyond.
+/// The view a game opens on: the latest month played.
 fn hist_fit(v: &mut history::View, dd: &history::Days) {
-    let (Some(a), Some(b)) = (dd.days.first(), dd.days.last()) else { return };
-    let span = (b.y - a.y) * 12 + b.m as i32 - a.m as i32;
+    let Some(b) = dd.days.last() else { return };
+    v.level = 3;
     v.year = b.y;
     v.month = b.m;
-    v.level = if span == 0 { 3 } else if b.y == a.y || span < 12 { if span <= 1 { 3 } else { 1 } } else { 0 };
+    v.wk = history::monday_of(b.y, b.m, b.d);
     v.sel = None;
-    v.spage = None;
-    v.anim = None;
-    v.cal = None;
     v.page = 0;
 }
 
 fn sum_of(dd: &history::Days, ds: &[usize]) -> history::Sum {
     history::merge(ds.iter().map(|&i| &dd.days[i].sum))
 }
-
-/// One point per bucket of days, the lines broken where nothing was played.
-/// `ox` slides the panel; only what falls between lo and hi is drawn.
-fn draw_buckets(p: &mut P, dd: &history::Days, b: &[(String, Vec<usize>)], gx: f64, gy: f64, gw: f64, gh: f64, top: f32, ox: f64, lo: f64, hi: f64) {
-    let n = b.len().max(1);
-    let step = gw / n as f64;
-    let cx = |i: usize| gx + ox + step * (i as f64 + 0.5);
-    let yv = |v: f32| gy + gh - (v.min(top) / top) as f64 * gh;
-    let inside = |x: f64| x >= lo && x <= hi;
-    // graphics-card eras: shade the newer one and mark where it starts
-    let mut prev: Option<usize> = None;
-    for (i, (_, ds)) in b.iter().enumerate() {
-        let (first, e) = (ds.first().map(|&k| dd.days[k].era), ds.last().map(|&k| dd.days[k].era));
-        // a new card from here: since the bucket before, or within this one
-        let from = match (prev, first, e) {
-            (Some(a), Some(f), _) if f != a => Some(a),
-            (_, Some(f), Some(l)) if f != l => Some(f),
-            _ => None,
-        };
-        if let (Some(_), Some(e2)) = (from, e) {
-            {
-                let x = gx + ox + step * i as f64;
-                let (x0, x1) = (x.max(lo), (gx + ox + gw).min(hi));
-                if x1 > x0 {
-                    p.fill_a(x0, gy, x1 - x0, gh, lime(), 0.05);
-                }
-                if inside(x) {
-                    p.fill(x, gy, 1.0, gh, 0x6E8A1E);
-                    let t = format!("NEW GPU \u{b7} {}", dd.eras.get(e2).map(|e| e.gpu.to_uppercase()).unwrap_or_default());
-                    let tw = p.width(&t, Face::Bold, 9.5) + 10.0;
-                    if x + tw < hi {
-                        p.text(x + 5.0, gy + 2.0, tw, 14.0, &t, Face::Bold, 9.5, lime(), LEFT);
-                    }
-                }
-            }
-        }
-        if e.is_some() {
-            prev = e;
-        }
-    }
-    // the lines
-    let mut seg: Vec<(Vec<(f64, f64)>, Vec<(f64, f64)>, Vec<(f64, f64)>)> = Vec::new();
-    let mut open = false;
-    for (i, (_, ds)) in b.iter().enumerate() {
-        let s = sum_of(dd, ds);
-        if ds.is_empty() || !s.real.is_finite() {
-            open = false;
-            continue;
-        }
-        if !open {
-            seg.push((Vec::new(), Vec::new(), Vec::new()));
-            open = true;
-        }
-        let x = cx(i);
-        if !inside(x) {
-            continue;
-        }
-        let l = seg.last_mut().unwrap();
-        if s.shown.is_finite() { l.0.push((x, yv(s.shown))); }
-        l.1.push((x, yv(s.real)));
-        if s.low1.is_finite() { l.2.push((x, yv(s.low1))); }
-        if n <= 40 {
-            p.fill(x - 2.5, yv(s.real) - 2.5, 5.0, 5.0, C_REAL);
-        }
-    }
-    for (sh, re, lw) in &seg {
-        p.line(sh, 1.5, C_SHOWN, 0.9);
-        p.line(re, 2.0, C_REAL, 1.0);
-        p.dashed(lw, 1.3, C_LOW);
-    }
-    // dates, thinned so they never meet
-    let mut last_end = f64::MIN;
-    for (i, (label, _)) in b.iter().enumerate() {
-        if label.is_empty() {
-            continue;
-        }
-        let lw = p.width(label, Face::Semi, 10.5) + 8.0;
-        let x = cx(i);
-        if x - lw / 2.0 < last_end + 6.0 || x - lw / 2.0 < lo || x + lw / 2.0 > hi {
-            continue;
-        }
-        p.text(x - lw / 2.0, gy + gh + 6.0, lw, 14.0, label, Face::Semi, 10.5, MUTED, CENTRE);
-        last_end = x + lw / 2.0;
-    }
-}
-
-/// One day: its sessions side by side, minute by minute, with what changed
-/// before each marked.
-fn draw_day(p: &mut P, ss: &[history::Sess], dd: &history::Days, di: usize, chg: &[Change], gx: f64, gy: f64, gw: f64, gh: f64, top: f32,
-            ox: f64, lo: f64, hi: f64) {
-    let day = &dd.days[di];
-    let total: usize = day.sess.iter().map(|&i| ss[i].minutes()).sum::<usize>().max(1);
-    let gap = 14.0;
-    let px = (gw - gap * (day.sess.len() as f64 - 1.0)) / total as f64;
-    let yv = |v: f32| gy + gh - (v.min(top) / top) as f64 * gh;
-    let mut x0 = gx + ox;
-    for (k, &si) in day.sess.iter().enumerate() {
-        let s = &ss[si];
-        let w = s.minutes() as f64 * px;
-        // a whole-session line sits in the middle of its stretch
-        let px = if s.whole() { w } else { px };
-        let (a, b) = (x0.max(lo), (x0 + w).min(hi));
-        if k % 2 == 0 && b > a {
-            p.fill_a(a, gy, b - a, gh, lime(), 0.04);
-        }
-        let series = |f: fn(&history::Minute) -> f32| -> Vec<(f64, f64)> {
-            s.mins.iter().enumerate().filter(|(_, m)| f(m).is_finite())
-                .map(|(j, m)| (x0 + (j as f64 + 0.5) * px, yv(f(m)))).filter(|(x, _)| *x >= lo && *x <= hi).collect()
-        };
-        let (sh, re, lw) = (series(|m| m.shown), series(|m| m.real), series(|m| m.low1));
-        p.line(&sh, 1.5, C_SHOWN, 0.9);
-        p.line(&re, 2.0, C_REAL, 1.0);
-        p.dashed(&lw, 1.3, C_LOW);
-        if s.mins.len() == 1 {
-            for (pts, rgb) in [(&sh, C_SHOWN), (&re, C_REAL)] {
-                if let Some(&(x, y)) = pts.first() {
-                    p.fill(x - 2.0, y - 2.0, 4.0, 4.0, rgb);
-                }
-            }
-        }
-        let label = format!("{} \u{b7} {}", history::clock(s.start), history::played(s.sum().secs));
-        let lw2 = p.width(&label, Face::Semi, 10.5) + 8.0;
-        let mid = x0 + w / 2.0;
-        if mid - lw2 / 2.0 >= lo && mid + lw2 / 2.0 <= hi && lw2 < w + gap {
-            p.text(mid - lw2 / 2.0, gy + gh + 6.0, lw2, 14.0, &label, Face::Semi, 10.5, MUTED, CENTRE);
-        }
-        // what changed just before this session
-        let mut row = 0.0;
-        for c in chg.iter().filter(|c| c.at == si) {
-            if x0 >= lo && x0 <= hi {
-                let rgb = change_rgb(c.kind);
-                p.fill(x0, gy, 1.5, gh, rgb);
-                let tw = p.width(&c.label, Face::Bold, 10.0) + 10.0;
-                if x0 + tw < hi {
-                    p.fill(x0 + 3.0, gy + 2.0 + row, tw, 15.0, 0x10161C);
-                    p.text(x0 + 8.0, gy + 2.0 + row, tw, 15.0, &c.label, Face::Bold, 10.0, rgb, LEFT);
-                }
-                row += 17.0;
-            }
-        }
-        x0 += w + gap;
-    }
-}
-
-/// Every day played, one square each: a row of weeks per year, Monday at the top.
-fn draw_heat(p: &mut P, dd: &history::Days, heat_hours: bool, x: f64, y: f64, w: f64) {
-    let days = &dd.days;
-    let (Some(f), Some(l)) = (days.first(), days.last()) else { return };
-    let y1 = l.y;
-    let y0 = f.y.max(y1 - 5); // the latest six years; older ones from the year buttons
-    let ramp = if heat_hours { HEAT_HOURS } else { HEAT_FPS };
-    let colw = (w - 20.0) / 2.0;
-    for (k, yy) in (y0..=y1).enumerate() {
-        let bx = x + (k % 2) as f64 * (colw + 20.0);
-        let by = y + (k / 2) as f64 * 80.0;
-        let ys: Vec<&history::Day> = days.iter().filter(|d| d.y == yy).collect();
-        let hours = ys.iter().map(|d| d.sum.secs).sum::<f32>() / 3600.0;
-        p.text(bx, by, 50.0, 18.0, &yy.to_string(), Face::Bold, 14.0, TEXT, LEFT);
-        p.text(bx, by + 18.0, 50.0, 14.0, &format!("{hours:.0} h"), Face::Medium, 10.5, FAINT, LEFT);
-        let pad = (history::weekday(yy, 1, 1) + 6) % 7;
-        let n = if history::month_len(yy, 2) == 29 { 366 } else { 365 };
-        let gx = bx + 50.0;
-        for doy in 0..n {
-            let c = (pad + doy) / 7;
-            let r = (pad + doy) % 7;
-            p.fill(gx + c as f64 * 10.0, by + r as f64 * 10.0, 9.0, 9.0, 0x10151B);
-        }
-        for d in ys {
-            let doy = history::day_of_year(d.y, d.m, d.d);
-            let (c, r) = ((pad + doy) / 7, (pad + doy) % 7);
-            let lv = if heat_hours {
-                (d.sum.secs / 2700.0).floor().clamp(0.0, 4.0) as usize
-            } else {
-                let avg = dd.eras.get(d.era).map(|e| e.real).unwrap_or(f32::NAN);
-                if d.sum.real.is_finite() && avg.is_finite() && avg > 0.0 {
-                    ((d.sum.real / avg - 1.0) / 0.05 + 2.0).round().clamp(0.0, 4.0) as usize
-                } else {
-                    2
-                }
-            };
-            let (cx, cy) = (gx + c as f64 * 10.0, by + r as f64 * 10.0);
-            p.fill(cx, cy, 9.0, 9.0, ramp[lv]);
-            p.hit(cx, cy, 10.0, 10.0, Act::HistDay(d.y, d.m, d.d));
-        }
-    }
-}
-
-
-/// The calendar under GO TO DATE: days played lit, a click opens one.
-fn hist_cal(p: &mut P, dd: &history::Days, v: &history::View, right: f64, ry: f64) {
-    let mon = history::MONTHS;
-    if let Some((cyr, cmo)) = v.cal {
-        let (w, h) = (300.0, 268.0);
-        let (px0, py0) = (right - w, ry + 28.0);
-        p.fill(px0 - 4.0, py0 - 4.0, w + 8.0, h + 8.0, 0x000000);
-        p.fill(px0, py0, w, h, 0x0E1319);
-        p.border(px0, py0, w, h, LINE2);
-        p.hit(px0, py0, w, h, Act::Noop);
-        p.button(px0 + 10.0, py0 + 10.0, 28.0, 24.0, "\u{2039}", false, 14.0, Act::HistCal(-1));
-        p.button(px0 + w - 38.0, py0 + 10.0, 28.0, 24.0, "\u{203a}", false, 14.0, Act::HistCal(1));
-        p.text(px0, py0 + 10.0, w, 24.0, &format!("{} {cyr}", mon[cmo as usize - 1]), Face::Bold, 14.0, TEXT, CENTRE);
-        let cw2 = (w - 20.0) / 7.0;
-        for (k, l) in ["M", "T", "W", "T", "F", "S", "S"].iter().enumerate() {
-            p.text(px0 + 10.0 + k as f64 * cw2, py0 + 42.0, cw2, 16.0, l, Face::Semi, 10.0, FAINT, CENTRE);
-        }
-        let pad = (history::weekday(cyr, cmo, 1) + 6) % 7;
-        for d in 1..=history::month_len(cyr, cmo) {
-            let k = pad + d - 1;
-            let (bx2, by2) = (px0 + 10.0 + (k % 7) as f64 * cw2, py0 + 62.0 + (k / 7) as f64 * 28.0);
-            let played = dd.days.iter().any(|x| (x.y, x.m, x.d) == (cyr, cmo, d));
-            if played {
-                p.fill(bx2 + 2.0, by2 + 1.0, cw2 - 4.0, 25.0, 0x121A0A);
-                p.border(bx2 + 2.0, by2 + 1.0, cw2 - 4.0, 25.0, lime());
-                p.hit(bx2 + 2.0, by2 + 1.0, cw2 - 4.0, 25.0, Act::HistDay(cyr, cmo, d));
-            }
-            p.text(bx2, by2 + 1.0, cw2, 25.0, &d.to_string(), if played { Face::Bold } else { Face::Medium }, 12.0, if played { TEXT } else { 0x3A444F }, CENTRE);
-        }
-        p.text(px0 + 12.0, py0 + h - 26.0, w - 24.0, 18.0, "Days you played are lit. Click one to open it.", Face::Medium, 11.0, FAINT, LEFT);
-    }
-}
-
 
 // ---- the Game profiles tab ---------------------------------------------------------------
 //
@@ -4009,112 +3872,161 @@ fn size_text(gb: Option<f64>) -> String {
 }
 
 
-fn games_list(p: &mut P, st: &Settings, games: &[crate::games::Game]) {
+/// The Games list's search, the row under the mouse (its key) and where
+/// each row sits on screen (for the hint under the mouse).
+static GAMES_SEARCH: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+static GAMES_HOVER: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+static GAMES_ROWS: std::sync::Mutex<Vec<(RECT, String)>> = std::sync::Mutex::new(Vec::new());
+
+/// The mouse moved on the Games tab: true when it's over a different row.
+fn games_hover_at(x: i32, y: i32) -> bool {
+    let now = GAMES_ROWS.lock().unwrap().iter().find(|(r, _)| x >= r.left && x < r.right && y >= r.top && y < r.bottom).map(|(_, k)| k.clone());
+    let mut g = GAMES_HOVER.lock().unwrap();
+    if *g != now {
+        *g = now;
+        return true;
+    }
+    false
+}
+
+fn games_list(p: &mut P, st: &Settings, games: &[crate::games::Game], ed: &Editing) {
     let (list, active, playing) = {
         let pr = settings::profiles().lock().unwrap();
         (pr.list.clone(), pr.active.clone(), pr.game.clone())
     };
-    p.text(32.0, 106.0, 760.0, 28.0,
-           "Games on this PC and games you've played. Click one for details, requirements and its profile.",
-           Face::Medium, 13.0, MUTED, LEFT);
-    // uninstalled games: checked by itself every half hour, or now
-    let busy = settings::scanning();
-    let lab = if busy { "CHECKING\u{2026}" } else { "CHECK FOR UNINSTALLED GAMES" };
-    let bw = p.width(lab, Face::Semi, 11.0) + 26.0;
-    p.button(1568.0 - bw, 106.0, bw, 28.0, lab, false, 11.0, if busy { Act::Nothing } else { Act::ProfRescan });
-    let back = settings::restored();
-    let note = match settings::last_scan() {
-        Some((t, _)) if !back.is_empty() => format!("Checked {} \u{b7} profile put back, still installed: {}", history::clock(t), back.join(", ")),
-        Some((t, r)) if r.is_empty() => format!("Checked {}: nothing uninstalled", history::clock(t)),
-        Some((t, r)) => format!("Checked {} \u{b7} uninstalled, profile taken off: {}", history::clock(t), r.join(", ")),
-        None => "Checked by itself every half hour".to_string(),
-    };
-    p.text(800.0, 106.0, 1568.0 - bw - 812.0, 28.0, &note, Face::Medium, 11.5, FAINT, RIGHT);
-    // your normal settings
-    // one slim row: what the Sensors, Look and Place tabs show (saving a
-    // game profile never changes them)
-    let (x, y, w) = (32.0, 142.0, 1536.0);
-    let ch = 64.0;
-    p.card(x, y, w, ch, CARD, lime());
-    let mh = mini_screen(p, x + 12.0, y + 10.0, 80.0, st, ("", 0));
-    let _ = mh;
-    let tx = x + 108.0;
-    p.text(tx, y + 12.0, 600.0, 16.0, "YOUR NORMAL SETTINGS", Face::Bold, 11.0, lime(), LEFT);
-    let line = "Every game without a profile, and any switched to normal settings";
-    p.text(tx, y + 30.0, 700.0, 22.0, line, Face::Bold, 14.0, TEXT, LEFT);
-    let chip_list = summary_chips(st);
-    let cw_: f64 = chip_list.iter().map(|c| p.width(c, Face::Semi, 11.5) + 18.0 + 6.0).sum();
-    let cx = (x + w - 16.0 - cw_).max(tx + p.width(line, Face::Bold, 14.0) + 24.0);
-    chips(p, cx, y + 20.0, x + w - 16.0, &chip_list);
+    let (x, w) = (32.0, 1536.0);
+    // one quiet line: how many, and what games without a profile use
+    let head = if games.is_empty() && crate::games::scanning() { "Looking for games\u{2026}".to_string() }
+        else { format!("{} game{} installed \u{b7} games without a profile use your normal settings", games.len(), if games.len() == 1 { "" } else { "s" }) };
+    p.text(x, 112.0, 900.0, 30.0, &head, Face::Medium, 13.5, MUTED, LEFT);
+    let hw = p.width(&head, Face::Medium, 13.5);
+    let link = "Edit normal settings \u{203a}";
+    let lw = p.width(link, Face::Semi, 13.0);
+    p.text(x + hw + 12.0, 112.0, lw + 4.0, 30.0, link, Face::Semi, 13.0, lime(), LEFT);
+    p.hit(x + hw + 6.0, 112.0, lw + 14.0, 30.0, Act::Tab(0));
+    // search and the menu
+    let mx = x + w - 44.0;
+    p.more_button(mx, 112.0, POP_GAMES);
+    let typing = matches!(ed, Editing::GamesSearch(_));
+    let q = match ed { Editing::GamesSearch(t) => t.clone(), _ => GAMES_SEARCH.lock().unwrap().clone() };
+    let (sx, sw) = (mx - 10.0 - 280.0, 280.0);
+    p.fill(sx, 112.0, sw, 30.0, if typing { 0x121A23 } else { 0x0E1319 });
+    p.border(sx, 112.0, sw, 30.0, if typing { lime() } else { LINE2 });
+    let qs = if typing { format!("{q}|") } else if q.is_empty() { "search games".into() } else { q.clone() };
+    p.text(sx + 10.0, 112.0, sw - 20.0, 30.0, &qs, Face::Medium, 12.0, if q.is_empty() && !typing { FAINT } else { TEXT }, LEFT);
+    p.hit(sx, 112.0, sw, 30.0, Act::EditGamesSearch);
+    let ql = q.trim().to_lowercase();
+    let shown: Vec<&crate::games::Game> = games.iter().filter(|g| ql.is_empty() || g.title.to_lowercase().contains(&ql)).collect();
 
-    // the games
-    let mut yy = y + ch + 24.0;
-    let head = if games.is_empty() && crate::games::scanning() { "LOOKING FOR GAMES\u{2026}".to_string() }
-        else { format!("GAMES \u{b7} {} \u{b7} {} WITH A PROFILE", games.len(), list.len()) };
-    p.text(32.0, yy, 800.0, 20.0, &head, Face::Bold, 13.5, TEXT, LEFT);
-    if !st.set_seen {
-        // once: what FrameLens reads to show a game's settings
-        let (bx, by, bw) = (1568.0 - 560.0, yy - 6.0, 560.0);
-        p.fill(bx, by, bw, 32.0, 0x101A10);
-        p.border(bx, by, bw, 32.0, 0x3A5A1A);
-        p.text(bx + 12.0, by, 30.0, 32.0, "NEW", Face::Bold, 10.5, lime(), LEFT);
-        p.text(bx + 46.0, by, bw - 210.0, 32.0, "Beta: FrameLens reads games' settings files: read only, never sent", Face::Medium, 11.5, TEXT, LEFT);
-        p.button(bx + bw - 150.0, by + 4.0, 70.0, 24.0, "MORE", false, 10.0, Act::SetMore);
-        p.button(bx + bw - 74.0, by + 4.0, 66.0, 24.0, "GOT IT", false, 10.0, Act::SetSeen);
-    }
-    yy += 30.0;
-    let cols: [(&str, f64); 6] = [("GAME", 92.0), ("RELEASED", 640.0), ("SIZE", 800.0), ("PLAYED", 910.0), ("LAST PLAYED", 1040.0), ("PROFILE", 1200.0)];
+    // the games: name, played, last played, profile
+    let mut yy = 164.0;
+    let cols: [(&str, f64); 4] = [("GAME", x + 16.0), ("PLAYED", x + 880.0), ("LAST PLAYED", x + 1090.0), ("PROFILE", x + 1340.0)];
     for (l, cx) in cols {
-        p.text(cx, yy, 200.0, 16.0, l, Face::Semi, 11.5, FAINT, LEFT);
+        p.text(cx, yy, 200.0, 16.0, l, Face::Semi, 11.0, FAINT, LEFT);
     }
-    yy += 22.0;
-    let rh = 62.0;
-    for g in games {
-        p.fill(32.0, yy, 1536.0, rh - 6.0, CARD_OFF);
-        p.border(32.0, yy, 1536.0, rh - 6.0, LINE2);
-        p.hit(32.0, yy, 1536.0, rh - 6.0, Act::GameOpen(g.key.clone()));
-        p.game_thumb(44.0, yy + 6.0, 32.0, 44.0, &g.key, &g.title, &[crate::art::Kind::Cover]);
-        p.text(92.0, yy + 7.0, 530.0, 22.0, &g.title, Face::Bold, 17.0, TEXT, LEFT);
-        let sub = [g.launcher.as_str(), g.version.as_str()].iter().filter(|s| !s.is_empty()).cloned().collect::<Vec<_>>().join(" \u{b7} ");
-        let sub = if sub.is_empty() { "Found while games ran".to_string() } else { sub };
-        p.text(92.0, yy + 29.0, 530.0, 18.0, &sub, Face::Medium, 13.0, FAINT, LEFT);
-        // what it ships: DLSS, FSR, XeSS (read from its folder)
-        let mut tx = 92.0 + p.width(&sub, Face::Medium, 13.0) + 12.0;
-        for (n, _) in game_tech(g) {
-            let w = p.width(&n.to_uppercase(), Face::Bold, 10.5) + 12.0;
-            if tx + w > 628.0 {
-                break;
-            }
-            p.border(tx, yy + 30.0, w, 16.0, crate::tech::colour(&n));
-            p.text(tx, yy + 30.0, w, 16.0, &n.to_uppercase(), Face::Bold, 10.5, crate::tech::colour(&n), CENTRE);
-            tx += w + 5.0;
+    yy += 24.0;
+    p.fill(x, yy, w, 1.0, LINE);
+    let rh = 54.0;
+    let hover = GAMES_HOVER.lock().unwrap().clone();
+    let mut rows: Vec<(RECT, String)> = Vec::new();
+    let mut hint: Option<(f64, &crate::games::Game)> = None;
+    if shown.is_empty() && !games.is_empty() {
+        p.text(x + 16.0, yy + 12.0, 600.0, 24.0, "No game matches", Face::Medium, 13.0, MUTED, LEFT);
+    }
+    for g in &shown {
+        let on = hover.as_deref() == Some(g.key.as_str());
+        if on {
+            p.fill(x, yy + 1.0, w, rh - 1.0, 0x121A23);
+            hint = Some((yy, g));
         }
-        let rel = crate::games::peek(&g.appid).map(|d| d.release.clone()).filter(|r| !r.is_empty())
-            .unwrap_or_else(|| "\u{2013}".into());
-        p.text(640.0, yy, 150.0, rh - 6.0, &rel, Face::Medium, 14.0, TEXT, LEFT);
-        p.text(800.0, yy, 100.0, rh - 6.0, &size_text(g.size_gb), Face::Mono, 14.0, TEXT, LEFT);
-        p.text(910.0, yy, 120.0, rh - 6.0, &if g.played > 0.0 { history::played(g.played) } else { "\u{2013}".into() }, Face::Mono, 14.0, TEXT, LEFT);
-        p.text(1040.0, yy, 150.0, rh - 6.0, &if g.last > 0 { history::ago(g.last) } else { "Not yet".into() }, Face::Medium, 14.0,
-               if g.last > 0 { TEXT } else { FAINT }, LEFT);
-        let pf = list.iter().find(|pf| pf.key == g.key);
-        let now = playing.as_deref() == Some(g.key.as_str());
-        let (t, c, ink) = match pf {
-            Some(pf) if pf.auto => (if now && active.as_deref() == Some(g.key.as_str()) { "GAME PROFILE \u{b7} ON" } else { "GAME PROFILE" }, 0x7EE787, INK),
-            Some(_) => ("NORMAL SETTINGS", 0x2A3441, TEXT),
-            None => ("NO PROFILE", 0x161D26, FAINT),
-        };
-        let tw = p.width(t, Face::Bold, 11.5) + 18.0;
-        p.fill(1200.0, yy + 17.0, tw, 22.0, c);
-        p.text(1200.0, yy + 17.0, tw, 22.0, t, Face::Bold, 11.5, ink, CENTRE);
+        p.hit(x, yy, w, rh, Act::GameOpen(g.key.clone()));
+        rows.push((RECT { left: p.s(x), top: p.s(yy), right: p.s(x + w), bottom: p.s(yy + rh) }, g.key.clone()));
+        let now = playing.as_deref().map_or(false, |k| k == g.key || g.exes.iter().any(|e| e == k));
+        p.text(x + 16.0, yy, 820.0, rh, &g.title, Face::Semi, 16.0, TEXT, LEFT);
         if now {
-            p.text(1200.0 + tw + 10.0, yy + 17.0, 120.0, 22.0, "PLAYING NOW", Face::Bold, 11.5, C_OK, LEFT);
+            let tw = p.width(&g.title, Face::Semi, 16.0);
+            p.dot(x + 30.0 + tw, yy + rh / 2.0, 3.5, C_OK);
+            p.text(x + 38.0 + tw, yy, 140.0, rh, "RUNNING NOW", Face::Bold, 11.0, C_OK, LEFT);
         }
-        p.text(1500.0, yy, 56.0, rh - 6.0, "OPEN \u{203a}", Face::Semi, 13.0, lime(), RIGHT);
+        p.text(x + 880.0, yy, 180.0, rh, &if g.played > 0.0 { history::played(g.played) } else { "\u{2013}".into() }, Face::Medium, 14.5, TEXT, LEFT);
+        p.text(x + 1090.0, yy, 220.0, rh, &if g.last > 0 { history::ago(g.last) } else { "Not yet".into() }, Face::Medium, 14.5,
+               if g.last > 0 { TEXT } else { FAINT }, LEFT);
+        // only a game with a profile shows anything here
+        if let Some(pf) = list.iter().find(|pf| pf.key == g.key) {
+            let (t, c, ink) = if pf.auto {
+                (if now && active.as_deref() == Some(g.key.as_str()) { "PROFILE \u{b7} ON" } else { "PROFILE" }, lime(), INK)
+            } else {
+                ("PROFILE \u{b7} OFF", 0x2A3441, TEXT)
+            };
+            let tw = p.width(t, Face::Bold, 11.0) + 16.0;
+            p.fill(x + 1340.0, yy + (rh - 22.0) / 2.0, tw, 22.0, c);
+            p.text(x + 1340.0, yy + (rh - 22.0) / 2.0, tw, 22.0, t, Face::Bold, 11.0, ink, CENTRE);
+        }
+        p.text(x + w - 30.0, yy, 16.0, rh, "\u{203a}", Face::Medium, 16.0, if on { TEXT } else { FAINT }, CENTRE);
+        p.fill(x, yy + rh, w, 1.0, LINE3);
         yy += rh;
     }
-    p.maxy = p.maxy.max(yy + 10.0);
-}
+    *GAMES_ROWS.lock().unwrap() = rows;
+    p.text(x, yy + 14.0, 800.0, 18.0, "Click a game for its details, requirements, tech and profile", Face::Medium, 11.5, FAINT, LEFT);
+    p.maxy = p.maxy.max(yy + 50.0);
 
+    // under the mouse: where it's from and what it ships
+    if let Some((ry, g)) = hint {
+        let mut bits: Vec<String> = Vec::new();
+        if !g.launcher.is_empty() { bits.push(g.launcher.clone()); } else { bits.push("Found while games ran".into()); }
+        if !g.version.is_empty() { bits.push(g.version.clone()); }
+        if g.size_gb.is_some() { bits.push(size_text(g.size_gb)); }
+        if let Some(r) = crate::games::peek(&g.appid).map(|d| d.release.clone()).filter(|r| !r.is_empty()) { bits.push(format!("released {r}")); }
+        let tech: Vec<String> = game_tech(g).into_iter().map(|(n, _)| n).collect();
+        let t = bits.join(" \u{b7} ");
+        let tw = p.width(&t, Face::Medium, 12.0);
+        let techw: f64 = tech.iter().map(|n| p.width(&n.to_uppercase(), Face::Bold, 10.5) + 18.0).sum();
+        let hx = x + 16.0 + p.width(&g.title, Face::Semi, 16.0).min(560.0) + if playing.as_deref().map_or(false, |k| k == g.key) { 150.0 } else { 24.0 };
+        let hwid = tw + techw + 28.0;
+        p.fill(hx - 2.0, ry + 11.0, hwid + 4.0, 34.0, 0x000000);
+        p.fill(hx, ry + 13.0, hwid, 30.0, 0x141C25);
+        p.border(hx, ry + 13.0, hwid, 30.0, 0x2E3A48);
+        p.text(hx + 12.0, ry + 13.0, tw + 4.0, 30.0, &t, Face::Medium, 12.0, 0xC9D1D9, LEFT);
+        let mut tx = hx + 20.0 + tw;
+        for n in tech {
+            let lab = n.to_uppercase();
+            let w2 = p.width(&lab, Face::Bold, 10.5) + 12.0;
+            p.border(tx, ry + 20.0, w2, 16.0, crate::tech::colour(&n));
+            p.text(tx, ry + 20.0, w2, 16.0, &lab, Face::Bold, 10.5, crate::tech::colour(&n), CENTRE);
+            tx += w2 + 6.0;
+        }
+    }
+
+    // once: what FrameLens reads to show a game's settings
+    if !st.set_seen {
+        let (bw, bh) = (470.0, 92.0);
+        let (bx, by) = (x + w - bw, 900.0 - bh);
+        p.fill(bx - 3.0, by - 3.0, bw + 6.0, bh + 6.0, 0x000000);
+        p.fill(bx, by, bw, bh, 0x141C25);
+        p.border(bx, by, bw, bh, 0x3A5A1A);
+        p.hit(bx, by, bw, bh, Act::Noop);
+        p.text(bx + 16.0, by + 10.0, 60.0, 20.0, "NEW", Face::Bold, 10.5, lime(), LEFT);
+        p.text(bx + 16.0, by + 30.0, bw - 32.0, 20.0, "Beta: FrameLens reads games' settings files: read only, never sent.", Face::Medium, 12.0, TEXT, LEFT);
+        p.button(bx + bw - 166.0, by + bh - 34.0, 70.0, 24.0, "MORE", false, 10.0, Act::SetMore);
+        p.button(bx + bw - 88.0, by + bh - 34.0, 72.0, 24.0, "GOT IT", true, 10.0, Act::SetSeen);
+    }
+
+    if popup_is(POP_GAMES) {
+        let busy = settings::scanning();
+        let back = settings::restored();
+        let note = match settings::last_scan() {
+            Some((t, _)) if !back.is_empty() => format!("Checked {}: profile put back for {}", history::clock(t), back.join(", ")),
+            Some((t, r)) if r.is_empty() => format!("Checked {}: nothing uninstalled", history::clock(t)),
+            Some((t, r)) => format!("Checked {}: profile taken off {}", history::clock(t), r.join(", ")),
+            None => "Checked by itself every half hour".to_string(),
+        };
+        let items: Vec<(String, Act, u32)> = vec![
+            (if busy { "Checking\u{2026}".into() } else { "Check for uninstalled games".into() }, if busy { Act::Noop } else { Act::ProfRescan }, TEXT),
+            (note, Act::Noop, FAINT),
+        ];
+        p.menu(mx + 44.0, 146.0, &items);
+    }
+}
 
 /// What a game ships (upscalers, frame generation) and whether it's been seen
 /// with Reflex on. Read from its folder in the background; empty until then.
@@ -4349,19 +4261,6 @@ fn settings_rows(um: Option<&crate::upmode::UpMode>) -> Vec<(&'static str, Strin
     if let Some(b) = u.rt { v.push(("Ray tracing", onoff(b))); }
     if let Some(b) = u.pt { if b { v.push(("Path tracing", "On".into())); } }
     if let Some(b) = u.rr { v.push(("Ray Recon.", onoff(b))); }
-    v
-}
-
-/// What changed between two sessions' hardware: "NEW GPU", "NEW DRIVER"...
-fn hw_diff(older: &history::Sess, newer: &history::Sess) -> Vec<String> {
-    let mut v = Vec::new();
-    let differs = |a: &str, b: &str| !a.is_empty() && !b.is_empty() && a != b;
-    if differs(&older.gpu, &newer.gpu) { v.push("NEW GPU".to_string()); }
-    if differs(&older.cpu, &newer.cpu) { v.push("NEW CPU".to_string()); }
-    if differs(&older.ram, &newer.ram) { v.push("RAM CHANGED".to_string()); }
-    if differs(&older.driver, &newer.driver) { v.push("NEW DRIVER".to_string()); }
-    let os = |s: &str| s.split(['.', ' ']).next().unwrap_or("").to_string();
-    if differs(&os(&older.os), &os(&newer.os)) { v.push("WINDOWS UPDATE".to_string()); }
     v
 }
 
@@ -4606,11 +4505,6 @@ fn run_name(r: &crate::bench::Run) -> String {
     if r.label.is_empty() { when } else { format!("{} \u{b7} {}", r.label, when) }
 }
 
-/// Benchmark layout: the compare chart's width (the averages column, 20%
-/// narrower than before, takes the rest) and where the runs list starts (it's
-/// a fifth of the tab).
-const BENCH_CW: f64 = 887.0;
-const BENCH_RUNS_Y: f64 = 923.0 - 29.0 - 4.0 * 32.0;
 /// The first run shown in the runs list (it scrolls).
 static BENCH_RUN_FIRST: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 /// The benchmark chart is open over the whole settings window.
@@ -4830,64 +4724,51 @@ fn bench_games_cached(games: &[(String, String, usize, i64)]) -> Vec<(String, St
 
 fn bench_list(p: &mut P, games: &[(String, String, usize, i64)], key: Option<&str>, np: &Now, ed: &Editing) {
     let (x, y, w, h) = (32.0, 116.0, 300.0, 804.0);
-    p.fill(x, y, w, h, 0x0B0F14);
-    p.border(x, y, w, h, LINE);
-    p.text(x + 14.0, y + 10.0, 260.0, 16.0, &format!("BENCHMARKED GAMES \u{b7} {}", games.len()), Face::Semi, 10.5, FAINT, LEFT);
+    p.text(x, y, 220.0, 16.0, &format!("BENCHMARKED GAMES \u{b7} {}", games.len()), Face::Semi, 10.5, FAINT, LEFT);
+    let bw = p.width("BEST FPS", Face::Semi, 10.5);
+    p.text(x + w - 18.0 - bw, y, bw + 4.0, 16.0, "BEST FPS", Face::Semi, 10.5, FAINT, LEFT);
     // search
     let typing = matches!(ed, Editing::BenchSearch(_));
     let q = match ed { Editing::BenchSearch(t) => t.clone(), _ => BENCH_SEARCH.lock().unwrap().clone() };
-    p.fill(x + 12.0, y + 34.0, w - 24.0, 26.0, if typing { 0x121A23 } else { 0x0E1319 });
-    p.border(x + 12.0, y + 34.0, w - 24.0, 26.0, if typing { lime() } else { LINE2 });
+    p.fill(x, y + 24.0, w, 30.0, if typing { 0x121A23 } else { 0x0E1319 });
+    p.border(x, y + 24.0, w, 30.0, if typing { lime() } else { LINE2 });
     let shown = if typing { format!("{q}|") } else if q.is_empty() { "search games".into() } else { q.clone() };
-    p.text(x + 20.0, y + 34.0, w - 40.0, 26.0, &shown, Face::Medium, 12.0, if q.is_empty() && !typing { FAINT } else { TEXT }, LEFT);
-    p.hit(x + 12.0, y + 34.0, w - 24.0, 26.0, Act::EditBenchSearch);
+    p.text(x + 10.0, y + 24.0, w - 20.0, 30.0, &shown, Face::Medium, 12.0, if q.is_empty() && !typing { FAINT } else { TEXT }, LEFT);
+    p.hit(x, y + 24.0, w, 30.0, Act::EditBenchSearch);
     let ql = q.to_lowercase();
     let all = bench_games_cached(games);
     let list: Vec<&(String, String, usize, i64, f32)> = all.iter().filter(|g| ql.is_empty() || g.1.to_lowercase().contains(&ql)).collect();
-    let row_h = 70.0;
-    let top = y + 70.0;
-    let rows = ((h - 70.0 - 62.0) / row_h).floor() as usize;
+    let row_h: f64 = 46.0;
+    let top = y + 62.0;
+    let rows = ((h - 62.0 - 40.0) / row_h).floor() as usize;
     let first = BENCH_LIST_FIRST.load(std::sync::atomic::Ordering::Relaxed).min(list.len().saturating_sub(rows));
     BENCH_LIST_FIRST.store(first, std::sync::atomic::Ordering::Relaxed);
-    for (i, (k, t, n, last, best)) in list.iter().skip(first).take(rows).map(|g| (&g.0, &g.1, g.2, g.3, g.4)).enumerate() {
+    for (i, (k, t, best)) in list.iter().skip(first).take(rows).map(|g| (&g.0, &g.1, g.4)).enumerate() {
         let ry = top + i as f64 * row_h;
-        let on = Some(k.as_str()) == key;
-        p.fill(x + 1.0, ry, w - 2.0, 1.0, LINE3);
-        if on {
-            p.fill(x + 1.0, ry + 1.0, w - 2.0, row_h - 1.0, 0x121A23);
-            p.fill(x + 1.0, ry + 1.0, 3.0, row_h - 1.0, lime());
+        if Some(k.as_str()) == key {
+            p.fill(x, ry, w - 8.0, row_h, 0x121A23);
+            p.fill(x, ry, 3.0, row_h, lime());
         }
-        p.game_thumb(x + 14.0, ry + 8.0, 36.0, 54.0, k, t, &[crate::art::Kind::Cover]);
-        p.text(x + 62.0, ry + 8.0, w - 84.0, 20.0, t, Face::Bold, 14.0, TEXT, LEFT);
-        p.text(x + 62.0, ry + 28.0, w - 84.0, 16.0, &format!("{n} run{} \u{b7} last {}", if n == 1 { "" } else { "s" }, {
-                   let a = history::ago(last);
-                   if a == "Today" || a == "Yesterday" { a.to_lowercase() } else { a }
-               }),
-               Face::Medium, 11.5, MUTED, LEFT);
-        if best.is_finite() {
-            let lw = p.width("best avg", Face::Medium, 11.5);
-            p.text(x + 62.0, ry + 44.0, lw + 4.0, 16.0, "best avg", Face::Medium, 11.5, FAINT, LEFT);
-            p.text(x + 68.0 + lw, ry + 44.0, 60.0, 16.0, &format!("{best:.0}"), Face::Mono, 11.5, 0x7EE787, LEFT);
-        }
-        p.hit(x, ry, w - 10.0, row_h, Act::BenchGame(k.clone()));
+        p.fill(x, ry + row_h, w - 8.0, 1.0, LINE3);
+        let bt = if best.is_finite() { format!("{best:.0}") } else { "\u{2013}".into() };
+        let bw = p.width(&bt, Face::Bold, 12.5);
+        p.text(x + w - 22.0 - bw, ry, bw + 4.0, row_h, &bt, Face::Bold, 12.5, lime(), LEFT);
+        p.text(x + 16.0, ry, w - bw - 50.0, row_h, t, Face::Semi, 14.5, TEXT, LEFT);
+        p.hit(x, ry, w - 8.0, row_h, Act::BenchGame(k.clone()));
     }
     if list.is_empty() {
         p.text(x + 14.0, top + 10.0, w - 28.0, 40.0, if games.is_empty() { "No runs yet" } else { "No game matches" },
                Face::Medium, 12.5, FAINT, LEFT);
     }
     p.wheel(x, top, w, rows as f64 * row_h, Act::BenchListScroll(1), row_h);
-    p.scrollbar(x + w - 7.0, top + 2.0, rows as f64 * row_h - 4.0, first, rows, list.len());
-    // the game being played
-    p.fill(x, y + h - 62.0, w, 1.0, LINE);
-    if np.game.is_empty() {
-        p.text(x + 14.0, y + h - 54.0, w - 28.0, 44.0, "Start a game to benchmark it.", Face::Medium, 11.5, FAINT, LEFT);
-    } else {
-        p.text(x + 14.0, y + h - 54.0, w - 28.0, 18.0, &format!("Playing now: {}", np.game), Face::Semi, 12.0, TEXT, LEFT);
-        p.text(x + 14.0, y + h - 34.0, w - 28.0, 18.0, "Its runs open when you come to this tab.", Face::Medium, 11.0, FAINT, LEFT);
-        let nk = history::key_of(&np.exe);
-        if Some(nk.as_str()) != key {
-            p.hit(x, y + h - 62.0, w, 62.0, Act::BenchGame(nk));
-        }
+    p.scrollbar(x + w - 4.0, top + 2.0, rows as f64 * row_h - 4.0, first, rows, list.len());
+    // the game open now: its runs open when you come to this tab
+    let nk = (!np.game.is_empty()).then(|| history::key_of(&np.exe));
+    let t = if np.game.is_empty() { "Ctrl + Shift + B starts and stops a run while a game is open".to_string() }
+            else { format!("Open now: {} \u{b7} Ctrl + Shift + B", np.game) };
+    p.text(x, y + h - 22.0, w, 16.0, &t, Face::Medium, 11.0, FAINT, LEFT);
+    if let Some(nk) = nk.filter(|nk| Some(nk.as_str()) != key) {
+        p.hit(x, y + h - 26.0, w, 24.0, Act::BenchGame(nk));
     }
 }
 
@@ -5328,12 +5209,7 @@ fn dash_render(d: &mut Dash, cv: &mut Canvas) {
             }
             let lab_px = (h * 0.13).clamp(11.0, 20.0);
             let shown = matches!(m.key, "avg" | "low1" | "low01") && crate::overlay::FG_NOW.load(std::sync::atomic::Ordering::Relaxed);
-            // which time an average or low covers
-            let over = match m.key {
-                "avg" | "low1" | "low01" => if settings::ses_of(m.key) { " \u{b7} SESSION" } else { " \u{b7} LAST 30 S" },
-                _ => "",
-            };
-            let label = format!("{} \u{b7} {}{}{over}", settings::GROUPS[m.group as usize % 6].to_uppercase(), settings::metric_full(i), if shown { " (shown)" } else { "" });
+            let label = format!("{} \u{b7} {}{}", settings::GROUPS[m.group as usize % 6].to_uppercase(), settings::metric_full(i), if shown { " (shown)" } else { "" });
             let lab_px = fit_px(&mut p, &label, Face::Semi, lab_px, w - if edit { 78.0 } else { 24.0 });
             p.text(x + 12.0, y + 8.0, w - 24.0, lab_px * 1.4, &label, Face::Semi, lab_px, if on || !edit { MUTED } else { 0x3A444F }, LEFT);
             // a figure's small tag (HOT, SES) as a word after it here

@@ -102,6 +102,7 @@ fn query<T>(h: u32, kind: i32, out: &mut T) -> bool {
 pub struct Adapter {
     pub name: String,
     pub vendor: u32, // PCI vendor: 0x10DE NVIDIA, 0x1002 AMD, 0x8086 Intel
+    pub device: u32, // PCI device id (0x2C02): a game's settings file may name it
     pub vram: u64,   // dedicated video memory, bytes
     pub driver: String,
     h: u32,
@@ -148,7 +149,7 @@ pub fn adapters() -> Vec<Adapter> {
         let mut seg = [0u64; 3];
         let vram = if query(a.h, QAI_GETSEGMENTSIZE, &mut seg) { seg[0] } else { 0 };
         let mut ids = [0u32; 7]; // physical index, then vendor, device, subvendor, subsystem, revision, bus
-        let vendor = if query(a.h, QAI_PHYSICALADAPTERDEVICEIDS, &mut ids) { ids[1] } else { 0 };
+        let (vendor, device) = if query(a.h, QAI_PHYSICALADAPTERDEVICEIDS, &mut ids) { (ids[1], ids[2]) } else { (0, 0) };
         let mut ver = 0i64;
         let driver = if query(a.h, QAI_UMD_DRIVER_VERSION, &mut ver) && ver > 0 {
             let v = ver as u64;
@@ -156,7 +157,7 @@ pub fn adapters() -> Vec<Adapter> {
         } else {
             String::new()
         };
-        out.push(Adapter { name, vendor, vram, driver, h: a.h, luid: (a.luid.low, a.luid.high) });
+        out.push(Adapter { name, vendor, device, vram, driver, h: a.h, luid: (a.luid.low, a.luid.high) });
     }
     out
 }
@@ -167,7 +168,7 @@ pub fn adapters() -> Vec<Adapter> {
 pub fn main_adapter() -> Option<Adapter> {
     // testing: FLFPS_FAKE_INTEL=1 makes the card an Intel Arc (Windows id 7)
     if crate::testenv("FLFPS_FAKE_INTEL").is_ok() {
-        return Some(Adapter { name: "Intel(R) Arc(TM) B580 Graphics".into(), vendor: 0x8086, vram: 12 << 30, driver: "32.0.101.6299".into(), h: 0, luid: (7, 0) });
+        return Some(Adapter { name: "Intel(R) Arc(TM) B580 Graphics".into(), vendor: 0x8086, device: 0xE20B, vram: 12 << 30, driver: "32.0.101.6299".into(), h: 0, luid: (7, 0) });
     }
     if let Some(a) = ACTIVE.lock().unwrap().clone() {
         return Some(a);

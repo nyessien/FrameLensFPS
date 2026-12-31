@@ -178,3 +178,53 @@ Fixes
 - The before and after patch comparison in History uses each session's own lows.
 - Unused code removed.
 ```
+
+## 1.0.5
+
+```text
+Simpler History, Benchmark and Games tabs, a Game settings card and overlay section that show what's being tested, a tidier set of overlay styles, and Average FPS and the lows over the whole session. Read only like everything else in FrameLens: it never opens or touches a game.
+
+Game settings (Sensors, and a section on the overlay)
+- Shows what's being tested: the resolution the game renders at and shows at, the upscaler and its mode (DLSS, FSR, XeSS or TSR), the preset, ray tracing, frame generation, V-Sync and low latency.
+- Read from the game's settings file where FrameLens can (read only, like Notepad), or picked by you and remembered for each game. The NVIDIA app's DLSS override counts when it's set.
+- More games' settings files are read, including F1 25, Black Myth: Wukong, Cyberpunk 2077's path tracing and Resonance: A Plague Tale Legacy.
+- Hotkeys for the next or previous mode, the next preset, and showing or hiding the section (none set to start with).
+- While the section shows frame generation, the FPS box no longer repeats the FG tag.
+
+History
+- One chart: FPS as a line and the 1% low as a soft band under it, by week, month, year or all time, with arrows to step back and forward.
+- Four figures for what's in view: FPS (with real FPS when frame generation is on), 1% low, stutters per hour and time played.
+- Dots mark game patches, driver and Windows updates, and a new graphics card. Click a day for a card with its figures, what changed and its sessions. Click a month to open it.
+- Steam patch notes, Export CSV, Reset numbers and Delete game are in one ⋯ menu.
+- The games list is one line per game, with real FPS up or down since its first session.
+- The day strip, heatmap, calendar and table are gone: the day card and each session's page hold their details.
+
+Benchmark
+- START RUN opens a small panel: the length, this game's label, and once or three times. Reset numbers, Open folder and Save picture are in the ⋯ menu.
+- Four figures for the run ticked first: FPS, 1% low, stutters and GPU temperature.
+- FRAME TIMES, drawn like the overlay's graph, and COMPARE for up to six runs side by side. MORE DETAILS has every figure and the BY TUNING view.
+- The runs list shows the date, label, FPS and 1% low. Each run's ⋯ deletes it.
+- The games list is one line per game, with its best FPS.
+
+Games
+- Only games installed on this PC are listed. Uninstalled games stay in History and Benchmark.
+- One line per game: time played, when, and a PROFILE tag when it has one. Hover a game for its store, version, size and technologies. A search box, and Check for uninstalled games in the ⋯ menu.
+- A game kept under two records (found running before its launcher listed it, say) shows once, with both records' time.
+
+Overlay styles
+- 14 styles in four groups: Clean (List, No panel, Accent line, Mono), Glass (Glass pill, Rain), Space (Sci-fi, Starship, Galaxy) and Fun (Retro LCD, Military, Comic, Sector colours, Rally).
+- New: Mono, every word and figure in a fixed width font. Use my font for figures works with it.
+- Removed: Underline, Textiles, Night endurance, Steering wheel, Cartoon, Forge plate, Horror, Arcade, Moonbase, Stained glass, E-ink, Slate card, Mini cards, Light, Lens and Glass bubble. A section that used one moves to the nearest kept style by itself. Their fonts are no longer in the app.
+- The frame time graph has no box or shading: only its line, red stutter spikes and a faint dotted guide.
+- The small SES, HOT and MEM tags are off the overlay. The Sensors tab still says which GPU temperature is the hottest.
+- App settings, Alerts explains why figures turn amber and red.
+
+Average FPS and the lows
+- Average FPS, 1% low and 0.1% low now always cover the whole session (the 30 S choice is gone). RESET FIGURES still starts them again from that moment, and its × goes back to the whole session.
+
+Place
+- Drag the overlay, a section or a row of the order list to move it.
+
+Fixes
+- Unused code removed.
+```

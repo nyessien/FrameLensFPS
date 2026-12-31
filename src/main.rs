@@ -31,6 +31,7 @@ mod rtss;
 mod sensors;
 mod settings;
 mod net;
+mod gamesettings;
 mod numbers;
 mod selfuse;
 mod screen;
@@ -61,7 +62,7 @@ use windows_sys::Win32::System::Pipes::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 pub const APP: &str = "FrameLens FPS";
-pub const VERSION: &str = "1.0.3";
+pub const VERSION: &str = "1.0.5";
 
 /// The process whose window is in front.
 pub fn foreground_pid() -> u32 {

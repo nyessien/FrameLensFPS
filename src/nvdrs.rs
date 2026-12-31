@@ -133,6 +133,116 @@ fn read(exe: &str) -> Option<Drv> {
     }
 }
 
+// The NVIDIA app's DLSS override (Graphics > DLSS Override - Super Resolution),
+// as NVIDIA's own NvApiDriverSettings.h names it:
+//   NGX_DLSS_SR_MODE_ID 0x10AFB768: 0 Performance, 1 Balanced, 2 Quality,
+//     3 snippet controlled (the default: the game decides), 4 DLAA,
+//     5 Ultra Performance, 6 Custom
+//   NGX_DLSS_SR_OVERRIDE_SCALING_RATIO_ID 0x10E41DF5: the Custom ratio, 33 to
+//     100 (percent), 0 = not set
+//   NGX_DLAA_OVERRIDE_ID 0x10E41DF4: 1 = every DLSS mode runs as DLAA
+const DLSS_SR_MODE_ID: u32 = 0x10AF_B768;
+const DLSS_SR_RATIO_ID: u32 = 0x10E4_1DF5;
+const DLAA_OVERRIDE_ID: u32 = 0x10E4_1DF4;
+
+/// Several settings of a game's profile (else the global one), each None when
+/// set in neither.
+fn read_ids(exe: &str, ids: &[u32]) -> Option<Vec<Option<u32>>> {
+    let a = api()?;
+    unsafe {
+        let mut s: *mut c_void = std::ptr::null_mut();
+        if (a.create)(&mut s) != 0 || s.is_null() {
+            return None;
+        }
+        let out = (|| {
+            if (a.load)(s) != 0 {
+                return None;
+            }
+            let mut name = [0u16; 2048];
+            for (i, c) in exe.encode_utf16().take(2047).enumerate() {
+                name[i] = c;
+            }
+            let ver = (SETTING_SIZE as u32) | (1 << 16);
+            let mut prof: *mut c_void = std::ptr::null_mut();
+            let mut app = vec![0u8; APP_SIZE + 64];
+            let aver = (APP_SIZE as u32) | (1 << 16);
+            app[..4].copy_from_slice(&aver.to_le_bytes());
+            let has_app = (a.find_app)(s, name.as_ptr(), &mut prof, app.as_mut_ptr()) == 0 && !prof.is_null();
+            let mut base: *mut c_void = std::ptr::null_mut();
+            let has_base = (a.base)(s, &mut base) == 0 && !base.is_null();
+            let mut vals = Vec::new();
+            for &id in ids {
+                let mut setting = vec![0u8; SETTING_SIZE + 64];
+                let mut got = false;
+                for (ok, p) in [(has_app, prof), (has_base, base)] {
+                    if ok && !got {
+                        setting[..4].copy_from_slice(&ver.to_le_bytes());
+                        got = (a.get)(s, p, id, setting.as_mut_ptr()) == 0;
+                    }
+                }
+                vals.push(if got {
+                    setting.get(SETTING_CURRENT..SETTING_CURRENT + 4).and_then(|b| b.try_into().ok()).map(u32::from_le_bytes)
+                } else {
+                    None
+                });
+            }
+            Some(vals)
+        })();
+        (a.destroy)(s);
+        out
+    }
+}
+
+/// What a DLSS override amounts to: (share of each side rendered, its name).
+/// None when the game decides (no override set).
+pub fn dlss_override_of(mode: Option<u32>, ratio: Option<u32>, dlaa: Option<u32>) -> Option<(f64, String)> {
+    if dlaa == Some(1) {
+        return Some((1.0, "DLAA".into()));
+    }
+    Some(match mode? {
+        0 => (0.5, "Performance".into()),
+        1 => (0.58, "Balanced".into()),
+        2 => (2.0 / 3.0, "Quality".into()),
+        4 => (1.0, "DLAA".into()),
+        5 => (1.0 / 3.0, "Ultra Performance".into()),
+        6 => {
+            let r = ratio.filter(|r| (33..=100).contains(r))?;
+            (r as f64 / 100.0, format!("Custom {r}%"))
+        }
+        _ => return None,
+    })
+}
+
+/// The NVIDIA app's DLSS override for a game, read like the V-Sync choice:
+/// in the background, kept for 30 seconds. None without one (or a card).
+pub fn dlss_override(exe: &str) -> Option<(f64, String)> {
+    static C: OnceLock<Mutex<HashMap<String, (Instant, Option<(f64, String)>)>>> = OnceLock::new();
+    static BUSY: Mutex<bool> = Mutex::new(false);
+    if exe.is_empty() || !NV_ON.load(std::sync::atomic::Ordering::Relaxed) {
+        return None;
+    }
+    let key = exe.to_lowercase();
+    let c = C.get_or_init(|| Mutex::new(HashMap::new()));
+    let hit = c.lock().unwrap().get(&key).cloned();
+    if let Some((t, v)) = &hit {
+        if t.elapsed() < Duration::from_secs(30) {
+            return v.clone();
+        }
+    }
+    let mut b = BUSY.lock().unwrap();
+    if !*b {
+        *b = true;
+        let file = if key.ends_with(".exe") { key.clone() } else { format!("{key}.exe") };
+        std::thread::spawn(move || {
+            let v = read_ids(&file, &[DLSS_SR_MODE_ID, DLSS_SR_RATIO_ID, DLAA_OVERRIDE_ID])
+                .and_then(|v| dlss_override_of(v[0], v[1], v[2]));
+            C.get().map(|c| c.lock().unwrap().insert(key, (Instant::now(), v)));
+            *BUSY.lock().unwrap() = false;
+        });
+    }
+    hit.and_then(|h| h.1)
+}
+
 /// The Control Panel's V-Sync for a game (its profile, else the global one).
 /// Looked up in the background and kept for 30 seconds; None until known, or
 /// without an NVIDIA card.

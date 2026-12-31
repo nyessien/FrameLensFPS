@@ -44,7 +44,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-pub const PRESETS: [&str; 7] = ["", "ULTRA", "HIGH", "MEDIUM", "LOW", "CUSTOM", "MIXED"];
+pub const PRESETS: [&str; 9] = ["", "ULTRA", "HIGH", "MEDIUM", "LOW", "CUSTOM", "MIXED", "VERY HIGH", "VERY LOW"];
 
 #[derive(Clone, Default)]
 pub struct Minute {
@@ -73,10 +73,6 @@ impl Minute {
     /// One line standing for a whole session (minute detail removed).
     pub fn whole(&self) -> bool {
         self.mx.is_some() || self.secs > 61.0
-    }
-    /// About how many minutes it covers.
-    pub fn minutes(&self) -> usize {
-        if self.whole() { ((self.secs / 60.0).round() as usize).max(1) } else { 1 }
     }
 }
 
@@ -229,10 +225,6 @@ impl Sess {
     pub fn end(&self) -> i64 {
         self.mins.last().map_or(self.start, |m| m.t)
     }
-    /// About how many minutes long (a whole-session line counts its length).
-    pub fn minutes(&self) -> usize {
-        self.mins.iter().map(|m| m.minutes()).sum()
-    }
     /// Its minute detail was removed (older than the minute-detail setting).
     pub fn whole(&self) -> bool {
         self.mins.len() == 1 && self.mins[0].whole()
@@ -366,11 +358,12 @@ fn flush(l: &mut Live) {
         if !ll.is_empty() {
             append(&l.key, &format!("A|{}|{}", l.start, clean(&ll.join(" \u{b7} "))));
         }
-        // the game profile's default preset tags the session
-        if let Some(p) = crate::settings::profile_of(&l.exe) {
-            if !p.preset.is_empty() {
-                append(&l.key, &format!("P|{}|{}", l.start, p.preset));
-            }
+        // the preset picked on the Game settings card tags the session (else
+        // the game profile's default preset)
+        let pr = crate::gamesettings::history_preset(&l.key)
+            .or_else(|| crate::settings::profile_of(&l.exe).map(|p| p.preset).filter(|p| !p.is_empty()));
+        if let Some(pr) = pr {
+            append(&l.key, &format!("P|{}|{}", l.start, pr));
         }
         fetch_notes(&l.key, &gv.appid);
     }
@@ -725,7 +718,6 @@ pub struct Game {
     pub secs: f32,
     pub sessions: usize,
     pub last: i64,
-    pub first: i64,
     pub trend: Vec<f32>, // real FPS per session
 }
 
@@ -855,7 +847,6 @@ pub fn games() -> Arc<Vec<Game>> {
                     secs: sums.iter().map(|s| s.secs).sum(),
                     sessions: ss.len(),
                     last: ss.last().map_or(0, |s| s.end()),
-                    first: ss.first().map_or(0, |s| s.start),
                     trend: sums.iter().map(|s| s.real).filter(|v| v.is_finite()).collect(),
                 };
                 cache().lock().unwrap().rows.insert(key.to_string(), (stamp, g.clone()));
@@ -1129,20 +1120,33 @@ pub fn weekday(y: i32, m: u32, d: u32) -> u32 {
     let y = if m < 3 { y - 1 } else { y };
     ((y + y / 4 - y / 100 + y / 400 + T[(m as usize + 11) % 12] + d as i32).rem_euclid(7)) as u32
 }
-pub fn month_len(y: i32, m: u32) -> u32 {
-    match m {
-        2 => if (y % 4 == 0 && y % 100 != 0) || y % 400 == 0 { 29 } else { 28 },
-        4 | 6 | 9 | 11 => 30,
-        _ => 31,
-    }
+/// Days since 1 January 1970 for a date (any date, leap years counted).
+pub fn day_num(y: i32, m: u32, d: u32) -> i64 {
+    let y = if m <= 2 { y as i64 - 1 } else { y as i64 };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let mp = (m as i64 + 9) % 12; // March = 0
+    let doy = (153 * mp + 2) / 5 + d as i64 - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
 }
-/// Day of the year, 0 = 1 January.
-pub fn day_of_year(y: i32, m: u32, d: u32) -> u32 {
-    (1..m).map(|mm| month_len(y, mm)).sum::<u32>() + d - 1
+/// The date of a day number (see day_num).
+pub fn date_of(n: i64) -> (i32, u32, u32) {
+    let z = n + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    let y = (yoe + era * 400 + if m <= 2 { 1 } else { 0 }) as i32;
+    (y, m, d)
 }
-/// Week of the year, weeks starting on Monday, 0 = the week holding 1 January.
-pub fn week_of(y: i32, m: u32, d: u32) -> u32 {
-    (day_of_year(y, m, d) + (weekday(y, 1, 1) + 6) % 7) / 7
+/// The Monday on or before a date.
+pub fn monday_of(y: i32, m: u32, d: u32) -> (i32, u32, u32) {
+    let n = day_num(y, m, d);
+    date_of(n - ((weekday(y, m, d) + 6) % 7) as i64)
 }
 
 // ---- dates ------------------------------------------------------------------------------
@@ -1165,6 +1169,8 @@ pub fn local(t: i64) -> (i32, u32, u32, u32, u32, u32) {
 }
 
 pub const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+pub const MONTH_NAMES: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October",
+                                     "November", "December"];
 pub const DAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 
 /// "Sat 10 Jan"
@@ -1221,23 +1227,49 @@ pub fn played(secs: f32) -> String {
 pub struct View {
     pub game: Option<String>,
     pub sess: Option<i64>,    // a session opened (its start)
-    pub page: usize,          // table page, newest first
+    pub page: usize,          // the day card's page of sessions, newest first
     pub list: usize,          // first game shown in the list
     pub del: bool,            // delete asked once: click again to confirm
     pub note: String,         // a line to show, such as where an export went
-    // the strip: 0 years (the heatmap), 1 a year's months, 2 a year's weeks, 3 a month's days
+    // the chart's span: 0 all time, 1 a year, 2 a week, 3 a month
     pub level: u8,
     pub year: i32,
     pub month: u32,
-    pub sel: Option<usize>,       // a week or day picked on the strip's page
-    pub spage: Option<usize>,     // the strip's page (None: the latest)
-    pub heat_hours: bool,         // heatmap coloured by hours played, not real FPS
-    pub cal: Option<(i32, u32)>,  // the calendar open on this month
-    pub anim: Option<(Instant, i32, i32)>, // the graph sliding from one panel to another
+    pub wk: (i32, u32, u32),      // the Monday of the week shown
+    pub sel: Option<usize>,       // the day whose card is open (into days())
     pub fitted: String,           // the game the view was last fitted to
 }
 
 pub fn view() -> &'static Mutex<View> {
     static V: OnceLock<Mutex<View>> = OnceLock::new();
     V.get_or_init(|| Mutex::new(View::default()))
+}
+
+#[cfg(test)]
+mod date_tests {
+    use super::*;
+
+    #[test]
+    fn day_numbers() {
+        assert_eq!(day_num(1970, 1, 1), 0);
+        assert_eq!(day_num(2000, 3, 1), 11_017);
+        assert_eq!(date_of(day_num(2024, 2, 29)), (2024, 2, 29));
+        // every day for 60 years round trips, and steps by one
+        let mut prev = day_num(1999, 12, 31);
+        for n in day_num(2000, 1, 1)..day_num(2060, 1, 1) {
+            let (y, m, d) = date_of(n);
+            assert_eq!(day_num(y, m, d), n);
+            assert_eq!(n - prev, 1);
+            prev = n;
+            // the Monday on or before: a Monday, at most six days back
+            let (my, mm, md) = monday_of(y, m, d);
+            assert_eq!(weekday(my, mm, md), 1);
+            let back = n - day_num(my, mm, md);
+            assert!((0..7).contains(&back));
+        }
+        // 31 Dec 2026 is a Thursday; its week starts Monday 28 Dec
+        assert_eq!(weekday(2026, 12, 31), 4);
+        assert_eq!(monday_of(2026, 12, 31), (2026, 12, 28));
+        assert_eq!(monday_of(2027, 1, 3), (2026, 12, 28));
+    }
 }

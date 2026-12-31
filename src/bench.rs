@@ -525,11 +525,6 @@ pub fn cleared(key: &str) -> Option<(f64, u64, String, i64)> {
           p.get(3).map_or(String::new(), |v| v.to_string()), p.get(4).and_then(|v| v.parse().ok()).unwrap_or(0)))
 }
 
-/// All the time spent benchmarking a game, cleared runs included (seconds).
-pub fn total_secs(key: &str) -> f64 {
-    cleared(key).map_or(0.0, |c| c.0) + runs(key).iter().map(|r| r.secs as f64).filter(|s| s.is_finite()).sum::<f64>()
-}
-
 /// Games with saved runs: (key, title, runs), newest first.
 pub fn games() -> Vec<(String, String, usize, i64)> {
     let mut out = Vec::new();

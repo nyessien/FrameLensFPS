@@ -26,7 +26,7 @@ Nothing is sent anywhere: no account, no tracking.
 - Benchmark runs (Ctrl + Shift + B), compared as numbers, bars or frame times
 - Game history, per-game profiles, and alerts with limits that suit each PC
 - Graphics card power cables found by themselves (16-pin, 8-pin or 6-pin), and whole PC power from your own idle figure
-- 31 overlay styles, vertical or horizontal, on the game screen or a second screen
+- 14 overlay styles, vertical or horizontal, on the game screen or a second screen
 - GPU TEMPS: core, hotspot, memory and the hottest right now, tagged with which one; temperatures in °C or °F
 - Hardware (beta): tells when your GPU, CPU or RAM is overclocked, undervolted or at stock, and learns your own stock in about 5 minutes with any game running (MSI Afterburner's settings are read too)
 - Latency from NVIDIA Reflex or Intel XeLL, how much frame generation adds, and an optional tag saying what lowers it (REFLEX, XELL or AL2)

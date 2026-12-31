@@ -566,7 +566,6 @@ pub struct Stats {
     pub ft: f64,                // shown frame time, ms
     pub rendered: Option<f64>,  // the game's own FPS, when frame generation is on
     pub low1: Option<f64>,
-    pub low01: Option<f64>,
     pub lat: Option<f64>,
     pub lat_src: u8,            // where the latest latency came from: 1 Reflex (LAT), 2 PresentMon (LAT*), 3 Intel XeLL (LAT)
     pub spike: f64,             // the longest shown frame in the last half second, ms
@@ -583,7 +582,6 @@ pub struct Stats {
     pub shown_low01: Option<f64>,
     pub reset_at: Option<i64>,
     /// the average FPS over the last 30 seconds (the same frames as the lows)
-    pub avg: Option<f64>,
     pub fg: Option<String>,     // "4×", "3×", "2×": the multiplier in use now
     pub fg_name: Option<String>, // "DLSS Multi Frame Generation", ...
     pub stutters: u32,          // this session
@@ -962,10 +960,6 @@ fn analyse(p: &mut Proc, pid: u32) -> Option<Stats> {
         shown_low1: p.view.as_ref().map_or(ses, |v| &v.ses).low1(),
         shown_low01: p.view.as_ref().map_or(ses, |v| &v.ses).low01(),
         reset_at: p.view.as_ref().map(|v| v.at),
-        avg: {
-            let sum: f64 = win.iter().map(|v| *v as f64).sum();
-            (win.len() >= 30 && sum > 0.0).then(|| win.len() as f64 * 1000.0 / sum)
-        },
         flat,
         held: at_refresh,
         pace,
@@ -982,7 +976,6 @@ fn analyse(p: &mut Proc, pid: u32) -> Option<Stats> {
         ft: if displayed > 0.0 { 1000.0 / displayed } else if sn > 0 { ssum / sn as f64 } else { 16.7 },
         rendered: fg_on.then_some(rendered),
         low1: low(&win, 1.0),
-        low01: low(&win, 0.1),
         lat: (ln > 0).then(|| lsum / ln as f64),
         lat_src,
         spike,

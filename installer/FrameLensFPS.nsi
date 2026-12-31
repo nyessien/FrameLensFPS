@@ -6,7 +6,7 @@
 Target amd64-unicode
 !define APPNAME "FrameLens FPS"
 !ifndef VERSION
-  !define VERSION "1.0.3"
+  !define VERSION "1.0.5"
 !endif
 ; the release folder to package: makensis -DSRC="path\to\FrameLens FPS" FrameLensFPS.nsi
 !ifndef SRC
@@ -85,6 +85,11 @@ Section "${APPNAME} (required)" SecApp
   File "${SRC}\PresentMon licence.txt"
   File "${SRC}\recipes.txt"
   SetOutPath "$INSTDIR\fonts licence"
+  ; licences for fonts no longer shipped (1.0.5 removed their styles)
+  Delete "$INSTDIR\fonts licence\Creepster licence.txt"
+  Delete "$INSTDIR\fonts licence\Elite licence.txt"
+  Delete "$INSTDIR\fonts licence\Bowlby licence.txt"
+  Delete "$INSTDIR\fonts licence\PressStart licence.txt"
   File "${SRC}\fonts licence\*.txt"
   SetOutPath "$INSTDIR"
   WriteUninstaller "$INSTDIR\Uninstall ${APPNAME}.exe"

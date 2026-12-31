@@ -2,11 +2,14 @@
 
 use super::*;
 
-pub(super) fn tab_games(p: &mut P, st: &Settings) {
+pub(super) fn tab_games(p: &mut P, st: &Settings, ed: &Editing) {
     let open = GAME_OPEN.lock().unwrap().clone();
     let games = crate::games::list();
     if let Some(k) = open {
         if let Some(g) = games.iter().find(|g| g.key == k).cloned() {
+            // the list's rows aren't on screen: no hint for them
+            GAMES_ROWS.lock().unwrap().clear();
+            *GAMES_HOVER.lock().unwrap() = None;
             game_page(p, st, &g);
             return;
         }
@@ -14,7 +17,7 @@ pub(super) fn tab_games(p: &mut P, st: &Settings) {
             *GAME_OPEN.lock().unwrap() = None;
         }
     }
-    games_list(p, st, &games);
+    games_list(p, st, &games, ed);
 }
 
 pub(super) fn game_page(p: &mut P, st: &Settings, g: &crate::games::Game) {

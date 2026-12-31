@@ -1685,6 +1685,15 @@ fn gpu_name() -> Option<String> {
 }
 
 fn cpu_name() -> Option<String> {
+    cpu_brand().map(|b| short_name(&b)).filter(|n| !n.is_empty())
+}
+
+/// The processor's full name as Windows keeps it ("AMD Ryzen 7 9800X3D
+/// 8-Core Processor"): some games' settings files name it too.
+pub fn cpu_brand() -> Option<String> {
+    if crate::testenv("FLFPS_DEMO").is_ok() {
+        return Some("AMD Ryzen 7 9800X3D 8-Core Processor".into());
+    }
     use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ};
     let mut buf = [0u16; 256];
     let mut size = (buf.len() * 2) as u32;
@@ -1698,8 +1707,8 @@ fn cpu_name() -> Option<String> {
         return None;
     }
     let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
-    let n = short_name(&String::from_utf16_lossy(&buf[..end]));
-    (!n.is_empty()).then_some(n)
+    let b = String::from_utf16_lossy(&buf[..end]).trim().to_string();
+    (!b.is_empty()).then_some(b)
 }
 
 /// (GPU name, CPU name), worked out once
@@ -1956,7 +1965,17 @@ fn fans_of(fans: &[(String, f64)]) -> [Option<f64>; FAN_SLOTS] {
             seen.extend(t.lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty() && !l.starts_with('#')));
         }
     });
-    let vals: Vec<(String, f64)> = fans.to_vec();
+    let mut vals: Vec<(String, f64)> = fans.to_vec();
+    // testing only: the demo PC's fans (see FLFPS_DEMO)
+    if vals.is_empty() && crate::testenv("FLFPS_DEMO").is_ok() {
+        vals = vec![("CPU Fan".into(), 1180.0), ("Pump".into(), 2650.0), ("Front Fan 1".into(), 910.0),
+                    ("Front Fan 2".into(), 905.0), ("Rear Fan".into(), 870.0), ("GPU Fan".into(), 1420.0)];
+        for (n, _) in &vals {
+            if !seen.contains(n) {
+                seen.push(n.clone());
+            }
+        }
+    }
     let mut added = false;
     for (n, v) in &vals {
         if v.is_finite() && *v > 100.0 && *v < 10000.0 && !seen.contains(n) {

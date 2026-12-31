@@ -46,7 +46,8 @@ pub(super) fn tab_sensors(p: &mut P, st: &Settings, ed: &Editing) {
         p.text(966.0, 163.0, 260.0, 16.0, &format!("This session {}", history::played(session)), Face::Medium, 11.5, MUTED, LEFT);
     }
 
-    // one column per piece of hardware; CPU with SSD, System with Cooling
+    // one column per piece of hardware: GPU with Cooling under it, CPU with
+    // SSD, and Game settings wide under CPU and System
     let (gpu, cpu, ssd, _) = names3();
     let (gd, cd, sd) = details();
     let grp = |g: usize| -> Vec<usize> { (0..METRICS.len()).filter(|&i| METRICS[i].group == g).collect() };
@@ -56,8 +57,8 @@ pub(super) fn tab_sensors(p: &mut P, st: &Settings, ed: &Editing) {
     let tool = crate::sensors::fan_source();
     let fans = match (fan_n, tool) {
         (0, _) => "No fans detected".to_string(),
-        (1, t) => format!("1 fan \u{b7} names from {t}"),
-        (n, t) => format!("{n} fans \u{b7} names from {t}"),
+        (n, "") => format!("{n} fan{} \u{b7} RPM", if n == 1 { "" } else { "s" }),
+        (n, t) => format!("{n} fan{} \u{b7} RPM \u{b7} from {t}", if n == 1 { "" } else { "s" }),
     };
     let cooling: Vec<usize> = grp(4).into_iter()
         .filter(|&i| settings::fan_slot(i).map_or(false, |k| crate::sensors::fan_name(k).is_some()))
@@ -105,8 +106,17 @@ pub(super) fn tab_sensors(p: &mut P, st: &Settings, ed: &Editing) {
         (1, "GPU", gpu, gd, rows_of(with_subs(1))),
         (2, "CPU", cpu, cd, rows_of(with_subs(2))),
         (3, "SYSTEM", "This PC".into(), "RAM, power, ping and the time".into(), rows_of(grp(3).into_iter().filter(|i| !is_gone(i)).collect())),
+        // Cooling under GPU (two rows of fans, its top in line with Game
+        // settings'), SSD under CPU
         (1, "COOLING", "Fans".into(), fans, rows_of(cooling)),
         (2, "SSD", ssd, sd, rows_of(grp(5))),
+        // for benchmark videos: what's being tested, as a section of the overlay.
+        // Upscaler and preset first (with their lines), then the rest, so it
+        // packs into three rows under CPU
+        // one wide box across the CPU and System columns, three boxes a row
+        // four boxes a row: resolution, upscaler, preset, ray tracing; then
+        // frame gen, V-Sync, low latency
+        (2, "GAME", "Game settings".into(), "Your picks and the frames".into(), [0u8, 1, 2, 6, 3, 4, 5].into_iter().map(Row::Gs).collect()),
     ];
     // a card where nothing works on this PC (and nothing is ticked) folds to
     // its title, with a way to open it anyway
@@ -128,17 +138,42 @@ pub(super) fn tab_sensors(p: &mut P, st: &Settings, ed: &Editing) {
     let cw = (1536.0 - 42.0) / 4.0;
     // every reading is a tile: its name, its figure, its options in a strip
     // at its foot; the tile itself is the tick (lime outline: on)
-    let avail = cw - 32.0;
     let tgap = 8.0;
     // each card's boxes in the order you moved them to (Sensors only: the
     // overlay keeps its own order)
-    let tiles: Vec<Vec<Tile>> = cards.iter().map(|c| ordered(tiles_of(p, st, &c.4, idle_w, ed), st, c.1)).collect();
+    // Game settings spans two columns, its name down the left so its boxes
+    // take the whole height (no scrolling anywhere on the page)
+    let wide = |j: usize| cards[j].1 == "GAME";
+    let card_w = |j: usize| if wide(j) { cw * 2.0 + 14.0 } else { cw };
+    // SSD has a one line header, so it and Game settings can be the same
+    // height and their tops line up
+    let slim = |j: usize| matches!(cards[j].1, "SSD" | "COOLING");
+    let head = |j: usize| if wide(j) { 10.0 } else if slim(j) { 46.0 } else { 92.0 };
+    let tail = |j: usize| if wide(j) { 10.0 } else { 14.0 };
+    let side = |j: usize| if wide(j) { GS_SIDE } else { 0.0 };
+    let tiles: Vec<Vec<Tile>> = cards.iter().enumerate().map(|(j, c)| {
+        let mut t = ordered(tiles_of(p, st, &c.4, idle_w, ed), st, c.1);
+        // Cooling: three fans a row, the speed without "RPM" (said once, in
+        // the header)
+        if c.1 == "COOLING" {
+            let w: f64 = ((cw - 32.0) - 2.0 * tgap) / 3.0;
+            for x in t.iter_mut() {
+                x.w = w.floor();
+                if let Some(v) = x.value.strip_suffix(" RPM") { x.value = v.to_string(); }
+            }
+        }
+        if wide(j) {
+            let w: f64 = ((card_w(j) - 32.0 - side(j)) - 3.0 * tgap) / 4.0;
+            for x in t.iter_mut() { x.w = w.floor(); }
+        }
+        t
+    }).collect();
     let mv = MOVE.lock().unwrap().clone();
     let hover = *HOVER_CARD.lock().unwrap();
     let flash = FLASH.lock().unwrap().clone().filter(|f| f.2.elapsed().as_millis() < 900);
     let mut rects: Vec<TileRect> = Vec::new();
     let mut card_rects: Vec<(&'static str, f64, f64, f64, f64)> = Vec::new();
-    let flows: Vec<Vec<(Vec<usize>, f64)>> = tiles.iter().map(|t| flow(t, avail, tgap)).collect();
+    let flows: Vec<Vec<(Vec<usize>, f64)>> = tiles.iter().enumerate().map(|(j, t)| flow(t, card_w(j) - 32.0 - side(j), tgap)).collect();
     let rows_h = |ci: usize, from: usize| -> f64 {
         let f = &flows[ci];
         if from >= f.len() { 0.0 } else { f[from..].iter().map(|r| r.1).sum::<f64>() + tgap * (f.len() - from - 1) as f64 }
@@ -146,31 +181,60 @@ pub(super) fn tab_sensors(p: &mut P, st: &Settings, ed: &Editing) {
     // every box ends on one line: the tallest column sets it, up to the
     // bottom of the window; a box with more than fits scrolls
     const TOP_Y: f64 = 204.0;
-    const LAST_Y: f64 = 924.0;
+    const LAST_Y: f64 = 948.0;
     let gap = 12.0;
-    let natural = |ci: usize| -> f64 { 92.0 + rows_h(ci, 0) + 14.0 };
-    let least = |ci: usize| 106.0 + flows[ci].first().map_or(0.0, |r| r.1);
+    let natural = |ci: usize| -> f64 { head(ci) + rows_h(ci, 0) + tail(ci) };
+    let least = |ci: usize| head(ci) + tail(ci) + flows[ci].first().map_or(0.0, |r| r.1);
     // the lower boxes (Cooling, SSD) share one height: the taller one's
-    let pairs: Vec<Vec<usize>> = (0..4).map(|c| (0..cards.len()).filter(|&j| cards[j].0 == c).collect()).collect();
-    let lower = pairs.iter().filter(|p| p.len() >= 2).map(|p| natural(p[1]).max(least(p[1]))).fold(0.0, f64::max);
-    let col_need: Vec<f64> = pairs.iter().map(|p| match p.len() {
+    // (the wide Game settings box is left out of the columns: it sits at the
+    // foot of the CPU and System columns, as tall as its boxes need)
+    let pairs: Vec<Vec<usize>> = (0..4).map(|c| (0..cards.len()).filter(|&j| cards[j].0 == c && !wide(j)).collect()).collect();
+    // the lower boxes (SSD, Game settings) share one height, so their top
+    // lines meet: the taller one's
+    // Cooling: locked to two rows of fans
+    let is_cool = |j: usize| cards[j].1 == "COOLING";
+    let cool_h = |c: usize| head(c) + tail(c) + 58.0 + tgap + 58.0
+        + flows[c].iter().take(2).map(|r| (r.1 - 58.0).max(0.0)).sum::<f64>();
+    // SSD, under CPU: as tall as its boxes, CPU the rest
+    let is_ssd = |j: usize| cards[j].1 == "SSD";
+    let lower = pairs.iter().filter(|p| p.len() >= 2 && !is_ssd(p[1]))
+        .map(|p| if is_cool(p[1]) { cool_h(p[1]) } else { natural(p[1]).max(least(p[1])) }).fold(0.0, f64::max);
+    let game_h = (0..cards.len()).find(|&j| wide(j)).map_or(0.0, |j| natural(j).max(lower));
+    let lower = lower.max(game_h);
+    let lower_of = |_j: usize| lower;
+    // CPU and System hold the Game settings box at their foot
+    let foot_of = |c: usize| match c { 2 | 3 if game_h > 0.0 => gap + game_h, _ => 0.0 };
+    let col_need: Vec<f64> = pairs.iter().enumerate().map(|(c, p)| foot_of(c) + match p.len() {
         0 => 0.0,
         1 => natural(p[0]),
-        _ => natural(p[0]) + gap + lower,
+        _ => natural(p[0]) + gap + lower_of(p[1]),
     }).collect();
-    let end_y = (TOP_Y + col_need.iter().cloned().fold(0.0, f64::max)).min(LAST_Y);
+    // every box ends on the same line, at the window's bottom edge
+    let _ = &col_need;
+    let end_y = LAST_Y;
     // each box's height: a box alone in its column takes the whole column;
     // in a column of two (GPU over Cooling, CPU over SSD) the lower one is
     // only as tall as its readings need (the taller of the two lower boxes
     // sets both, so their tops line up) and the upper one gets the rest
     let mut heights = vec![0.0f64; cards.len()];
     let room = end_y - TOP_Y;
-    for idx in &pairs {
+    for (j, h) in heights.iter_mut().enumerate() {
+        if wide(j) { *h = game_h.min(room); }
+    }
+    for (c, idx) in pairs.iter().enumerate() {
+        let room = room - foot_of(c);
         match idx.len() {
             0 => {}
             1 => heights[idx[0]] = room.max(least(idx[0])),
+            // CPU over SSD: SSD as tall as its boxes, CPU the rest
+            _ if is_ssd(idx[1]) => {
+                let low = natural(idx[1]).max(least(idx[1]));
+                heights[idx[0]] = (room - gap - low).max(least(idx[0]));
+                heights[idx[1]] = low;
+            }
             _ => {
-                let top = (room - gap - lower).max(least(idx[0]));
+                let low = lower_of(idx[1]).min(room - gap - least(idx[0]));
+                let top = (room - gap - low).max(least(idx[0]));
                 heights[idx[0]] = top;
                 heights[idx[1]] = (room - gap - top).max(least(idx[1]));
             }
@@ -186,10 +250,50 @@ pub(super) fn tab_sensors(p: &mut P, st: &Settings, ed: &Editing) {
     for (ci_card, (col, kind, name, detail, items)) in cards.iter().enumerate() {
         let ci = *col;
         let x = 32.0 + ci as f64 * (cw + 14.0);
-        let y = col_y[ci];
+        // the wide box starts under the longer of the two columns it spans
+        let y = if wide(ci_card) { col_y[ci].max(col_y[ci + 1]) } else { col_y[ci] };
         let h = heights[ci_card];
+        let hd = head(ci_card);
+        let cw = card_w(ci_card);
         p.card(x, y, cw, h, CARD, LINE);
         p.fill(x, y, cw, 2.0, lime());
+        if wide(ci_card) {
+            // down the left: the name and what a click does
+            p.fill(x + 16.0, y + 16.0, 40.0, 40.0, 0x161D26);
+            p.outline(x + 16.0, y + 16.0, 40.0, 40.0, 2.0, lime());
+            p.fill(x + 30.0, y + 30.0, 12.0, 12.0, lime());
+            p.text(x + 16.0, y + 66.0, GS_SIDE - 16.0, 14.0, kind, Face::Semi, 11.0, MUTED, LEFT);
+            p.text(x + 16.0, y + 80.0, GS_SIDE - 16.0, 22.0, name, Face::Bold, 16.0, TEXT, LEFT);
+            for (k, l) in ["Click a box to show it", "on the overlay."].iter().enumerate() {
+                p.text(x + 16.0, y + 106.0 + k as f64 * 16.0, GS_SIDE - 16.0, 16.0, l, Face::Medium, 11.5, MUTED, LEFT);
+            }
+            p.fill(x + 16.0 + GS_SIDE - 12.0, y + 12.0, 1.0, h - 24.0, LINE);
+        } else if slim(ci_card) {
+            // one line: the name, then what it is, kept clear of what sits at
+            // the right of the line (RESET ORDER, the moving note, show ›)
+            p.fill(x + 16.0, y + 14.0, 20.0, 20.0, 0x161D26);
+            p.outline(x + 16.0, y + 14.0, 20.0, 20.0, 2.0, lime());
+            p.fill(x + 23.0, y + 21.0, 6.0, 6.0, lime());
+            let kw = p.width(kind, Face::Semi, 11.0) + 10.0;
+            p.text(x + 46.0, y + 12.0, kw, 24.0, kind, Face::Semi, 11.0, MUTED, LEFT);
+            let reserve = head_right_w(p, kind, &mv, st, hover, folded[ci_card.min(6)]);
+            let room = (cw - 46.0 - kw - 16.0 - reserve - 10.0).max(30.0);
+            let shown_name = fit_to(p, name, Face::Bold, 15.0, room);
+            p.text(x + 46.0 + kw, y + 12.0, room, 24.0, &shown_name, Face::Bold, 15.0, TEXT, LEFT);
+            let nw = p.width(&shown_name, Face::Bold, 15.0);
+            let dw = room - nw - 10.0;
+            if dw > 40.0 && shown_name == *name {
+                let d = fit_to(p, detail, Face::Medium, 12.0, dw);
+                p.text(x + 56.0 + kw + nw, y + 13.0, dw, 24.0, &d, Face::Medium, 12.0, MUTED, LEFT);
+            }
+            p.fill(x, y + hd - 10.0, cw, 1.0, LINE);
+            if folded[ci_card.min(6)] {
+                let t = "show \u{203a}";
+                let tw = p.width(t, Face::Medium, 12.0) + 6.0;
+                p.text(x + cw - 16.0 - tw, y + 13.0, tw, 22.0, t, Face::Medium, 12.0, lime(), RIGHT);
+                p.hit(x + cw - 22.0 - tw, y + 8.0, tw + 10.0, 30.0, Act::ShowUnavail(kind));
+            }
+        } else {
         // the box beside the name: outlined in the maker's colour for the GPU
         // and CPU (never changes with the accent), else in the accent
         let brand = match *kind { "GPU" => crate::overlay::brand_bar(1), "CPU" => crate::overlay::brand_bar(2), _ => None };
@@ -198,7 +302,15 @@ pub(super) fn tab_sensors(p: &mut P, st: &Settings, ed: &Editing) {
         p.outline(x + 16.0, y + 19.0, 40.0, 40.0, 2.0, bc);
         p.fill(x + 30.0, y + 33.0, 12.0, 12.0, bc);
         p.text(x + 68.0, y + 12.0, cw - 80.0, 16.0, kind, Face::Semi, 11.0, MUTED, LEFT);
-        p.text(x + 68.0, y + 27.0, cw - 80.0, 22.0, name, Face::Bold, 16.0, TEXT, LEFT);
+        // the name kept clear of the buttons at the top right (RESET ORDER,
+        // RESET FIGURES, the moving note): cut short with "…" if it would reach them
+        let mut reserve = head_right_w(p, kind, &mv, st, hover, false);
+        if *kind == "FRAME" && !mv.as_ref().map_or(false, |m| m.card == *kind) {
+            reserve += p.width("RESET 00:00", Face::Bold, 9.5) + 26.0 + 10.0 + 24.0;
+        }
+        let name_room = (cw - 80.0 - if reserve > 0.0 { reserve - 12.0 } else { 0.0 }).max(60.0);
+        let shown_name = fit_to(p, name, Face::Bold, 16.0, name_room);
+        p.text(x + 68.0, y + 27.0, name_room, 22.0, &shown_name, Face::Bold, 16.0, TEXT, LEFT);
         // how it's tuned: a chip in line with the description for the GPU
         // ("16 GB · 360 W") and CPU ("8 cores, 16 threads"); RAM's on the
         // System card. A click opens App settings, Hardware
@@ -224,6 +336,7 @@ pub(super) fn tab_sensors(p: &mut P, st: &Settings, ed: &Editing) {
         }
         p.text(x + 68.0, y + 48.0, dw, 18.0, detail, Face::Medium, 12.0, MUTED, LEFT);
         p.fill(x, y + 76.0, cw, 1.0, LINE);
+        }
         if folded[ci_card.min(6)] {
             let t = "show \u{203a}";
             let tw = p.width(t, Face::Medium, 12.0) + 6.0;
@@ -232,17 +345,17 @@ pub(super) fn tab_sensors(p: &mut P, st: &Settings, ed: &Editing) {
         }
         // no fans detected: say what can report them, and list nothing
         if items.is_empty() && *kind == "COOLING" {
-            p.text(x + 20.0, y + 90.0, cw - 40.0, 20.0, "Your fans show once one of these shares them:",
+            p.text(x + 20.0, y + hd, cw - 40.0, 20.0, "Your fans show once one of these shares them:",
                    Face::Medium, 12.0, MUTED, LEFT);
-            p.text(x + 20.0, y + 110.0, cw - 40.0, 20.0, "HWiNFO64 or AIDA64 (shared memory on),",
+            p.text(x + 20.0, y + hd + 20.0, cw - 40.0, 20.0, "HWiNFO64 or AIDA64 (shared memory on),",
                    Face::Medium, 12.0, FAINT, LEFT);
-            p.text(x + 20.0, y + 128.0, cw - 40.0, 20.0, "or LibreHardwareMonitor (web server on).",
+            p.text(x + 20.0, y + hd + 38.0, cw - 40.0, 20.0, "or LibreHardwareMonitor (web server on).",
                    Face::Medium, 12.0, FAINT, LEFT);
         }
         // the rows of tiles that fit, from the scrolled-to one
         let fl = &flows[ci_card];
         let ts = &tiles[ci_card];
-        let body = h - 92.0 - 14.0;
+        let body = h - hd - tail(ci_card);
         let over = rows_h(ci_card, 0) > body + 0.5;
         let body = if over { body - 26.0 } else { body };
         // the last first row that still fills the box
@@ -263,12 +376,12 @@ pub(super) fn tab_sensors(p: &mut P, st: &Settings, ed: &Editing) {
         }
         if over {
             p.wheel(x, y, cw, h, Act::CardScroll(ci_card as u8, 1), 60.0);
-            p.scrollbar(x + cw - 7.0, y + 82.0, body - 6.0, first, shown, fl.len());
+            p.scrollbar(x + cw - 7.0, y + hd - 10.0, body - 6.0, first, shown, fl.len());
         }
-        let mut ty = y + 92.0;
+        let mut ty = y + hd;
         let moving = mv.as_ref().filter(|m| m.card == *kind);
         for (row, rh) in fl.iter().skip(first).take(shown) {
-            let mut tx = x + 16.0;
+            let mut tx = x + 16.0 + side(ci_card);
             for &k in row {
                 let t = &ts[k];
                 let id = tile_id(t);
@@ -301,8 +414,21 @@ pub(super) fn tab_sensors(p: &mut P, st: &Settings, ed: &Editing) {
         // the card's header: how to move boxes, while moving, and putting the
         // order back
         let mut hx = x + cw - 16.0;
+        if slim(ci_card) && folded[ci_card.min(6)] {
+            hx -= p.width("show \u{203a}", Face::Medium, 12.0) + 6.0 + 10.0;
+        }
         let has_order = st.tile_order.iter().any(|o| o.0 == *kind);
-        if moving.is_some() {
+        if wide(ci_card) {
+            // the wide box has no header row: these sit at the foot of its
+            // name column
+            let (lx, ly, lw) = (x + 16.0, y + h - 34.0, GS_SIDE - 28.0);
+            if moving.is_some() {
+                p.fill(lx, ly, lw, 22.0, lime());
+                p.text(lx, ly, lw, 22.0, "ESC TO CANCEL", Face::Bold, 10.0, ink(), CENTRE);
+            } else if has_order {
+                p.button(lx, ly, lw, 22.0, "RESET ORDER", false, 9.5, Act::ResetOrder(*kind));
+            }
+        } else if moving.is_some() {
             let t = "DRAG TO MOVE \u{b7} ESC TO CANCEL";
             let w = p.width(t, Face::Bold, 10.0) + 16.0;
             p.fill(hx - w, y + 10.0, w, 20.0, lime());
@@ -363,6 +489,7 @@ pub(super) fn tab_sensors(p: &mut P, st: &Settings, ed: &Editing) {
             p.hit(x + 10.0, fy, cw - 20.0, 26.0, Act::CardScroll(ci_card as u8, d));
         }
         col_y[ci] = y + h + gap;
+        if wide(ci_card) { col_y[ci + 1] = col_y[ci]; }
     }
     // moving a box: the other cards fade, a bar shows where it will land, and
     // the box follows the mouse, lifted
@@ -373,7 +500,14 @@ pub(super) fn tab_sensors(p: &mut P, st: &Settings, ed: &Editing) {
             }
         }
         let mine: Vec<&TileRect> = rects.iter().filter(|r| r.card == m.card).collect();
-        if let Some(to) = m.to {
+        // keeping the still picture: what moves (the landing bar and the box
+        // held) is drawn over it on each move instead, not the whole tab
+        if MOVE_MODE.load(std::sync::atomic::Ordering::Relaxed) == 1 {
+            let held = mine.iter().find(|r| r.id == m.id).and_then(|r| {
+                tiles.iter().flatten().find(|t| tile_id(t) == m.id).map(|t| (t.clone(), r.w, r.h))
+            });
+            *HELD.lock().unwrap() = held.map(|(t, w, h)| Held { tile: t, w, h, boxes: mine.iter().map(|r| (r.x, r.y, r.w, r.h)).collect() });
+        } else if let Some(to) = m.to {
             let (bx, by, bh) = match mine.get(to) {
                 Some(r) => (r.x - 6.0, r.y, r.h),
                 None => mine.last().map_or((0.0, 0.0, 0.0), |r| (r.x + r.w + 2.0, r.y, r.h)),
@@ -382,7 +516,9 @@ pub(super) fn tab_sensors(p: &mut P, st: &Settings, ed: &Editing) {
                 p.fill(bx, by - 2.0, 4.0, bh + 4.0, lime());
             }
         }
-        if let Some(r) = mine.iter().find(|r| r.id == m.id) {
+        if MOVE_MODE.load(std::sync::atomic::Ordering::Relaxed) == 1 {
+            // (drawn over the kept picture)
+        } else if let Some(r) = mine.iter().find(|r| r.id == m.id) {
             let (mx, my) = (m.mx as f64 / p.k, m.my as f64 / p.k);
             let (hx, hy) = (mx - m.gx, my - m.gy);
             if let Some(t) = tiles.iter().flatten().find(|t| tile_id(t) == m.id) {
@@ -396,7 +532,7 @@ pub(super) fn tab_sensors(p: &mut P, st: &Settings, ed: &Editing) {
     *TILE_RECTS.lock().unwrap() = rects;
     // the open list, on top of everything: a click anywhere else closes it
     match drop_at {
-        Some((dx, ry, dw, rh, r)) => draw_drop(p, st, dx, ry, dw, rh, &r),
+        Some((dx, ry, dw, rh, r)) => draw_drop(p, st, dx, ry, if matches!(r, Row::Gs(_)) { dw.max(340.0) } else { dw }, rh, &r, ed),
         None if open.is_some() => *DROP_OPEN.lock().unwrap() = None,
         None => {}
     }
@@ -405,6 +541,91 @@ pub(super) fn tab_sensors(p: &mut P, st: &Settings, ed: &Editing) {
 }
 
 // ---- moving boxes (right click and hold) --------------------------------------
+
+/// Moving a box smoothly: 0 drawn as usual, 1 drawing the tab to keep as a
+/// still picture (without what moves).
+pub(super) static MOVE_MODE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+/// The box held and its card's boxes (tab units), for drawing over the picture.
+pub(super) struct Held {
+    tile: Tile,
+    w: f64,
+    h: f64,
+    boxes: Vec<(f64, f64, f64, f64)>,
+}
+static HELD: Mutex<Option<Held>> = Mutex::new(None);
+/// The still picture of the tab while a box is moved, and the areas drawn
+/// over it last time (window pixels).
+static MOVE_BACK: Mutex<Option<(i32, i32, Vec<u32>)>> = Mutex::new(None);
+static MOVE_DIRTY: Mutex<Vec<(i32, i32, i32, i32)>> = Mutex::new(Vec::new());
+
+/// Keep the tab just drawn (without what moves) as the still picture.
+pub(super) fn keep_move_back(cv: &Canvas) {
+    *MOVE_BACK.lock().unwrap() = Some((cv.w, cv.h, cv.px.clone()));
+    MOVE_DIRTY.lock().unwrap().clear();
+}
+
+/// The move is over: forget the still picture.
+pub(super) fn drop_move_back() {
+    if MOVE_BACK.lock().unwrap().take().is_some() {
+        MOVE_DIRTY.lock().unwrap().clear();
+        *HELD.lock().unwrap() = None;
+    }
+}
+
+/// Mid-move: put back only where things were drawn last time, then draw the
+/// landing bar and the box held over the still picture. False: no picture
+/// kept yet (or the window changed size), so the tab is drawn in full.
+pub(super) fn paint_move(cv: &mut Canvas, k: f64, fresh: bool) -> bool {
+    let g = MOVE_BACK.lock().unwrap();
+    let Some((w, h, px)) = g.as_ref() else { return false };
+    if *w != cv.w || *h != cv.h || px.len() != cv.px.len() {
+        return false;
+    }
+    let mut d = MOVE_DIRTY.lock().unwrap();
+    if fresh {
+        cv.px.copy_from_slice(px);
+    } else {
+        for &(x, y, rw, rh) in d.iter() {
+            let (x0, x1) = (x.max(0), (x + rw).min(*w));
+            if x1 <= x0 {
+                continue;
+            }
+            for yy in y.max(0)..(y + rh).min(*h) {
+                let a = (yy * w + x0) as usize;
+                let b = (yy * w + x1) as usize;
+                cv.px[a..b].copy_from_slice(&px[a..b]);
+            }
+        }
+    }
+    d.clear();
+    drop(g);
+    let held = HELD.lock().unwrap();
+    let Some(hd) = held.as_ref() else { return true };
+    let Some(m) = MOVE.lock().unwrap().clone() else { return true };
+    let mut none = Vec::new();
+    let mut p = P { cv, k, hits: &mut none, maxy: 0.0, off: None };
+    let mut mark = |x: f64, y: f64, w: f64, h: f64| {
+        d.push((((x - 4.0) * k).floor() as i32, ((y - 4.0) * k).floor() as i32, ((w + 8.0) * k).ceil() as i32, ((h + 8.0) * k).ceil() as i32));
+    };
+    if let Some(to) = m.to {
+        let (bx, by, bh) = match hd.boxes.get(to) {
+            Some(r) => (r.0 - 6.0, r.1, r.3),
+            None => hd.boxes.last().map_or((0.0, 0.0, 0.0), |r| (r.0 + r.2 + 2.0, r.1, r.3)),
+        };
+        if bh > 0.0 {
+            p.fill(bx, by - 2.0, 4.0, bh + 4.0, lime());
+            mark(bx, by - 2.0, 4.0, bh + 4.0);
+        }
+    }
+    let (mx, my) = (m.mx as f64 / k, m.my as f64 / k);
+    let (hx, hy) = (mx - m.gx, my - m.gy);
+    p.fill_a(hx + 6.0, hy + 10.0, hd.w, hd.h, 0x000000, 0.55);
+    let _ = draw_tile(&mut p, &hd.tile, hx, hy, hd.h, None);
+    p.outline(hx - 1.0, hy - 1.0, hd.w + 2.0, hd.h + 2.0, 2.0, lime());
+    p.fill_a(hx - 5.0, hy - 5.0, hd.w + 10.0, hd.h + 10.0, lime(), 0.08);
+    mark(hx - 5.0, hy - 5.0, hd.w + 16.0, hd.h + 20.0);
+    true
+}
 
 /// A box as drawn: its card, id, place (window units) and pixels (for the mouse).
 #[derive(Clone)]
@@ -455,6 +676,41 @@ fn ordered(tiles: Vec<Tile>, st: &Settings, card: &str) -> Vec<Tile> {
     out.into_iter().filter_map(|k| slots[k].take()).collect()
 }
 
+/// A text cut to fit a width, with "…" when it's cut.
+fn fit_to(p: &mut P, t: &str, face: Face, px: f64, w: f64) -> String {
+    if p.width(t, face, px) <= w {
+        return t.to_string();
+    }
+    let mut s: String = t.to_string();
+    while !s.is_empty() {
+        s.pop();
+        let c = format!("{}\u{2026}", s.trim_end());
+        if p.width(&c, face, px) <= w {
+            return c;
+        }
+    }
+    String::new()
+}
+
+/// How much of a card's header line, from the right, its buttons and notes
+/// take (as drawn below the boxes): the name is kept clear of it.
+fn head_right_w(p: &mut P, kind: &str, mv: &Option<Move>, st: &Settings, hover: Option<&'static str>, folded: bool) -> f64 {
+    let mut w = 0.0;
+    if folded {
+        w += p.width("show \u{203a}", Face::Medium, 12.0) + 6.0 + 10.0;
+    }
+    if mv.as_ref().map_or(false, |m| m.card == kind) {
+        return w + p.width("DRAG TO MOVE \u{b7} ESC TO CANCEL", Face::Bold, 10.0) + 16.0;
+    }
+    if st.tile_order.iter().any(|o| o.0 == kind) {
+        w += p.width("RESET ORDER", Face::Bold, 9.5) + 14.0 + 10.0;
+    }
+    if !st.moved_tile && hover == Some(kind) {
+        w += p.width("and hold to move", Face::Medium, 11.0) + 6.0 + p.width("RIGHT CLICK", Face::Bold, 9.5) + 10.0;
+    }
+    w
+}
+
 /// A dashed outline.
 fn dashed(p: &mut P, x: f64, y: f64, w: f64, h: f64, rgb: u32) {
     let (d, g): (f64, f64) = (6.0, 4.0);
@@ -496,11 +752,18 @@ pub(super) fn move_to(mx: i32, my: i32) {
     // inside a box: before or after it by which half; else the nearest box in
     // the same row (or after the last), but only within the card
     let (l, t, r, b) = mine.iter().fold((i32::MAX, i32::MAX, i32::MIN, i32::MIN), |a, x| (a.0.min(x.px.0), a.1.min(x.px.1), a.2.max(x.px.2), a.3.max(x.px.3)));
-    if mx < l - 40 || mx > r + 60 || my < t - 40 || my > b + 40 {
+    // a wide margin round the card still counts, so a drop near it lands
+    let slack = ((r - l).max(b - t) / 6).max(90);
+    if mx < l - slack || mx > r + slack || my < t - slack || my > b + slack {
         m.to = None;
         return;
     }
-    let row: Vec<(usize, &&TileRect)> = mine.iter().enumerate().filter(|(_, x)| my >= x.px.1 - 6 && my < x.px.3 + 6).collect();
+    // the nearest row of boxes (the gap between rows counts for the closer
+    // one), then before or after a box by which half of it the mouse is over
+    let dist = |x: &TileRect| if my < x.px.1 { x.px.1 - my } else if my >= x.px.3 { my - x.px.3 + 1 } else { 0 };
+    let Some(near) = mine.iter().map(|x| dist(x)).min() else { m.to = Some(0); return };
+    let top = mine.iter().filter(|x| dist(x) == near).map(|x| x.px.1).min().unwrap_or(0);
+    let row: Vec<(usize, &&TileRect)> = mine.iter().enumerate().filter(|(_, x)| (x.px.1 - top).abs() < 8).collect();
     m.to = Some(match row.iter().find(|(_, x)| mx < (x.px.0 + x.px.2) / 2) {
         Some((i, _)) => *i,
         None => row.last().map_or(mine.len(), |(i, _)| i + 1),
@@ -563,7 +826,19 @@ pub(super) enum Row {
     G(&'static str),
     /// the frame pacing panel's switch
     Pace,
+    /// a Game settings box (GS_IDS)
+    Gs(u8),
 }
+
+/// How wide the name column down the left of the Game settings box is.
+const GS_SIDE: f64 = 150.0;
+
+
+/// The Game settings boxes: resolution, upscaler, preset, frame generation,
+/// V-Sync, low latency.
+pub(super) const GS_IDS: [&str; 7] = ["gs_res", "gs_up", "gs_preset", "gs_fg", "gs_vsync", "gs_lat", "gs_rt"];
+const GS_NAMES: [&str; 7] = ["RESOLUTION", "UPSCALER", "PRESET", "FRAME GEN", "V-SYNC", "LOW LATENCY", "RAY TRACING"];
+pub(super) const GS_COLOUR: u32 = 0x4FC3F7;
 
 /// Versions of one reading that share a row: (id, row name, its readings with
 /// their short labels for the cells).
@@ -595,6 +870,7 @@ impl Row {
             Row::M(i) => st.on[*i],
             Row::G(g) => members(g).iter().any(|&i| st.on[i]),
             Row::Pace => st.pace_on,
+            Row::Gs(n) => st.gs_on[(*n as usize).min(6)],
         }
     }
     fn act(&self) -> Act {
@@ -602,6 +878,7 @@ impl Row {
             Row::M(i) => Act::Metric(*i),
             Row::G(g) => Act::GroupTick(g),
             Row::Pace => Act::PaceOn,
+            Row::Gs(n) => Act::GsTick(*n),
         }
     }
     fn id(&self) -> &'static str {
@@ -609,6 +886,7 @@ impl Row {
             Row::M(i) => METRICS[*i].key,
             Row::G(g) => g,
             Row::Pace => "pace",
+            Row::Gs(n) => GS_IDS[(*n as usize).min(6)],
         }
     }
 }
@@ -626,6 +904,90 @@ pub(super) enum Entry {
     Head(&'static str),
     Line,
     Note(String),
+    /// one of a few, its name made now: (name, chosen, what it does)
+    Pick(String, bool, Act),
+    /// a heading made now
+    HeadS(String),
+}
+
+/// The Game settings lists: the upscaler and its modes (with the resolution
+/// each renders at), and the preset. Typed values show as they're typed.
+fn gs_entries(n: u8, ed: &Editing) -> Vec<Entry> {
+    use crate::gamesettings as gs;
+    use Entry::*;
+    let now = gs::now();
+    if !now.game {
+        return vec![Note("Start a game: picks are kept for each game".into())];
+    }
+    let (p, yours) = gs::pick(&now.key, &now.exe);
+    let mut v = Vec::new();
+    if n == 1 {
+        v.push(Head("UPSCALER"));
+        for (i, m) in gs::MAKERS.iter().enumerate() {
+            v.push(Pick(m.to_string(), p.maker == i as u8, Act::GsMaker(i as u8)));
+        }
+        if p.maker > 0 {
+            v.push(Line);
+            v.push(HeadS(match now.out {
+                Some((w, h)) => format!("MODE \u{b7} RENDER RESOLUTION AT {w} \u{d7} {h}"),
+                None => "MODE".into(),
+            }));
+            for (i, (nm, share)) in gs::modes(p.maker).iter().enumerate() {
+                let res = now.out.map(|o| gs::render(o, *share)).map_or(String::new(), |(w, h)| format!(" \u{b7} {w} \u{d7} {h}"));
+                v.push(Pick(format!("{nm} \u{b7} {}{res}", gs::pct_text(*share)), p.mode == i as i32, Act::GsMode(i as i32)));
+            }
+            let typed = match ed { Editing::GsCustom(t) => Some(format!("{t}|")), _ => None };
+            let cur = typed.unwrap_or_else(|| if p.custom >= 20.0 { gs::pct_text(p.custom / 100.0) } else { "type a %".into() });
+            v.push(Pick(format!("Custom \u{b7} {cur}"), p.mode == gs::CUSTOM, Act::EditGsCustom));
+            if now.up_from == "NVIDIA app override" {
+                v.push(Note(format!("NVIDIA app override in use: {}", now.mode.clone().unwrap_or_default())));
+            } else if !yours && p.mode >= 0 {
+                v.push(Note("Suggested by the game's settings file: your pick always wins".into()));
+            } else {
+                v.push(Note("Custom: games with a scale slider or dynamic resolution".into()));
+            }
+        }
+    } else if n == 2 {
+        v.push(Head("PRESET"));
+        for (i, nm) in gs::PRESETS.iter().enumerate() {
+            v.push(Pick(nm.to_string(), p.preset == i as i32, Act::GsPreset(i as i32)));
+        }
+        v.push(Pick("Not set".into(), p.preset < 0, Act::GsPreset(-1)));
+        v.push(Line);
+        let typed = match ed { Editing::GsName(t) => Some(format!("{t}|")), _ => None };
+        let cur = typed.unwrap_or_else(|| if p.name.is_empty() { "none (type one)".into() } else { p.name.clone() });
+        v.push(Pick(format!("Game's own name \u{b7} {cur}"), !p.name.is_empty(), Act::EditGsName));
+        if let Some(q) = &now.file_quality {
+            v.push(Note(format!("The game's settings file says {q}")));
+        } else {
+            v.push(Note("Your pick tags this game's sessions in History too".into()));
+        }
+    } else if n == 6 {
+        v.push(Head("RAY TRACING"));
+        let always = gs::always_on(&p, &now.exe);
+        for (i, nm) in gs::RT_NAMES.iter().enumerate() {
+            if i == 0 && always {
+                // the off rule: a game that always uses ray tracing can't be Off
+                v.push(Note("Off: can't be off in this game".into()));
+                continue;
+            }
+            v.push(Pick(nm.to_string(), yours && p.rt == i as i32, Act::GsRt(i as i32)));
+        }
+        v.push(Pick("Not set (follow the settings file)".into(), !yours || p.rt < 0, Act::GsRt(-1)));
+        v.push(Line);
+        v.push(Pick("Always on in this game".into(), always, Act::GsAlways));
+        if always && p.always == 0 {
+            v.push(Note("On FrameLens's always on list: untick if that's wrong".into()));
+        }
+        v.push(Note(match &now.file_rt {
+            Some(f) => format!("The game's settings file says {f}"),
+            None => "Not in this game's settings file: pick it here".into(),
+        }));
+    }
+    if now.file_old && matches!(n, 1 | 2 | 6) {
+        v.push(Note("The game's settings file is from older hardware: start the game once to update it".into()));
+    }
+    v
 }
 
 /// What's in a row's list of options (empty: it has none, so no button).
@@ -650,13 +1012,6 @@ fn entries_of_inner(st: &Settings, r: &Row) -> Vec<Entry> {
                           Radio("PresentMon", "PRESENTMON", st.lat_from == 2, Act::LatFrom(2)),
                           Line, Opt("Show what frame generation adds, in front of the latency (+24 ms)", "FG ADDED", st.fg_added, Act::FgAdded),
                           Opt("Show what's lowering it, after the figure (REFLEX \u{b7} XELL \u{b7} AL2)", "TAG", st.lat_tag, Act::LatTag)],
-            // over the last 30 seconds (like the lows) or the whole session
-            k @ ("avg" | "low1" | "low01") => {
-                let ses = match k { "avg" => st.avg_ses, "low1" => st.low1_ses, _ => st.low01_ses };
-                let n = match k { "avg" => 0u8, "low1" => 1, _ => 2 };
-                vec![Head("OVER \u{b7} PICK ONE"), Radio("The last 30 seconds", "30 S", !ses, Act::LowSes(n, false)),
-                     Radio("The whole session", "SESSION", ses, Act::LowSes(n, true))]
-            }
             "anim" => vec![Head("SHOW AS"), Opt("Real", "REAL", st.anim_real, Act::AnimAs(false)), Opt("Average", "AVG", st.anim_avg, Act::AnimAs(true))],
             "vram" => vec![Head("SHOW AS \u{b7} PICK ONE OR BOTH"), Opt("GB", "GB", st.vram_gb, Act::ShowAs(2)), Opt("Percent", "%", st.vram_pct, Act::ShowAs(3))],
             "self" => vec![Head("SHOW AS \u{b7} PICK ONE OR BOTH"), Opt("Memory (MB)", "MB", st.self_mb, Act::ShowAs(8)), Opt("CPU %", "CPU %", st.self_cpu, Act::ShowAs(9))],
@@ -687,6 +1042,7 @@ fn entries_of_inner(st: &Settings, r: &Row) -> Vec<Entry> {
             v
         }
         // how much it shows: picked from its button, so the box never grows a line
+        Row::Gs(_) => Vec::new(),
         Row::Pace => vec![Head("SHOWS THE LAST \u{b7} PICK ONE"),
                           Radio("1 minute", "1 MIN", st.pace_mins == 1, Act::PaceMins(1)),
                           Radio("2 minutes", "2 MIN", st.pace_mins == 2, Act::PaceMins(2)),
@@ -703,17 +1059,19 @@ fn entries_of_inner(st: &Settings, r: &Row) -> Vec<Entry> {
 
 /// The open list of options, hanging under its row (or over it when there's
 /// no room below), on top of the cards.
-fn draw_drop(p: &mut P, st: &Settings, dx: f64, ry: f64, dw: f64, rh: f64, r: &Row) {
-    let entries = entries_of(st, r);
+fn draw_drop(p: &mut P, st: &Settings, dx: f64, ry: f64, dw: f64, rh: f64, r: &Row, ed: &Editing) {
+    let entries = match r { Row::Gs(n) => gs_entries(*n, ed), _ => entries_of(st, r) };
     let item_h = 30.0;
     let hgt: f64 = 12.0 + entries.iter().map(|e| match e {
-        Entry::Head(_) => 24.0,
+        Entry::Head(_) | Entry::HeadS(_) => 24.0,
         Entry::Line => 9.0,
         Entry::Note(_) => 28.0,
         _ => item_h,
     }).sum::<f64>();
     let below = ry + rh - 2.0;
     let dy = if below + hgt > 1000.0 { (ry - hgt + 2.0).max(110.0) } else { below };
+    // inside the window's right edge
+    let dx = dx.min(1568.0 - dw).max(32.0);
     // a click anywhere else closes it (and does nothing else)
     p.hit(0.0, 0.0, 1600.0, 1100.0, Act::DropClose);
     p.fill(dx + 3.0, dy + 4.0, dw, hgt, 0x000000);
@@ -726,6 +1084,16 @@ fn draw_drop(p: &mut P, st: &Settings, dx: f64, ry: f64, dw: f64, rh: f64, r: &R
             Entry::Head(t) => {
                 p.text(dx + 12.0, y + 4.0, dw - 24.0, 18.0, t, Face::Semi, 10.0, FAINT, LEFT);
                 y += 24.0;
+            }
+            Entry::HeadS(t) => {
+                p.text(dx + 12.0, y + 4.0, dw - 24.0, 18.0, t, Face::Semi, 10.0, FAINT, LEFT);
+                y += 24.0;
+            }
+            Entry::Pick(name, on, a) => {
+                p.tick(dx + 12.0, y + 7.0, 16.0, *on);
+                p.text(dx + 36.0, y, dw - 48.0, item_h, name, Face::Semi, 13.0, TEXT, LEFT);
+                p.hit(dx + 4.0, y, dw - 8.0, item_h, a.clone());
+                y += item_h;
             }
             Entry::Line => {
                 p.fill(dx + 12.0, y + 4.0, dw - 24.0, 1.0, LINE);
@@ -761,6 +1129,7 @@ fn draw_drop(p: &mut P, st: &Settings, dx: f64, ry: f64, dw: f64, rh: f64, r: &R
 
 /// One reading on a card: the tile is its tick, its options sit in a strip
 /// at its foot.
+#[derive(Clone)]
 pub(super) struct Tile {
     name: String,
     /// a small line under the figure (why the frame rate is capped), with room
@@ -856,6 +1225,7 @@ fn tile_name(i: usize) -> String {
 /// The tiles of a card, from its rows (a group gives a tile per reading).
 fn tiles_of(p: &P, st: &Settings, rows: &[Row], idle_w: i32, ed: &Editing) -> Vec<Tile> {
     let mut out = Vec::new();
+    let mut gs_now: Option<crate::gamesettings::Now> = None;
     let one = |i: usize, foot: Vec<(String, bool, Act)>, more: Option<Row>| -> Tile {
         let (mut value, colour) = tile_value(i);
         let mut sub = None;
@@ -946,6 +1316,70 @@ fn tiles_of(p: &P, st: &Settings, rows: &[Row], idle_w: i32, ed: &Editing) -> Ve
                     out.push(one(i, foot, (n == 0 && more).then_some(*r)));
                 }
             }
+            Row::Gs(n) => {
+                let n = *n as usize;
+                let g = gs_now.get_or_insert_with(crate::gamesettings::now);
+                let sz = |s: (i32, i32)| format!("{} \u{d7} {}", s.0, s.1);
+                let wait = || ("--".to_string(), "start a game".to_string());
+                // only the upscaler and preset carry a small line (the render
+                // size, where the preset came from): the card fits with no scrolling
+                let (value, sub) = if !g.game { wait() } else {
+                    match n {
+                        0 => match (st.gs_res, g.render, g.out) {
+                            (1, Some(r), _) => (sz(r), String::new()),
+                            (_, _, Some(o)) => (sz(o), String::new()),
+                            _ => wait(),
+                        },
+                        1 => match (g.maker, &g.mode) {
+                            (0, _) => ("Off".into(), "PICK to choose".into()),
+                            // (a custom share: the maker and the share, "DLSS 62.5%")
+                            (m, Some(md)) => {
+                                let maker = crate::gamesettings::MAKERS[m as usize].split(' ').next().unwrap_or("");
+                                let custom = md.strip_prefix("Custom ");
+                                (match custom { Some(pc) => format!("{maker} {pc}"), None => format!("{maker} {md}") },
+                                 match (g.render, g.share) {
+                                     (Some(r), Some(_)) if custom.is_some() => format!("{} \u{b7} custom", sz(r)),
+                                     (Some(r), Some(s)) => format!("{} \u{b7} {}", sz(r), crate::gamesettings::pct_text(s)),
+                                     _ => g.up_from.to_string(),
+                                 })
+                            }
+                            (m, None) => (crate::gamesettings::MAKERS[m as usize].split(' ').next().unwrap_or("").to_string(), "pick the mode".into()),
+                        },
+                        2 => match &g.preset {
+                            Some(pr) => (pr.clone(), match (&g.file_quality, g.preset_from) {
+                                (Some(q), "settings file") => format!("file says {q}"),
+                                _ => g.preset_from.to_string(),
+                            }),
+                            None => ("--".into(), g.file_quality.as_ref().map_or("PICK to choose".into(), |q| format!("file says {q}"))),
+                        },
+                        6 => match &g.rt {
+                            Some(r) => (r.clone(), match (&g.file_rt, g.rt_from) {
+                                (Some(f), "settings file") => format!("file says {f}"),
+                                _ => g.rt_from.to_string(),
+                            }),
+                            None => ("--".into(), "PICK to choose".into()),
+                        },
+                        3 => (g.fg.clone().unwrap_or_else(|| "--".into()), String::new()),
+                        4 => (g.vsync.clone().unwrap_or_else(|| "--".into()), String::new()),
+                        _ => (g.lowlat.clone().unwrap_or_else(|| "--".into()), String::new()),
+                    }
+                };
+                // a settings file from older hardware: said, where it would have been used
+                let sub = if g.game && g.file_old && matches!(n, 1 | 2 | 6) && !sub.contains("your pick") && !sub.contains("override") {
+                    "file from older hardware".to_string()
+                } else { sub };
+                let (value, sub) = if !g.game { (value, if matches!(n, 1 | 2 | 6) { Some(sub) } else { None }) }
+                                   else { (value, matches!(n, 1 | 2 | 6).then_some(sub)) };
+                let foot: Vec<(String, bool, Act)> = match n {
+                    0 => vec![("OUT".into(), st.gs_res == 0, Act::GsRes(0)), ("RENDER".into(), st.gs_res == 1, Act::GsRes(1)),
+                              ("BOTH".into(), st.gs_res == 2, Act::GsRes(2))],
+                    1 | 2 | 6 => vec![("PICK".into(), false, Act::Drop(GS_IDS[n]))],
+                    _ => Vec::new(),
+                };
+                let on = st.gs_on[n];
+                out.push(Tile { name: GS_NAMES[n].into(), sub, key: None, value, colour: GS_COLOUR, on,
+                                act: Act::GsTick(n as u8), foot, more: matches!(n, 1 | 2 | 6).then_some(*r), cells: Vec::new(), w: 0.0, h: 0.0 });
+            }
             Row::Pace => {
                 let on = r.on(st);
                 let (foot, more) = cells_of(&entries_of_inner(st, r));
@@ -958,6 +1392,16 @@ fn tiles_of(p: &P, st: &Settings, rows: &[Row], idle_w: i32, ed: &Editing) -> Ve
     }
     for t in out.iter_mut() {
         t.w = tile_w(p, t);
+        // Game settings boxes: room for their longer lines (never shrinking)
+        if t.colour == GS_COLOUR && t.key.is_none() {
+            let need = (p.width(t.sub.as_deref().unwrap_or(""), Face::Semi, SUB_PX) + 20.0)
+                .max(p.width(&t.value, Face::Mono, FIG_PX) + 20.0).min(340.0);
+            static GSW: Mutex<[f64; 7]> = Mutex::new([0.0; 7]);
+            let i = GS_NAMES.iter().position(|x| *x == t.name).unwrap_or(0);
+            let mut g = GSW.lock().unwrap();
+            g[i] = g[i].max(need).max(t.w);
+            t.w = g[i].ceil();
+        }
         t.h = TILE_TOP + if t.sub.is_some() { SUB_H } else { 0.0 } + if t.foot.is_empty() && t.more.is_none() { 0.0 } else { TILE_FOOT };
     }
     out
@@ -981,7 +1425,7 @@ fn tile_w(p: &P, t: &Tile) -> f64 {
         Some("ram" | "vram") => "00.0 GB 100%",
         // room for big figures from the start, so a box never grows later
         Some("fps") => "0000",
-        Some("avg" | "low1" | "low01") => "000 SES",
+        Some("avg" | "low1" | "low01") => "0000",
         Some("ft") => "00.0 \u{b7} 000.0 ms",
         Some("gpu_busy" | "cpu_busy") => "000.0 ms",
         Some("lat" | "ping") => "0000 ms",
@@ -1061,7 +1505,7 @@ fn draw_tile(p: &mut P, t: &Tile, x: f64, y: f64, h: f64, open: Option<&'static 
     p.text(x + 10.0, y + 6.0, t.w - 14.0, 17.0, &t.name, Face::Semi, NAME_PX, if t.on { acc } else { FAINT }, LEFT);
     let vy = y + 23.0;
     if t.cells.is_empty() {
-        // a figure with a small tag after it (SES: the whole session)
+        // a figure with a small tag after it (HOT, MEM: which temperature)
         let (fig, tag) = t.value.split_once('\x1e').unwrap_or((&t.value, ""));
         p.text(x + 10.0, vy, t.w - 14.0, 30.0, fig, Face::Mono, FIG_PX, if t.on { t.colour } else { 0x4A5563 }, LEFT);
         if !tag.is_empty() {
@@ -1121,6 +1565,10 @@ fn draw_tile(p: &mut P, t: &Tile, x: f64, y: f64, h: f64, open: Option<&'static 
             p.text(cx, fy, w, TILE_FOOT, label, Face::Semi, FOOT_PX, if *sel { if t.on { ink() } else { TEXT } } else { FAINT }, CENTRE);
             p.hit(cx, fy, w, TILE_FOOT, act.clone());
             cx += w;
+        }
+        // a lone PICK opens the list from anywhere along the strip
+        if t.more.is_some() && t.foot.len() == 1 && matches!(t.foot[0].2, Act::Drop(_)) {
+            p.hit(x + 1.0, fy, t.w - 24.0, TILE_FOOT, t.foot[0].2.clone());
         }
         if let Some(r) = t.more {
             let is_open = open == Some(r.id());

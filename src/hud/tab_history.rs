@@ -43,414 +43,289 @@ pub(super) fn hist_game(p: &mut P, key: &str, game: &history::Game, ss: &[histor
             g.fitted = key.to_string();
             hist_fit(&mut g, &dd);
         }
-        if g.anim.map_or(false, |(t, _, _)| t.elapsed().as_millis() > 450) {
-            g.anim = None;
-        }
         let _ = v;
         g.clone()
     };
     let x0 = 348.0;
     let w0 = 1220.0;
-    p.game_backdrop(x0, 104.0, w0, 68.0, key);
-    p.text(x0, 112.0, 700.0, 34.0, &game.title, Face::Bold, 25.0, TEXT, LEFT);
-    let eras = if dd.eras.len() > 1 {
-        format!(" \u{b7} graphics cards: {}", dd.eras.iter().map(|e| e.gpu.clone()).collect::<Vec<_>>().join(" \u{2192} "))
-    } else {
-        String::new()
-    };
-    // shorter while RESET NUMBERS has its line on the right
-    let nn = crate::numbers::armed(crate::numbers::HIST) || crate::numbers::done_line(crate::numbers::HIST).is_some();
-    p.text(x0, 146.0, if nn { w0 - 790.0 } else { 900.0 }, 18.0,
-           &format!("First played {} {} \u{b7} {} days played \u{b7} last played {}{eras}",
-                    history::day_text(game.first), history::local(game.first).0, dd.days.len(), history::ago(game.last).to_lowercase()),
+    p.text(x0, 108.0, 900.0, 34.0, &game.title, Face::Bold, 25.0, TEXT, LEFT);
+    let ago = history::ago(game.last).to_lowercase();
+    p.text(x0, 142.0, 700.0, 18.0,
+           &format!("{} day{} \u{b7} {} session{} \u{b7} last {ago}", dd.days.len(), if dd.days.len() == 1 { "" } else { "s" },
+                    game.sessions, if game.sessions == 1 { "" } else { "s" }),
            Face::Medium, 12.5, MUTED, LEFT);
-    // patch notes, export, reset numbers, delete
-    let mut bx = x0 + w0;
-    let del = if v.del { "CLICK AGAIN TO DELETE" } else { "DELETE GAME" };
-    let bw = p.width(del, Face::Semi, 11.5) + 22.0;
-    bx -= bw;
-    p.button(bx, 116.0, bw, 26.0, del, false, 11.5, Act::HistDelete);
-    if v.del {
-        p.border(bx, 116.0, bw, 26.0, RED);
+    // one menu for the rarer things: patch notes, export, reset, delete
+    let mx = x0 + w0 - 44.0;
+    p.more_button(mx, 112.0, POP_HIST);
+    let nn = crate::numbers::armed(crate::numbers::HIST) || crate::numbers::done_line(crate::numbers::HIST).is_some();
+    if nn {
+        numbers_controls(p, crate::numbers::HIST, Some(key), mx - 6.0, 112.0, 30.0, 146.0, x0 + w0);
+    } else if !v.note.is_empty() {
+        p.text(x0 + w0 - 700.0, 146.0, 700.0, 16.0, &v.note, Face::Medium, 11.5, C_OK, RIGHT);
     }
-    bx = numbers_controls(p, crate::numbers::HIST, Some(key), bx - 4.0, 116.0, 26.0, 148.0, x0 + w0);
-    // while choosing this game or all, export and patch notes make room
     let pn = settings::get_normal().patch_notes;
-    if !crate::numbers::armed(crate::numbers::HIST) {
-        let bw = p.width("EXPORT CSV", Face::Semi, 11.5) + 22.0;
-        bx -= bw + 4.0;
-        p.button(bx, 116.0, bw, 26.0, "EXPORT CSV", false, 11.5, Act::HistExport);
-        let lab = if pn { "STEAM PATCH NOTES ON" } else { "STEAM PATCH NOTES OFF" };
-        let bw = p.width(lab, Face::Semi, 11.5) + 22.0;
-        bx -= bw + 4.0;
-        p.button(bx, 116.0, bw, 26.0, lab, pn, 11.5, Act::PatchNotes);
-    }
     if pn {
         history::refresh_notes(key);
     }
-    let numbers_note = crate::numbers::armed(crate::numbers::HIST) || crate::numbers::done_line(crate::numbers::HIST).is_some();
-    if !v.note.is_empty() && !numbers_note {
-        p.text(x0 + w0 - 700.0, 148.0, 700.0, 16.0, &v.note, Face::Medium, 11.0, C_OK, RIGHT);
-    }
 
-    let (items, overview) = hist_items(&dd, &v);
-    let per = strip_per(v.level);
-    let pages = ((items.len() + per - 1) / per).max(1);
-    let page = v.spage.unwrap_or(pages - 1).min(pages - 1);
-    let (a, b) = page_span(items.len(), per, page);
-    let shown: Vec<&Item> = items[a..b].iter().collect();
-    let sel = v.sel.filter(|&i| i < shown.len());
-    let cur: &Item = sel.map(|i| shown[i]).unwrap_or(&overview);
-    let mon = history::MONTHS;
+    let bk = hist_buckets(&dd, &v);
+    let in_view: Vec<usize> = bk.iter().flat_map(|b| b.days.iter().copied()).collect();
+    let all = sum_of(&dd, &in_view);
 
-    // the trail, on the left
-    let ry = 178.0;
-    let mut crumbs: Vec<(String, Act)> = vec![("All time".into(), Act::HistCrumb(0))];
-    if v.level >= 1 {
-        crumbs.push((v.year.to_string(), Act::HistCrumb(1)));
-    }
-    if v.level == 2 {
-        crumbs.push(("Weeks".into(), Act::HistCrumb(2)));
-    }
-    if v.level == 3 {
-        crumbs.push((mon[v.month as usize - 1].into(), Act::HistCrumb(3)));
-    }
-    if let Some(i) = sel {
-        crumbs.push((shown[i].name.clone(), Act::HistCrumb(9)));
-    }
-    let mut cx = x0;
-    for (i, (t, a)) in crumbs.iter().enumerate() {
-        let last = i == crumbs.len() - 1;
-        let face = if last { Face::Bold } else { Face::Medium };
-        let tw = p.width(t, face, 13.5);
-        p.text(cx, ry, tw + 4.0, 22.0, t, face, 13.5, if last { lime() } else { MUTED }, LEFT);
-        if !last {
-            p.hit(cx, ry, tw, 22.0, a.clone());
-            p.text(cx + tw + 6.0, ry, 14.0, 22.0, "\u{203a}", Face::Medium, 13.5, 0x3A444F, LEFT);
-        }
-        cx += tw + 22.0;
-    }
-    // the scale, and the calendar, on the right
-    let mut bx = x0 + w0;
-    let gw_ = p.width("GO TO DATE", Face::Semi, 11.0) + 22.0;
-    bx -= gw_;
-    p.button(bx, ry - 1.0, gw_, 24.0, "GO TO DATE", v.cal.is_some(), 11.0, Act::HistCal(0));
-    let cal_x = bx;
-    bx -= 10.0;
-    for (i, l) in ["DAYS", "WEEKS", "MONTHS", "YEARS"].iter().enumerate() {
-        let lv = 3 - i as u8;
-        let bw = p.width(l, Face::Semi, 11.0) + 20.0;
-        bx -= bw;
-        p.button(bx, ry - 1.0, bw, 24.0, l, v.level == lv, 11.0, Act::HistLevel(lv));
-        bx -= 2.0;
-    }
-
-    // the strip
-    let sy = 210.0;
-    let sh = 58.0;
-    p.button(x0, sy, 28.0, sh, "\u{2039}", false, 16.0, Act::HistSPage(-1));
-    p.button(x0 + w0 - 28.0, sy, 28.0, sh, "\u{203a}", false, 16.0, Act::HistSPage(1));
-    if page == 0 {
-        p.fill_a(x0 + 1.0, sy + 1.0, 26.0, sh - 2.0, 0x07090C, 0.6);
-    }
-    if page + 1 >= pages {
-        p.fill_a(x0 + w0 - 27.0, sy + 1.0, 26.0, sh - 2.0, 0x07090C, 0.6);
-    }
-    let n = shown.len().max(1);
-    let sw = (w0 - 72.0 - (n as f64 - 1.0) * 6.0) / n as f64;
-    let maxs = shown.iter().map(|it| sum_of(&dd, &it.days).secs).fold(1.0f32, f32::max);
-    for (i, it) in shown.iter().enumerate() {
-        let x = x0 + 36.0 + i as f64 * (sw + 6.0);
-        let s = sum_of(&dd, &it.days);
-        let played = !it.days.is_empty();
-        let on = sel == Some(i);
-        let (bg, fg, edge) = if on { (lime(), ink(), lime()) } else if played { (0x0B0F14, TEXT, LINE) } else { (0x07090C, 0x3A444F, LINE3) };
-        p.fill(x, sy, sw, sh, bg);
-        p.border(x, sy, sw, sh, edge);
-        p.text(x, sy + 6.0, sw, 13.0, &it.top, Face::Semi, 9.5, if on { ink() } else if played { FAINT } else { 0x2E3740 }, CENTRE);
-        p.text(x, sy + 19.0, sw, 20.0, &it.big, Face::Bold, 15.5, fg, CENTRE);
-        let mins = (s.secs / 60.0).round() as i64;
-        let sub = if !played { "not played".to_string() } else if mins < 60 { format!("{mins} m") } else if mins < 600 { format!("{} h {:02}", mins / 60, mins % 60) } else { format!("{} h", (mins + 30) / 60) };
-        p.text(x, sy + 38.0, sw, 13.0, &sub, Face::Medium, 10.0, if on { ink() } else { MUTED }, CENTRE);
-        let bw = sw * 0.6;
-        p.fill(x + (sw - bw) / 2.0, sy + sh - 7.0, bw, 3.0, if on { 0x8FB024 } else { LINE });
-        p.fill(x + (sw - bw) / 2.0, sy + sh - 7.0, bw * (s.secs / maxs) as f64, 3.0, if on { ink() } else { C_REAL });
-        if played {
-            p.hit(x, sy, sw, sh, Act::HistPick(i));
-        }
-    }
-
-    // five figures for what's picked
-    let all = sum_of(&dd, &cur.days);
-    let era = cur.days.last().map(|&i| dd.days[i].era).unwrap_or(0);
-    let era_avg = dd.eras.get(era).map(|e| e.real).unwrap_or(f32::NAN);
-    let era_name = dd.eras.get(era).map(|e| e.gpu.clone()).unwrap_or_default();
-    let nsess: usize = cur.days.iter().map(|&i| dd.days[i].sess.len()).sum();
-    let cw = (w0 - 50.0) / 6.0;
-    let y = 278.0;
+    // four figures for what's in view
+    let fy = 176.0;
+    let fg = in_view.last().and_then(|&i| dd.days[i].sess.last()).map(|&si| ss[si].fg.clone()).unwrap_or_default();
+    let fg_mult = fg.split_whitespace().next().unwrap_or("").to_string();
+    let real_sub = if !fg.is_empty() && all.real.is_finite() { format!("real {} \u{b7} FG {fg_mult}", num_or(all.real, 0)) } else { "average".into() };
     let secs = all.secs as i64;
-    p.stat(x0, y, cw, "PLAYED", &format!("{}:{:02}", secs / 3600, (secs % 3600) / 60), "h",
-           &format!("{} session{} \u{b7} {}", nsess, if nsess == 1 { "" } else { "s" }, cur.name), MUTED, TEXT);
-    let fg = cur.days.last().and_then(|&i| dd.days[i].sess.last()).and_then(|&si| ss[si].mins.last()).map(|m| m.fg.clone()).unwrap_or_default();
-    let fgt = if fg.is_empty() { "no frame generation".to_string() } else { format!("FG {}", fg.split_whitespace().next().unwrap_or("")) };
-    p.stat(x0 + (cw + 10.0), y, cw, "FPS SHOWN", &num_or(all.shown, 0), "avg", &fgt, MUTED, C_SHOWN);
-    let (t, c) = change_text(pct(era_avg, all.real), true);
-    let vs = if dd.eras.len() > 1 { format!("{era_name} avg") } else { "your avg".into() };
-    p.stat(x0 + 2.0 * (cw + 10.0), y, cw, "REAL FPS", &num_or(all.real, 0), "avg",
-           &if v.level == 0 && sel.is_none() { "the game's own frames".into() } else if t.is_empty() { format!("same as {vs}") } else { format!("{t} vs {vs}") },
-           if v.level == 0 && sel.is_none() { MUTED } else { c }, C_REAL);
-    p.stat(x0 + 3.0 * (cw + 10.0), y, cw, "1% LOW", &num_or(all.low1, 0), "on screen", &format!("0.1% low {}", num_or(all.low01, 0)), MUTED, C_LOW);
-    p.stat(x0 + 4.0 * (cw + 10.0), y, cw, "STUTTERS", &num_or(all.stut_h, 1), "/ hour",
-           &if all.stut.is_finite() { format!("{:.0} in all", all.stut) } else { "counted from 1.39".into() }, MUTED, TEXT);
-    p.stat(x0 + 5.0 * (cw + 10.0), y, cw, "LATENCY", &num_or(all.lat, 0), "ms avg",
-           &if all.lat_max.is_finite() { format!("max {:.0} ms", all.lat_max) } else { "PC latency".into() }, MUTED, TEXT);
+    let figs: [(&str, String, String, u32); 4] = [
+        ("FPS", num_or(if all.shown.is_finite() { all.shown } else { all.real }, 0), real_sub, C_SHOWN),
+        ("1% LOW", num_or(all.low1, 0), "on screen".into(), C_LOW),
+        ("STUTTERS", num_or(all.stut_h, 0), "per hour".into(), TEXT),
+        ("PLAYED", format!("{}:{:02}", secs / 3600, (secs % 3600) / 60), "hours".into(), TEXT),
+    ];
+    let mut fx = x0;
+    for (lab, val, sub, rgb) in figs.iter() {
+        p.text(fx, fy, 260.0, 16.0, lab, Face::Semi, 11.0, FAINT, LEFT);
+        p.text(fx, fy + 16.0, 300.0, 52.0, val, Face::Bold, 44.0, *rgb, LEFT);
+        p.text(fx, fy + 70.0, 300.0, 16.0, sub, Face::Medium, 12.0, MUTED, LEFT);
+        fx += p.width(val, Face::Bold, 44.0).max(p.width(sub, Face::Medium, 12.0)).max(90.0) + 80.0;
+    }
 
-    // the graph
-    let (cx, cy, cwid, chh) = (x0, 372.0, w0, 272.0);
-    p.fill(cx, cy, cwid, chh, 0x0B0F14);
-    p.border(cx, cy, cwid, chh, LINE);
-    p.text(cx + 14.0, cy + 10.0, 760.0, 14.0, &cur.title, Face::Semi, 10.5, FAINT, LEFT);
-    let heat = matches!(cur.panel, Panel::Heat);
+    // the span: week, month, year or all time, and the arrows to step through
+    let ry = 272.0;
+    let mut sx = x0;
+    for (lab, lv) in [("WEEK", 2u8), ("MONTH", 3), ("YEAR", 1), ("ALL", 0)] {
+        let on = v.level == lv;
+        let tw = p.width(lab, Face::Bold, 13.5);
+        p.text(sx, ry, tw + 4.0, 22.0, lab, Face::Bold, 13.5, if on { lime() } else { FAINT }, LEFT);
+        if on {
+            p.fill(sx, ry + 23.0, tw, 2.0, lime());
+        }
+        p.hit(sx - 6.0, ry - 4.0, tw + 12.0, 30.0, Act::HistLevel(lv));
+        sx += tw + 26.0;
+    }
+    let span = span_name(&v);
+    if v.level == 0 {
+        p.text(x0 + w0 - 400.0, ry, 400.0, 22.0, &span, Face::Medium, 13.0, 0xC9D1D9, RIGHT);
+    } else {
+        p.button(x0 + w0 - 30.0, ry - 3.0, 30.0, 28.0, "\u{203a}", false, 15.0, Act::HistSPage(1));
+        p.text(x0 + w0 - 340.0, ry, 300.0, 22.0, &span, Face::Medium, 13.0, 0xC9D1D9, RIGHT);
+        let tw = p.width(&span, Face::Medium, 13.0);
+        p.button(x0 + w0 - 40.0 - tw - 40.0, ry - 3.0, 30.0, 28.0, "\u{2039}", false, 15.0, Act::HistSPage(-1));
+    }
+
+    // what changed: game patches, drivers, Windows, a new graphics card
     let notes = history::notes(key);
     let all_s: Vec<&history::Sess> = ss.iter().collect();
     let chg = changes(&all_s, &notes);
-    if heat {
-        // colour by, and the scale
-        let mut lx = cx + cwid - 14.0;
-        for (l, hrs) in [("HOURS PLAYED", true), ("REAL FPS", false)] {
-            let bw = p.width(l, Face::Semi, 10.5) + 18.0;
-            lx -= bw;
-            p.button(lx, cy + 6.0, bw, 20.0, l, v.heat_hours == hrs, 10.5, Act::HistHeat(hrs));
-            lx -= 2.0;
+    let day_marks = |di: usize| -> bool {
+        (di > 0 && dd.days[di].era != dd.days[di - 1].era) || chg.iter().any(|c| dd.days[di].sess.contains(&c.at))
+    };
+
+    // the chart: FPS as a line, the 1% low as a soft band under it
+    let (cx, cy, cw, ch) = (x0, 314.0, w0, 540.0);
+    let (gx, gy, gw, gh) = (cx + 40.0, cy + 8.0, cw - 48.0, ch - 40.0);
+    let fps_of = |s: &history::Sum| if s.shown.is_finite() { s.shown } else { s.real };
+    let sums: Vec<history::Sum> = bk.iter().map(|b| sum_of(&dd, &b.days)).collect();
+    let peak = sums.iter().map(|s| fps_of(s)).filter(|v| v.is_finite()).fold(30.0f32, f32::max);
+    let top = chart_top(peak);
+    for i in 0..=4 {
+        let val = top / 4.0 * i as f32;
+        let yy = gy + gh - gh * i as f64 / 4.0;
+        p.fill_a(gx, yy, gw, 1.0, 0xFFFFFF, if i == 0 { 0.12 } else { 0.06 });
+        p.text(cx, yy - 7.0, 32.0, 14.0, &format!("{val:.0}"), Face::Mono, 9.5, FAINT, RIGHT);
+    }
+    let n = bk.len().max(1);
+    let step = gw / n as f64;
+    let xi = |i: usize| gx + step * (i as f64 + 0.5);
+    let yv = |v: f32| gy + gh - (v.clamp(0.0, top) / top) as f64 * gh;
+    let mut line: Vec<(f64, f64)> = Vec::new();
+    let mut low: Vec<(f64, f64)> = Vec::new();
+    for (i, s) in sums.iter().enumerate() {
+        if bk[i].days.is_empty() {
+            continue;
         }
-        let ramp = if v.heat_hours { HEAT_HOURS } else { HEAT_FPS };
-        let (lo, hi) = if v.heat_hours { ("Less", "More") } else { ("Slower", "Faster") };
-        lx -= 12.0;
-        let tw = p.width(hi, Face::Medium, 11.0);
-        lx -= tw;
-        p.text(lx, cy + 6.0, tw + 4.0, 20.0, hi, Face::Medium, 11.0, MUTED, LEFT);
-        for k in (0..5).rev() {
-            lx -= 12.0;
-            p.fill(lx, cy + 11.0, 10.0, 10.0, ramp[k]);
+        let f = fps_of(s);
+        if f.is_finite() {
+            line.push((xi(i), yv(f)));
         }
-        let tw = p.width(lo, Face::Medium, 11.0);
-        lx -= tw + 6.0;
-        p.text(lx, cy + 6.0, tw + 4.0, 20.0, lo, Face::Medium, 11.0, MUTED, LEFT);
-        let t = "Click a day to open it";
-        let tw = p.width(t, Face::Medium, 11.0);
-        lx -= tw + 18.0;
-        p.text(lx, cy + 6.0, tw + 4.0, 20.0, t, Face::Medium, 11.0, MUTED, LEFT);
-        draw_heat(p, &dd, v.heat_hours, cx + 16.0, cy + 36.0, cwid - 32.0);
-    } else {
-        let mut lx = cx + cwid - 14.0;
-        for (label, rgb, dash) in [("Patch, driver, Windows", C_PATCH, 2u8), ("1% low", C_LOW, 1), ("Real FPS", C_REAL, 0), ("Shown FPS", C_SHOWN, 0)] {
-            let tw = p.width(label, Face::Semi, 11.5);
-            lx -= tw;
-            p.text(lx, cy + 8.0, tw + 4.0, 16.0, label, Face::Semi, 11.5, 0xB4BCC6, LEFT);
-            lx -= 20.0;
-            match dash {
-                0 => p.fill(lx, cy + 15.0, 14.0, 3.0, rgb),
-                1 => {
-                    p.fill(lx, cy + 15.0, 5.0, 2.0, rgb);
-                    p.fill(lx + 8.0, cy + 15.0, 5.0, 2.0, rgb);
-                }
-                _ => p.fill(lx + 5.0, cy + 10.0, 3.0, 12.0, rgb),
-            }
-            lx -= 12.0;
+        if s.low1.is_finite() {
+            low.push((xi(i), yv(s.low1)));
         }
-        let (gx, gy, gw, gh) = (cx + 44.0, cy + 34.0, cwid - 64.0, 140.0);
-        // the panels in play: the one shown, and while sliding the one it came from
-        let panel_of = |i: i32| -> &Item { if i < 0 || i as usize >= shown.len() { &overview } else { shown[i as usize] } };
-        let mut draw: Vec<(&Item, f64)> = vec![(cur, 0.0)];
-        if let Some((t0, from, to)) = v.anim {
-            let k = (t0.elapsed().as_secs_f64() / 0.42).min(1.0);
-            let e = 1.0 - (1.0 - k).powi(3);
-            let dir = if to > from { 1.0 } else { -1.0 };
-            draw = vec![(panel_of(from), -dir * e * gw), (cur, dir * (1.0 - e) * gw)];
+    }
+    if low.len() >= 2 {
+        let mut band = low.clone();
+        band.push((low.last().unwrap().0, gy + gh));
+        band.push((low[0].0, gy + gh));
+        p.poly(&band, C_LOW, 0.14);
+        p.line(&low, 1.5, C_LOW, 0.7);
+    }
+    p.line(&line, 2.5, C_SHOWN, 1.0);
+    if line.len() == 1 {
+        p.dot(line[0].0, line[0].1, 3.5, C_SHOWN);
+    }
+    // the day picked: a faint line down from it
+    let picked = v.sel.and_then(|di| bk.iter().position(|b| b.month.is_none() && b.days.contains(&di)));
+    if let Some(i) = picked {
+        let f = fps_of(&sums[i]);
+        let y0 = if f.is_finite() { yv(f) + 8.0 } else { gy };
+        p.dashed(&[(xi(i), y0), (xi(i), gy + gh)], 1.0, lime());
+    }
+    // a dot wherever something changed
+    for (i, b) in bk.iter().enumerate() {
+        let f = fps_of(&sums[i]);
+        if f.is_finite() && b.days.iter().any(|&di| day_marks(di)) {
+            p.dot(xi(i), yv(f), 7.0, 0x0B0F14);
+            p.dot(xi(i), yv(f), 5.0, lime());
         }
-        let mut peak = 30.0f32;
-        for (it, _) in &draw {
-            for &i in &it.days {
-                let s = &dd.days[i].sum;
-                peak = peak.max(s.shown.max(s.real));
-                if matches!(it.panel, Panel::Sessions(_)) {
-                    for &si in &dd.days[i].sess {
-                        for m in &ss[si].mins {
-                            if m.shown.is_finite() { peak = peak.max(m.shown); }
-                            if m.real.is_finite() { peak = peak.max(m.real); }
-                        }
-                    }
-                }
-            }
+    }
+    // the labels along the bottom, thinned so they never meet
+    let mut last_end = f64::MIN;
+    for (i, b) in bk.iter().enumerate() {
+        let lw = p.width(&b.label, Face::Semi, 11.0) + 8.0;
+        let x = xi(i);
+        if x - lw / 2.0 < last_end + 6.0 {
+            continue;
         }
-        let top = chart_top(peak);
-        for i in 1..=4 {
-            let val = top / 4.0 * i as f32;
-            let yy = gy + gh - gh * i as f64 / 4.0;
-            p.fill_a(gx, yy, gw, 1.0, 0xFFFFFF, 0.07);
-            p.text(cx + 4.0, yy - 7.0, 34.0, 14.0, &format!("{val:.0}"), Face::Mono, 9.5, FAINT, RIGHT);
+        p.text(x - lw / 2.0, gy + gh + 8.0, lw, 14.0, &b.label, Face::Semi, 11.0, if b.days.is_empty() { 0x3A444F } else { MUTED }, CENTRE);
+        last_end = x + lw / 2.0;
+    }
+    if in_view.is_empty() {
+        p.text(gx, gy, gw, gh, "Not played in this stretch", Face::Medium, 13.0, FAINT, CENTRE);
+    }
+    // a click on a day opens its card, on a month opens that month
+    for (i, b) in bk.iter().enumerate() {
+        if !b.days.is_empty() {
+            p.hit(xi(i) - step / 2.0, gy, step, gh + 24.0, Act::HistPick(i));
         }
-        p.fill_a(gx, gy + gh, gw, 1.0, 0xFFFFFF, 0.12);
-        for (it, ox) in &draw {
-            match &it.panel {
-                Panel::Buckets(b) => draw_buckets(p, &dd, b, gx, gy, gw, gh, top, *ox, gx, gx + gw),
-                Panel::Sessions(di) => draw_day(p, ss, &dd, *di, &chg, gx, gy, gw, gh, top, *ox, gx, gx + gw),
-                Panel::Heat => {}
-            }
-        }
-        if cur.days.is_empty() {
-            p.text(gx, gy, gw, gh, "Not played", Face::Medium, 13.0, FAINT, CENTRE);
-        }
-        // the latest two changes in what's shown, before and after
-        let in_view: std::collections::HashSet<usize> = cur.days.iter().flat_map(|&i| dd.days[i].sess.iter().copied()).collect();
-        let mut latest: Vec<&Change> = chg.iter().filter(|c| in_view.contains(&c.at)).collect();
-        latest.sort_by_key(|c| (std::cmp::Reverse(c.at), c.kind));
-        let by = cy + chh - 70.0;
-        p.fill(cx + 14.0, by, cwid - 28.0, 60.0, 0x10141A);
-        p.border(cx + 14.0, by, cwid - 28.0, 60.0, LINE);
-        if latest.is_empty() {
-            p.text(cx + 28.0, by, cwid - 56.0, 60.0, "Game patches, driver updates and Windows updates in this stretch are marked here, with a before and after summary.",
-                   Face::Medium, 12.5, 0xB4BCC6, LEFT);
-        }
-        for (j, c) in latest.iter().take(2).enumerate() {
-            let ly = by + 1.0 + j as f64 * 29.0;
-            let rgb = change_rgb(c.kind);
-            p.fill(cx + 26.0, ly + 8.0, 3.0, 14.0, rgb);
-            let mut tw = cwid - 70.0;
-            if !c.url.is_empty() {
-                let bw = p.width("PATCH NOTES", Face::Semi, 10.5) + 18.0;
-                p.button(cx + cwid - 26.0 - bw, ly + 4.0, bw, 22.0, "PATCH NOTES", false, 10.5, Act::OpenUrl(c.url.clone()));
-                tw -= bw + 10.0;
-            }
-            let when = history::day_text(ss[c.at].start);
-            p.text(cx + 36.0, ly, tw, 30.0, &format!("{when}: {}", c.text), Face::Medium, 12.0, 0xB4BCC6, LEFT);
-        }
+    }
+    // the key
+    let ky = cy + ch + 4.0;
+    let mut kx = gx;
+    p.fill(kx, ky + 8.0, 14.0, 3.0, C_SHOWN);
+    p.text(kx + 20.0, ky, 60.0, 18.0, "FPS", Face::Medium, 11.5, MUTED, LEFT);
+    kx += 70.0;
+    p.fill_a(kx, ky + 4.0, 14.0, 10.0, C_LOW, 0.3);
+    p.text(kx + 20.0, ky, 80.0, 18.0, "1% low", Face::Medium, 11.5, MUTED, LEFT);
+    kx += 86.0;
+    p.dot(kx + 5.0, ky + 9.0, 4.5, lime());
+    let how = if matches!(v.level, 0 | 1) { "click a month to open it" } else { "click a day for its details and sessions" };
+    p.text(kx + 16.0, ky, 700.0, 18.0, &format!("patch, driver, Windows update or new graphics card \u{b7} {how}"), Face::Medium, 11.5, MUTED, LEFT);
+
+    // the card for the day picked
+    if let (Some(i), Some(di)) = (picked, v.sel) {
+        day_card(p, ss, &dd, &chg, di, &v, xi(i), { let f = fps_of(&sums[i]); if f.is_finite() { yv(f) } else { gy + gh / 2.0 } }, gx, gy, gw, gh);
     }
 
-    // the table: what the graph shows, newest first
-    let (tx, ty, tw, th) = (x0, 656.0, w0, 264.0);
-    p.fill(tx, ty, tw, th, CARD);
-    p.border(tx, ty, tw, th, LINE);
-    let rows = 7usize;
-    if let Panel::Sessions(di) = cur.panel {
-        let cols: [(&str, f64, u8); 10] = [("START", 12.0, LEFT), ("TIME", 190.0, RIGHT), ("SHOWN", 290.0, RIGHT), ("REAL", 380.0, RIGHT),
-            ("1% LOW", 480.0, RIGHT), ("STUTTER/H", 590.0, RIGHT), ("GPU MAX", 690.0, RIGHT), ("RESOLUTION", 730.0, LEFT), ("DRIVER", 880.0, LEFT),
-            ("PRESET", 1040.0, LEFT)];
-        for (l, c2, al) in cols {
-            let (xx, ww) = if al == RIGHT { (tx + c2 - 100.0, 100.0) } else { (tx + c2, 140.0) };
-            p.text(xx, ty, ww, 28.0, l, Face::Semi, 10.5, FAINT, al);
-        }
-        p.fill(tx, ty + 28.0, tw, 1.0, LINE);
-        let list: Vec<usize> = dd.days[di].sess.iter().rev().copied().collect();
-        for (i, &si) in list.iter().take(rows).enumerate() {
-            let s = &ss[si];
-            let ry = ty + 29.0 + i as f64 * 30.0;
-            let sm = s.sum();
-            p.hit(tx, ry, tw, 30.0, Act::HistOpen(s.start));
-            let cells: [(String, u32); 9] = [
-                (history::clock(s.start), TEXT),
-                (history::played(sm.secs), TEXT),
-                (num_or(sm.shown, 0), C_SHOWN),
-                (num_or(sm.real, 0), C_REAL),
-                (num_or(sm.low1, 0), C_LOW),
-                (num_or(sm.stut_h, 1), if sm.stut_h > 4.0 { AMBER } else { TEXT }),
-                (if sm.gpu_t_max.is_finite() { format!("{:.0}\u{b0}", settings::temp32(sm.gpu_t_max)) } else { "\u{2013}".into() }, TEXT),
-                (if s.res.is_empty() { "\u{2013}".into() } else { s.res.replace('x', " \u{d7} ") }, TEXT),
-                (if s.driver.is_empty() { "\u{2013}".into() } else { s.driver.clone() }, TEXT),
-            ];
-            for (j, (t, rgb)) in cells.iter().enumerate() {
-                let (_, c2, al) = cols[j];
-                let face = if al == RIGHT { Face::Mono } else { Face::Medium };
-                let (xx, ww) = if al == RIGHT { (tx + c2 - 100.0, 100.0) } else { (tx + c2, 150.0) };
-                p.text(xx, ry, ww, 30.0, t, face, 12.5, *rgb, al);
-            }
-            let pr = if !s.preset.is_empty() { format!("{} \u{25bc}", s.preset) }
-                     else if !s.up.is_empty() { format!("{} \u{25bc}", s.up.to_uppercase()) } else { "SET \u{25bc}".to_string() };
-            let pw = p.width(&pr, Face::Bold, 10.5) + 14.0;
-            p.border(tx + 1040.0, ry + 6.0, pw, 18.0, LINE2);
-            let pc = if !s.preset.is_empty() { 0xB4BCC6 } else if !s.up.is_empty() { 0x76B900 } else { FAINT };
-            p.text(tx + 1040.0, ry + 6.0, pw, 18.0, &pr, Face::Bold, 10.5, pc, CENTRE);
-            p.hit(tx + 1036.0, ry + 2.0, pw + 8.0, 26.0, Act::HistPreset(key.to_string(), s.start));
-            // new hardware since the session before: a lime line and what changed
-            let changed = if si > 0 { hw_diff(&ss[si - 1], s) } else { Vec::new() };
-            if changed.is_empty() {
-                p.fill(tx, ry + 30.0, tw, 1.0, LINE3);
-            } else {
-                p.fill(tx, ry + 29.0, tw, 2.0, lime());
-                let t = changed.join(", ");
-                let cw2 = p.width(&t, Face::Bold, 9.5) + 14.0;
-                p.fill(tx + tw - 10.0 - cw2, ry + 23.0, cw2, 15.0, lime());
-                p.text(tx + tw - 10.0 - cw2, ry + 23.0, cw2, 15.0, &t, Face::Bold, 9.5, ink(), CENTRE);
-            }
-        }
-        p.text(tx + 12.0, ty + th - 30.0, 800.0, 26.0, "Sessions that day \u{b7} click one to open it \u{b7} click PRESET to say which settings you used",
-               Face::Medium, 11.5, FAINT, LEFT);
-        hist_cal(p, &dd, &v, cal_x + gw_, ry);
-        return;
-    }
-    // a row for each year, month, week or day in the graph
-    let first_col = match v.level { 0 => "YEAR", 1 => if sel.is_some() { "DAY" } else { "MONTH" }, 2 => if sel.is_some() { "DAY" } else { "WEEK" }, _ => "DAY" };
-    let cols: [(&str, f64, u8); 9] = [(first_col, 12.0, LEFT), ("DAYS", 300.0, RIGHT), ("SESSIONS", 410.0, RIGHT), ("TIME", 530.0, RIGHT),
-        ("SHOWN", 630.0, RIGHT), ("REAL", 720.0, RIGHT), ("1% LOW", 820.0, RIGHT), ("STUTTER/H", 940.0, RIGHT), ("GPU MAX", 1040.0, RIGHT)];
-    for (l, c2, al) in cols {
-        let (xx, ww) = if al == RIGHT { (tx + c2 - 100.0, 100.0) } else { (tx + c2, 200.0) };
-        p.text(xx, ty, ww, 28.0, l, Face::Semi, 10.5, FAINT, al);
-    }
-    p.fill(tx, ty + 28.0, tw, 1.0, LINE);
-    // (name, days, what a click does)
-    let mut list: Vec<(String, Vec<usize>, Act)> = Vec::new();
-    match (&cur.panel, sel) {
-        (Panel::Buckets(b), Some(_)) => {
-            for (_, ds) in b.iter() {
-                if let Some(&i) = ds.first() {
-                    let d = &dd.days[i];
-                    list.push((format!("{} {} {} {}", history::DAYS[d.wd as usize % 7], d.d, mon[d.m as usize - 1], d.y), ds.clone(), Act::HistDay(d.y, d.m, d.d)));
-                }
-            }
-        }
-        _ => {
-            for (i, it) in shown.iter().enumerate() {
-                if !it.days.is_empty() {
-                    list.push((it.name.clone(), it.days.clone(), Act::HistPick(i)));
-                }
-            }
-        }
-    }
-    list.reverse();
-    let tpages = ((list.len() + rows - 1) / rows).max(1);
-    let tp = v.page.min(tpages - 1);
-    for (i, (name, ds, act)) in list.iter().skip(tp * rows).take(rows).enumerate() {
-        let ry = ty + 29.0 + i as f64 * 30.0;
-        let s = sum_of(&dd, ds);
-        let ns: usize = ds.iter().map(|&k| dd.days[k].sess.len()).sum();
-        p.hit(tx, ry, tw, 30.0, act.clone());
-        let cells: [(String, u32); 9] = [
-            (name.clone(), TEXT),
-            (ds.len().to_string(), MUTED),
-            (ns.to_string(), MUTED),
-            (history::played(s.secs), TEXT),
-            (num_or(s.shown, 0), C_SHOWN),
-            (num_or(s.real, 0), C_REAL),
-            (num_or(s.low1, 0), C_LOW),
-            (num_or(s.stut_h, 1), if s.stut_h > 4.0 { AMBER } else { TEXT }),
-            (if s.gpu_t_max.is_finite() { format!("{:.0}\u{b0}", settings::temp32(s.gpu_t_max)) } else { "\u{2013}".into() }, TEXT),
+    if popup_is(POP_HIST) {
+        let st = if v.del { ("CLICK AGAIN TO DELETE", RED) } else { ("Delete game", TEXT) };
+        let items: Vec<(String, Act, u32)> = vec![
+            (format!("Steam patch notes: {}", if pn { "on" } else { "off" }), Act::PatchNotes, TEXT),
+            ("Export CSV".into(), Act::HistExport, TEXT),
+            ("Reset numbers".into(), Act::NumArm(crate::numbers::HIST), TEXT),
+            (st.0.into(), Act::HistDelete, st.1),
         ];
-        for (j, (t, rgb)) in cells.iter().enumerate() {
-            let (_, c2, al) = cols[j];
-            let face = if al == RIGHT { Face::Mono } else { Face::Semi };
-            let (xx, ww) = if al == RIGHT { (tx + c2 - 100.0, 100.0) } else { (tx + c2, 260.0) };
-            p.text(xx, ry, ww, 30.0, t, face, 12.5, *rgb, al);
-        }
-        p.fill(tx, ry + 30.0, tw, 1.0, LINE3);
+        p.menu(mx + 44.0, 146.0, &items);
     }
-    let py = ty + th - 30.0;
-    p.text(tx + 12.0, py, 600.0, 26.0, "Newest first \u{b7} click a row to open it", Face::Medium, 11.5, FAINT, LEFT);
-    if tpages > 1 {
-        p.button(tx + tw - 170.0, py + 2.0, 76.0, 22.0, "NEWER", false, 11.0, Act::HistPage(-1));
-        p.button(tx + tw - 88.0, py + 2.0, 76.0, 22.0, "OLDER", false, 11.0, Act::HistPage(1));
-    }
+}
 
-    hist_cal(p, &dd, &v, cal_x + gw_, ry);
+/// The name of the stretch in view: "December 2026", "2026", "22 to 28 Dec 2026".
+fn span_name(v: &history::View) -> String {
+    let mon = history::MONTHS;
+    match v.level {
+        0 => "All time".into(),
+        1 => v.year.to_string(),
+        2 => {
+            let (y, m, d) = v.wk;
+            let (y2, m2, d2) = history::date_of(history::day_num(y, m, d) + 6);
+            if m == m2 { format!("{d} to {d2} {} {y2}", mon[m2 as usize - 1]) }
+            else if y == y2 { format!("{d} {} to {d2} {} {y2}", mon[m as usize - 1], mon[m2 as usize - 1]) }
+            else { format!("{d} {} {y} to {d2} {} {y2}", mon[m as usize - 1], mon[m2 as usize - 1]) }
+        }
+        _ => format!("{} {}", history::MONTH_NAMES[v.month as usize - 1], v.year),
+    }
+}
+
+/// A small card for one day: its figures, what changed and its sessions.
+fn day_card(p: &mut P, ss: &[history::Sess], dd: &history::Days, chg: &[Change], di: usize, v: &history::View,
+            px: f64, py: f64, gx: f64, gy: f64, gw: f64, gh: f64) {
+    let day = &dd.days[di];
+    let s = &day.sum;
+    let mon = history::MONTHS;
+    // what changed that day
+    let mut lines: Vec<(String, String)> = Vec::new();
+    if di > 0 && day.era != dd.days[di - 1].era {
+        lines.push((format!("New graphics card: {}", dd.eras.get(day.era).map(|e| e.gpu.clone()).unwrap_or_default()), String::new()));
+    }
+    for c in chg.iter().filter(|c| day.sess.contains(&c.at)) {
+        lines.push((c.label.clone(), c.url.clone()));
+    }
+    let per = 4usize;
+    let ns = day.sess.len();
+    let pages = ((ns + per - 1) / per).max(1);
+    let pg = v.page.min(pages - 1);
+    let rows_s = ns.saturating_sub(pg * per).min(per);
+    let w = 320.0;
+    let h = 44.0 + 4.0 * 22.0 + 12.0 + lines.len() as f64 * 22.0 + 30.0 + rows_s as f64 * 24.0 + if pages > 1 { 28.0 } else { 6.0 };
+    let x = if px + 18.0 + w <= gx + gw { px + 18.0 } else { px - 18.0 - w };
+    let y = (py + 16.0).min(gy + gh - h).max(gy);
+    p.fill(x - 3.0, y - 3.0, w + 6.0, h + 6.0, 0x000000);
+    p.fill(x, y, w, h, 0x141C25);
+    p.border(x, y, w, h, 0x2E3A48);
+    p.hit(x, y, w, h, Act::Noop);
+    p.text(x + 16.0, y + 12.0, w - 60.0, 20.0, &format!("{} {} {}", history::DAYS[day.wd as usize % 7], day.d, mon[day.m as usize - 1]),
+           Face::Bold, 15.0, TEXT, LEFT);
+    p.text(x + w - 34.0, y + 8.0, 24.0, 24.0, "\u{d7}", Face::Medium, 16.0, MUTED, CENTRE);
+    p.hit(x + w - 38.0, y + 6.0, 32.0, 28.0, Act::HistPick(usize::MAX));
+    let fps = if s.shown.is_finite() { s.shown } else { s.real };
+    let fps_t = if s.shown.is_finite() && s.real.is_finite() && s.shown - s.real > 1.0 {
+        format!("{} \u{b7} real {}", num_or(s.shown, 0), num_or(s.real, 0))
+    } else {
+        num_or(fps, 0)
+    };
+    let rows: [(&str, String); 4] = [
+        ("FPS", fps_t),
+        ("1% low", num_or(s.low1, 0)),
+        ("Stutters", if s.stut_h.is_finite() { format!("{} / hour", num_or(s.stut_h, 0)) } else { "\u{2013}".into() }),
+        ("Played", format!("{} \u{b7} {ns} session{}", history::played(s.secs), if ns == 1 { "" } else { "s" })),
+    ];
+    let mut ly = y + 42.0;
+    for (k, val) in rows.iter() {
+        p.text(x + 16.0, ly, 120.0, 22.0, k, Face::Medium, 12.5, MUTED, LEFT);
+        p.text(x + 110.0, ly, w - 126.0, 22.0, val, Face::Semi, 12.5, TEXT, RIGHT);
+        ly += 22.0;
+    }
+    ly += 6.0;
+    p.fill(x + 16.0, ly, w - 32.0, 1.0, 0x243040);
+    ly += 6.0;
+    for (t, url) in &lines {
+        p.dot(x + 20.0, ly + 11.0, 3.5, lime());
+        let lw = if url.is_empty() { w - 46.0 } else { w - 150.0 };
+        p.text(x + 30.0, ly, lw, 22.0, t, Face::Medium, 12.0, lime(), LEFT);
+        if !url.is_empty() {
+            p.text(x + w - 116.0, ly, 100.0, 22.0, "PATCH NOTES \u{203a}", Face::Semi, 10.5, MUTED, RIGHT);
+            p.hit(x + w - 120.0, ly, 108.0, 22.0, Act::OpenUrl(url.clone()));
+        }
+        ly += 22.0;
+    }
+    p.text(x + 16.0, ly + 6.0, w - 32.0, 16.0, "SESSIONS \u{b7} CLICK ONE TO OPEN IT", Face::Semi, 10.0, FAINT, LEFT);
+    ly += 28.0;
+    let list: Vec<usize> = day.sess.iter().rev().copied().skip(pg * per).take(per).collect();
+    for si in list {
+        let se = &ss[si];
+        p.text(x + 16.0, ly, w - 50.0, 24.0, &format!("{} \u{b7} {}", history::clock(se.start), history::played(se.sum().secs)),
+               Face::Medium, 12.5, TEXT, LEFT);
+        p.text(x + w - 30.0, ly, 14.0, 24.0, "\u{203a}", Face::Medium, 14.0, MUTED, CENTRE);
+        p.hit(x + 10.0, ly, w - 20.0, 24.0, Act::HistOpen(se.start));
+        ly += 24.0;
+    }
+    if pages > 1 {
+        let t = format!("{} to {} of {ns}", pg * per + 1, (pg * per + per).min(ns));
+        p.button(x + 16.0, ly + 2.0, 26.0, 22.0, "\u{2039}", false, 13.0, Act::HistPage(-1));
+        p.text(x + 46.0, ly + 2.0, w - 92.0, 22.0, &t, Face::Medium, 11.5, MUTED, CENTRE);
+        p.button(x + w - 42.0, ly + 2.0, 26.0, 22.0, "\u{203a}", false, 13.0, Act::HistPage(1));
+    }
 }
 
 pub(super) fn hist_session(p: &mut P, key: &str, game: &history::Game, s: &history::Sess, ss: &[history::Sess], v: &history::View) {

@@ -209,8 +209,8 @@ pub fn value(key: &str, r: &Readings, fs: Option<&Stats>) -> Option<(f64, String
         "anim" => fs.and_then(|s| s.anim_pct),
         // the one its box shows: the last 30 seconds (so one bad second doesn't
         // set it off), or SESSION, so the number's colour always fits the number
-        "low1" => fs.and_then(|s| if crate::settings::ses_of("low1") { s.shown_low1 } else { s.low1 }),
-        "avg" => fs.and_then(|s| if crate::settings::ses_of("avg") { s.shown_avg } else { s.avg }),
+        "low1" => fs.and_then(|s| s.shown_low1),
+        "avg" => fs.and_then(|s| s.shown_avg),
         "gpu_t" => r.gpu_temp,
         "gpu_hot" => r.gpu_hot,
         "gpu_mem" => r.gpu_mem_t,

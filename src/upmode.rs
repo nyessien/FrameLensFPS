@@ -56,6 +56,10 @@ pub struct UpMode {
     pub pt: Option<bool>,
     /// Overall quality: "Low", "Medium", "High", "Epic", "Cinematic", "Mixed".
     pub quality: Option<String>,
+    /// The PC the file was saved on, when it says (F1 25: the processor's
+    /// name and the graphics card's device id): a file from older hardware
+    /// isn't trusted.
+    pub hw: Option<(String, u32)>,
     pub file: String,
     pub saved: u64,
     /// Where the mode came from, for the settings log: "recipe", "words", "scale".
@@ -154,8 +158,33 @@ fn attr<'a>(line: &'a str, name: &str) -> Option<&'a str> {
     Some(&rest[..rest.find('"')?])
 }
 
+/// Every attribute in a tag: ` a="1" b="x"` gives (a, 1), (b, x).
+fn attrs(s: &str) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    let mut rest = s;
+    while let Some(eq) = rest.find("=\"") {
+        let name: String = rest[..eq].chars().rev().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect::<Vec<_>>().into_iter().rev().collect();
+        let after = &rest[eq + 2..];
+        let Some(end) = after.find('"') else { break };
+        if !name.is_empty() {
+            out.push((name, after[..end].to_string()));
+        }
+        rest = &after[end + 1..];
+    }
+    out
+}
+
 fn parse(file: &str, text: &str, v: &mut Vec<Entry>) {
     let mut section = String::new();
+    // "Name value" lines in { } sections (Asobo's ENGINESETTINGS):
+    //   {Video
+    //       DLSSMode DLAA
+    //   }
+    let braces_style = text.lines().any(|l| {
+        let t = l.trim();
+        t.starts_with('{') && t[1..].chars().next().map_or(false, |c| c.is_ascii_alphabetic())
+    });
+    let mut braces: Vec<String> = Vec::new();
     let mut pending_name: Option<String> = None; // JSON "name" waiting for its "value"
     for raw in text.lines() {
         let line = raw.trim();
@@ -167,6 +196,22 @@ fn parse(file: &str, text: &str, v: &mut Vec<Entry>) {
             continue;
         }
         let group = format!("{file}{section}");
+        if braces_style {
+            if let Some(n) = line.strip_prefix('{') {
+                braces.push(n.trim().to_string());
+                continue;
+            }
+            if line == "}" {
+                braces.pop();
+                continue;
+            }
+            if !line.contains('=') {
+                let (k, val) = line.split_once(char::is_whitespace).map_or((line, ""), |(a, b)| (a, b.trim()));
+                let full = if braces.is_empty() { k.to_string() } else { format!("{}.{k}", braces.join(".")) };
+                push(v, &group, &full, val);
+                continue;
+            }
+        }
         // XML: <OptionBool Name="_enableVsync" _value="Off"/>
         if line.starts_with('<') {
             if let Some(n) = attr(line, "Name") {
@@ -179,6 +224,17 @@ fn parse(file: &str, text: &str, v: &mut Vec<Entry>) {
             }
             if let Some(p) = attr(line, "_selectPreset") {
                 push(v, &group, "selectpreset", p);
+            }
+            // a setting as its own tag, its values as attributes (F1 25):
+            // <rt_pathtrace enabled="true" />, <antialiasing dlss="true" fsr3="0" />
+            if attr(line, "Name").is_none() && !line.starts_with("<?") && !line.starts_with("</") && !line.starts_with("<!") {
+                let body = line.trim_start_matches('<');
+                let tag: String = body.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
+                if !tag.is_empty() {
+                    for (a, val) in attrs(&body[tag.len()..]) {
+                        push(v, &group, &format!("{tag}.{a}"), &val);
+                    }
+                }
             }
             continue;
         }
@@ -638,7 +694,8 @@ fn extras(e: &[Entry], m: &mut UpMode) {
             continue;
         }
         let on = truthy(&x.val).or_else(|| num(&x.val).map(|n| n > 0.0));
-        if k.contains("pathtrac") || k == "m_eptquality" {
+        // "full ray tracing" is path tracing under another name (Black Myth: Wukong)
+        if k.contains("pathtrac") || k == "m_eptquality" || k.contains("fullraytrac") {
             pt = pt.or(Some(false));
             if on == Some(true) {
                 pt = Some(true);
@@ -649,6 +706,19 @@ fn extras(e: &[Entry], m: &mut UpMode) {
                 rt = Some(true);
             }
         }
+    }
+    // a main switch decides (Cyberpunk keeps "RayTracing" apart from its
+    // reflections, shadows, lighting and path tracing, which stay saved as on
+    // when the main switch is turned off)
+    let master = e.iter().find(|x| matches!(x.key.as_str(), "raytracing" | "enableraytracing" | "raytracingenabled" | "raytracingenable")
+                                   || x.full == "r.raytracing.enableingame")
+        .and_then(|x| truthy(&x.val).or_else(|| num(&x.val).map(|n| n > 0.0)));
+    match master {
+        // (path tracing keeps its own switch: Cyberpunk saves the main ray
+        // tracing switch as off while path tracing is on)
+        Some(false) => rt = Some(false),
+        Some(true) => rt = Some(true),
+        None => {}
     }
     m.rt = rt;
     m.pt = pt;
@@ -808,6 +878,106 @@ fn interpret(e: &[Entry], who: &str) -> Option<UpMode> {
         m.how = "recipe";
         return if m.up.is_empty() { None } else { Some(m) };
     }
+    // Black Myth: Wukong (Game Science's own list, in GameUserSettings.ini):
+    // the upscaler as a number, its slider as Unreal's resolution scale, and
+    // Full Ray Tracing (path tracing) as Rtx
+    if let Some(s) = any("superresolutionsampling").filter(|_| e.iter().any(|x| x.group.to_lowercase().contains("gsgamesettings"))) {
+        m.up = match num(&s.val).map(|x| x as i32) { Some(0) => "FSR", Some(1) => "XeSS", Some(2) => "DLSS", Some(3) => "TSR", _ => "" }.to_string();
+        // the slider: the rendered height over the shown height, else Unreal's %
+        let h = any("imagequality").and_then(|x| num(&x.val)).filter(|v| *v > 0.0);
+        m.scale = match (h, m.out) {
+            (Some(h), Some((_, oy))) if oy > 0 => Some((h / oy as f64).clamp(0.2, 1.0)),
+            _ => full("sg.resolutionquality").and_then(|x| scale_val(&x.val)),
+        };
+        m.mode = None; // a slider, not a named mode: shown as its %
+        if let Some(r) = any("rtx").and_then(|x| num(&x.val)) {
+            m.rt = Some(r > 0.0);
+            m.pt = Some(r > 0.0);
+        }
+        if let Some(l) = any("lowlatencymode").and_then(|x| num(&x.val)) {
+            m.reflex = match l as i32 { 0 => Some("Off"), 1 => Some("On"), 2 => Some("On + Boost"), _ => None };
+        }
+        // its own preset: 1 Low ... 5 Cinematic, 6 Custom
+        if let Some(q) = any("qualitylevel").and_then(|x| num(&x.val)) {
+            m.quality = match q as i32 {
+                1 => Some("Low"), 2 => Some("Medium"), 3 => Some("High"), 4 => Some("Very High"), 5 => Some("Cinematic"), 6 => Some("Custom"),
+                _ => None,
+            }.map(|s| s.to_string());
+        }
+        m.how = "recipe";
+        return if m.up.is_empty() { m.found_anything().then_some(m) } else { Some(m) };
+    }
+    // F1 25 (Codemasters, hardware_settings_config.xml): each setting its own
+    // tag, its values as attributes
+    if let Some(dl) = full("antialiasing.dlss") {
+        let on = |k: &str| full(k).and_then(|x| truthy(&x.val).or_else(|| num(&x.val).map(|n| n > 0.0))) == Some(true);
+        m.up = if truthy(&dl.val) == Some(true) { "DLSS" } else if on("antialiasing.fsr3") { "FSR" }
+               else if on("antialiasing.xess") { "XeSS" } else { "OFF" }.to_string();
+        if m.up != "OFF" {
+            m.mode = full("aa_quality.value").and_then(|x| num(&x.val)).and_then(|q| match q as i32 {
+                0 => Some("Q"), 1 => Some("B"), 2 => Some("P"), 3 => Some("UP"), _ => None }).map(|s| s.to_string());
+        }
+        if let (Some(w), Some(h)) = (full("resolution.width").and_then(|x| num(&x.val)), full("resolution.height").and_then(|x| num(&x.val))) {
+            if w > 0.0 && h > 0.0 {
+                m.out = Some((w as u32, h as u32));
+            }
+        }
+        if let Some(v) = full("resolution.vsync") {
+            m.vsync = truthy(&v.val);
+        }
+        // ray tracing: path tracing, else any ray traced part
+        let parts = ["rt_shadows.enabled", "rt_reflections.enabled", "rt_transparent_reflections.enabled", "rt_ao.enabled", "rt_ddgi.enabled"];
+        let any_part = parts.iter().any(|p| on(p));
+        let pt = on("rt_pathtrace.enabled");
+        if full("rt_pathtrace.enabled").is_some() || parts.iter().any(|p| full(p).is_some()) {
+            m.pt = Some(pt);
+            m.rt = Some(pt || any_part);
+        }
+        m.rr = full("rt_ray_reconstruction.enabled").and_then(|x| truthy(&x.val));
+        if let Some(r) = full("reflex.mode").and_then(|x| num(&x.val)) {
+            m.reflex = match r as i32 { 0 => Some("Off"), 1 => Some("On"), 2 => Some("On + Boost"), _ => None };
+        }
+        let cpu = full("cpu.name").map(|x| x.val.clone()).unwrap_or_default();
+        let dev = full("graphics_card.deviceid").and_then(|x| u32::from_str_radix(x.val.trim_start_matches("0x").trim_start_matches("0X"), 16).ok()).unwrap_or(0);
+        if !cpu.is_empty() || dev != 0 {
+            m.hw = Some((cpu, dev));
+        }
+        m.how = "recipe";
+        return Some(m);
+    }
+    // Asobo's engine (Resonance: A Plague Tale Legacy, ENGINESETTINGS):
+    // "Name value" lines in { } sections
+    if let Some(aa) = full("video.antialiasing") {
+        m.up = up_word(&aa.val).unwrap_or("OFF").to_string();
+        let mode_key = match m.up.as_str() { "DLSS" => "video.dlssmode", "FSR" => "video.fsrmode", "XeSS" => "video.xessmode", _ => "" };
+        if !mode_key.is_empty() {
+            m.mode = full(mode_key).and_then(|x| mode_word(&x.val, &m.up));
+        }
+        if let Some((w, h)) = full("video.resolution").and_then(|x| {
+            let p: Vec<f64> = x.val.split_whitespace().filter_map(num).collect();
+            (p.len() == 2 && p[0] > 0.0 && p[1] > 0.0).then(|| (p[0] as u32, p[1] as u32))
+        }) {
+            m.out = Some((w, h));
+        }
+        if let Some(r) = full("video.reflex") {
+            m.reflex = truthy(&r.val).map(|o| if o { "On" } else { "Off" });
+        }
+        if let Some(v) = full("video.vsync") {
+            m.vsync = truthy(&v.val);
+        }
+        if let Some(h) = full("video.hdr10") {
+            m.hdr = truthy(&h.val);
+        }
+        if let Some(p) = full("graphics.preset").map(|x| x.val.trim().to_string()).filter(|p| !p.is_empty()) {
+            let mut c = p.chars();
+            m.quality = Some(c.next().map(|f| f.to_uppercase().collect::<String>() + &c.as_str().to_lowercase()).unwrap_or_default());
+        }
+        if let Some(r) = full("graphics.raytracedshadows.enabled") {
+            m.rt = truthy(&r.val);
+        }
+        m.how = "recipe";
+        return Some(m);
+    }
 
     // ---- words, scale: group by group, the one that names the most wins
     let mut groups: Vec<&str> = e.iter().map(|x| x.group.as_str()).collect();
@@ -959,7 +1129,10 @@ fn settings_files(dir: &Path, depth: usize, out: &mut Vec<PathBuf>, budget: &mut
         let ext = p.extension().map(|x| x.to_string_lossy().to_lowercase()).unwrap_or_default();
         let named = ["setting", "config", "option", "graphic", "video", "display", "renderer", "engine", "upscal", "framegen", "superres"]
             .iter().any(|w| n.contains(w));
-        if ["ini", "cfg", "json", "xml", "txt"].contains(&ext.as_str()) && named && !n.contains("save") && out.len() < 40 {
+        // (and files with no extension named for what they are: ENGINESETTINGS)
+        let small = || f.metadata().map_or(false, |m| m.len() < 256 * 1024);
+        let ext_ok = ["ini", "cfg", "json", "xml", "txt"].contains(&ext.as_str()) || (ext.is_empty() && !n.contains('.') && small());
+        if ext_ok && named && !n.contains("save") && out.len() < 40 {
             out.push(p);
         }
     }
@@ -1365,7 +1538,7 @@ struct Known {
 static K: Mutex<BTreeMap<String, Known>> = Mutex::new(BTreeMap::new());
 static BUSY: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
-fn title_of(exe: &str) -> String {
+pub fn title_of(exe: &str) -> String {
     let k = crate::history::key_of(exe);
     crate::games::list().iter().find(|g| g.key == k || g.exes.contains(&k)).map(|g| g.title.clone()).unwrap_or_default()
 }
@@ -1405,6 +1578,13 @@ pub fn of(exe: &str, hint: Option<&str>, running: bool) -> Option<UpMode> {
         u.model = None;
         u
     })
+}
+
+/// Everything read, the upscaler and its mode included, for the Game settings
+/// card's suggestion only (you confirm it there; elsewhere the mode isn't
+/// shown, as files too often get it wrong).
+pub fn suggestion(exe: &str) -> Option<UpMode> {
+    of_full(exe, None, true)
 }
 
 fn of_full(exe: &str, hint: Option<&str>, running: bool) -> Option<UpMode> {
@@ -1506,6 +1686,43 @@ mod tests {
         let m = run("G.ini", "[/Script/Phoenix.PhoenixGameSettings]\nFrameRateLimit=-1.000000\nbUseVSync=False\nUpscaleMode=DLSS_Balanced\nUpscaleSoftness=0.41\nbIsUpscaleModeModified=True\nLatencyMode=Nvidia_Reflex_LowLatency\nNvidiaRayReconstruction=True\nbEnableRaytracingShadows=True\nFullscreenMode=1\n[ScalabilityGroups]\nsg.ViewDistanceQuality=3\nsg.AntiAliasingQuality=3\nsg.ShadowQuality=3\nsg.PostProcessQuality=0\nsg.TextureQuality=3\n").unwrap();
         assert_eq!((m.up.as_str(), m.mode.as_deref(), m.reflex, m.rr, m.limit, m.quality.as_deref(), m.rt), ("DLSS", Some("B"), Some("On"), Some(true), Some(None), Some("Epic"), Some(true)));
         // Cyberpunk: name and value pairs
+        // Black Myth: Wukong: its own list, the slider, Full Ray Tracing
+        let wk = |rtx: u8, srs: u8, q: u8| format!("[/Script/GSGameSettings.GSGameUserSettings]\nUISettingData=((\"Vsync\", \"0\"),(\"Dlss\", \"1\"),(\"ImageQuality\", \"835\"),(\"SuperResolutionSampling\", \"{srs}\"),(\"InsertFrame\", \"4\"),(\"LowLatencyMode\", \"1\"),(\"Rtx\", \"{rtx}\"),(\"QualityLevel\", \"{q}\"),(\"RtxLevel\", \"3\"))\nbUseVSync=False\nResolutionSizeX=3440\nResolutionSizeY=1440\n\n[ScalabilityGroups]\nsg.ResolutionQuality=58\nsg.ShadowQuality=4\nsg.RayTracingQuality=0\n\n[RayTracing]\nr.RayTracing.EnableInGame={}\n", if rtx > 0 { "True" } else { "False" });
+        let m = run("GameUserSettings.ini", &wk(1, 2, 5)).unwrap();
+        assert_eq!((m.up.as_str(), m.mode.as_deref(), m.rt, m.pt, m.reflex, m.vsync, m.quality.as_deref()),
+                   ("DLSS", None, Some(true), Some(true), Some("On"), Some(false), Some("Cinematic")));
+        assert!((m.scale.unwrap() - 835.0 / 1440.0).abs() < 0.001);
+        let m = run("GameUserSettings.ini", &wk(0, 0, 6)).unwrap();
+        assert_eq!((m.up.as_str(), m.rt, m.pt, m.quality.as_deref()), ("FSR", Some(false), Some(false), Some("Custom")));
+        assert_eq!(run("GameUserSettings.ini", &wk(0, 1, 6)).unwrap().up, "XeSS");
+        assert_eq!(run("GameUserSettings.ini", &wk(0, 3, 6)).unwrap().up, "TSR");
+        // F1 25: tags and attributes, and the PC the file was saved on
+        let f1 = "<?xml version=\"1.0\" encoding=\"UTF-8\" ?>\n<hardware_settings_config applyOOTB=\"false\">\n<cpu name=\"AMD Ryzen 7 9800X3D 8-Core Processor\" processors=\"12\" />\n<graphics_card deviceId=\"0x2C02\">\n<resolution width=\"3440\" height=\"1440\" displayMode=\"2\" vsync=\"false\" frameRateLimiterEnabled=\"false\">\n</resolution>\n</graphics_card>\n<antialiasing taa=\"false\" cas=\"1\" dlss=\"true\" fsr3=\"0\" xess=\"false\" />\n<aa_quality value=\"1\" />\n<frame_gen mode=\"1\" />\n<rt_pathtrace enabled=\"true\" />\n<rt_ray_reconstruction enabled=\"true\" />\n<rt_shadows enabled=\"true\" />\n<reflex mode=\"1\" />\n</hardware_settings_config>\n";
+        let m = run("hardware_settings_config.xml", f1).unwrap();
+        assert_eq!((m.up.as_str(), m.mode.as_deref(), m.rt, m.pt, m.reflex, m.vsync, m.out, m.rr),
+                   ("DLSS", Some("B"), Some(true), Some(true), Some("On"), Some(false), Some((3440, 1440)), Some(true)));
+        assert_eq!(m.hw, Some(("AMD Ryzen 7 9800X3D 8-Core Processor".to_string(), 0x2C02)));
+        let old = f1.replace("dlss=\"true\" fsr3=\"0\"", "dlss=\"false\" fsr3=\"1\"").replace("<rt_pathtrace enabled=\"true\" />", "<rt_pathtrace enabled=\"false\" />");
+        let m = run("hardware_settings_config.xml", &old).unwrap();
+        assert_eq!((m.up.as_str(), m.rt, m.pt), ("FSR", Some(true), Some(false)));
+        // Resonance: A Plague Tale Legacy: "Name value" lines in { } sections
+        let rs = "Version 66\n{Video\n\tAdapter \"NVIDIA GeForce RTX 5080\"\n\tResolution 3440 1440\n\tAntiAliasing DLSS\n\tDLSSMode DLAA\n\tReflex ON\n\tAntiLag 0\n\tFSRMode BALANCED\n\tFrameGeneration NONE\n\tVSync 0\n\tHDR10 1\n}\n{Graphics\n\tVersion 1.3.0\n\tPreset Custom\n\t{Shadows\n\t\tSize 2048\n\t}\n\t{RaytracedShadows\n\t\tEnabled 0\n\t}\n}\nInstalledPackagesPath \"\"\n";
+        let m = run("ENGINESETTINGS", rs).unwrap();
+        assert_eq!((m.up.as_str(), m.mode.as_deref(), m.rt, m.reflex, m.vsync, m.hdr, m.out, m.quality.as_deref()),
+                   ("DLSS", Some("DLAA"), Some(false), Some("On"), Some(false), Some(true), Some((3440, 1440)), Some("Custom")));
+        // "full ray tracing" means path tracing
+        let m = run("GameUserSettings.ini", "[/Script/X]\nUpscaler=DLSS\nFullRayTracing=True\n").unwrap();
+        assert_eq!(m.pt, Some(true));
+        // Cyberpunk: the main switch off, its parts still saved as on
+        let rt_json = |main: bool, path: bool| format!("{{\n\"name\": \"ResolutionScaling\",\n\"type\": \"string_list\",\n\"value\": \"DLSS\",\n\"index\": 1\n}},{{\n\"name\": \"RayTracing\",\n\"type\": \"Bool\",\n\"value\": {main},\n}},{{\n\"name\": \"RayTracedReflections\",\n\"value\": true,\n}},{{\n\"name\": \"RayTracedLighting\",\n\"value\": \"UI-Settings-Video-QualitySetting-Ultra\",\n}},{{\n\"name\": \"RayTracedPathTracing\",\n\"value\": {path},\n}},{{\n\"name\": \"DLSS\",\n\"value\": \"Quality\",\n}}\n");
+        let m = run("UserSettings.json", &rt_json(false, true)).unwrap();
+        assert_eq!((m.rt, m.pt), (Some(false), Some(true)));
+        let m = run("UserSettings.json", &rt_json(false, false)).unwrap();
+        assert_eq!((m.rt, m.pt), (Some(false), Some(false)));
+        let m = run("UserSettings.json", &rt_json(true, false)).unwrap();
+        assert_eq!((m.rt, m.pt), (Some(true), Some(false)));
+        let m = run("UserSettings.json", &rt_json(true, true)).unwrap();
+        assert_eq!((m.rt, m.pt), (Some(true), Some(true)));
         let m = run("UserSettings.json", "{\n\"name\": \"ResolutionScaling\",\n\"type\": \"string_list\",\n\"value\": \"DLSS\",\n\"index\": 1\n},\n{\n\"name\": \"DLSS\",\n\"value\": \"Quality\",\n},{\n\"name\": \"FSR2\",\n\"value\": \"Balanced\",\n},{\n\"name\": \"DLSS_D\",\n\"value\": true,\n},{\n\"name\": \"MaximumFPS_OnOff\",\n\"value\": false,\n},{\n\"name\": \"MaximumFPS_Value\",\n\"value\": 30,\n},{\n\"name\": \"VSync\",\n\"value\": \"UI-Settings-Video-QualitySetting-Off\",\n},{\n\"name\": \"WindowMode\",\n\"value\": \"BorderlessWindowed\",\n},{\n\"name\": \"ReflexMode\",\n\"value\": \"Enabled\",\n},{\n\"name\": \"HDRModes\",\n\"value\": \"None\",\n}\n").unwrap();
         assert_eq!((m.up.as_str(), m.mode.as_deref(), m.rr, m.limit, m.vsync, m.window, m.reflex, m.hdr), ("DLSS", Some("Q"), Some(true), Some(None), Some(false), Some("Borderless"), Some("On"), Some(false)));
         // Crimson Desert: XML

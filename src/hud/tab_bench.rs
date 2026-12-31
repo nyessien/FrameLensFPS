@@ -16,93 +16,36 @@ pub(super) fn tab_bench(p: &mut P, st: &Settings, ed: &Editing) {
         .unwrap_or_else(|| if np.game.is_empty() { "No runs yet".into() } else { np.game.clone() });
     // the games you've benchmarked, on the left
     bench_list(p, &games, key.as_deref(), &np, ed);
-    // title
-    if let Some(k) = &key {
-        p.game_backdrop(348.0, 104.0, 1220.0, 68.0, k);
-    }
-    p.text(348.0, 112.0, 560.0, 34.0, &title, Face::Bold, 25.0, TEXT, LEFT);
-    // the time spent benchmarking, cleared runs included
-    let total = key.as_deref().map_or(0.0, crate::bench::total_secs);
-    let sub = if total > 0.0 && key.as_deref().and_then(crate::bench::cleared).is_some() {
-        format!("{} run{} saved \u{b7} {} benchmarked in all \u{b7} Ctrl + Shift + B starts and stops a run", runs.len(),
-                if runs.len() == 1 { "" } else { "s" }, history::played(total as f32))
-    } else {
-        format!("{} run{} saved \u{b7} every frame kept \u{b7} Ctrl + Shift + B starts and stops a run", runs.len(), if runs.len() == 1 { "" } else { "s" })
+    let (x0, w0) = (348.0, 1220.0);
+    p.text(x0, 108.0, 760.0, 34.0, &title, Face::Bold, 25.0, TEXT, LEFT);
+    let sub = match runs.last() {
+        Some(r) => format!("{} run{} \u{b7} last {}", runs.len(), if runs.len() == 1 { "" } else { "s" }, history::short_day(r.start)),
+        None => "No runs yet \u{b7} Ctrl + Shift + B starts and stops a run while a game is open".into(),
     };
-    let nn = crate::numbers::armed(crate::numbers::BENCH) || crate::numbers::done_line(crate::numbers::BENCH).is_some();
-    p.text(348.0, 146.0, if nn { 1220.0 - 790.0 } else { 560.0 }, 18.0, &sub, Face::Medium, 12.5, MUTED, LEFT);
-    // start, stop, three runs, the folder
-    let mut bx = 1568.0;
+    p.text(x0, 142.0, 620.0, 18.0, &sub, Face::Medium, 12.5, MUTED, LEFT);
+
+    // start (or stop), and the menu for the rest
     let running = phase != crate::bench::Phase::Idle;
-    // while choosing this game or all for RESET NUMBERS, picture and folder make room
-    let choosing = crate::bench::Phase::Idle == phase && crate::numbers::armed(crate::numbers::BENCH);
-    for (lab, act, on) in [("SAVE PICTURE", Act::BenchImage, false),
-                           ("OPEN FOLDER", Act::BenchFolder, false),
-                           ("RUN 3 TIMES", Act::BenchStart(3), false),
-                           (if running { "STOP" } else { "START RUN" }, if running { Act::BenchStop } else { Act::BenchStart(1) }, true)] {
-        if choosing && matches!(lab, "SAVE PICTURE" | "OPEN FOLDER") {
-            continue;
-        }
-        let bw = p.width(lab, Face::Semi, 11.5) + 24.0;
-        bx -= bw;
-        // what can't be done right now is greyed, with the reason on a click
-        let no_game = crate::frames::current(0.0).0.is_none();
-        p.off = match lab {
-            "START RUN" | "RUN 3 TIMES" if !running && no_game => Some("Start a game first: a run records the game drawing frames now".into()),
-            "SAVE PICTURE" if runs.is_empty() => Some("No runs for this game yet, so there's nothing to save".into()),
-            _ => None,
-        };
-        p.button(bx, 116.0, bw, 30.0, lab, on, 11.5, act);
-        p.off = None;
-        if running && lab == "STOP" {
-            p.fill(bx, 116.0, bw, 30.0, RED);
-            p.text(bx, 116.0, bw, 30.0, "STOP", Face::Bold, 11.5, INK, CENTRE);
-        }
-        bx -= 6.0;
+    let mx = x0 + w0 - 44.0;
+    p.more_button(mx, 112.0, POP_BENCH);
+    let (lab, bw) = if running { ("STOP", 96.0) } else { ("START RUN \u{25bc}", 140.0) };
+    let sx = mx - 8.0 - bw;
+    if running {
+        p.fill(sx, 112.0, bw, 30.0, RED);
+        p.text(sx, 112.0, bw, 30.0, lab, Face::Bold, 12.0, INK, CENTRE);
+        p.hit(sx, 112.0, bw, 30.0, Act::BenchStop);
+    } else {
+        p.button(sx, 112.0, bw, 30.0, lab, true, 12.0, Act::Popup(POP_RUN));
     }
-    // RESET NUMBERS (not while a run records)
-    let numbers_note = if running { false } else {
-        numbers_controls(p, crate::numbers::BENCH, key.as_deref(), bx, 116.0, 30.0, 150.0, 1568.0);
-        crate::numbers::armed(crate::numbers::BENCH) || crate::numbers::done_line(crate::numbers::BENCH).is_some()
-    };
+    let numbers_note = !running && (crate::numbers::armed(crate::numbers::BENCH) || crate::numbers::done_line(crate::numbers::BENCH).is_some());
+    if numbers_note {
+        numbers_controls(p, crate::numbers::BENCH, key.as_deref(), sx - 8.0, 112.0, 30.0, 150.0, x0 + w0);
+    }
     let note = crate::bench::note();
     if !note.is_empty() && !numbers_note {
-        p.text(900.0, 150.0, 668.0, 16.0, &note, Face::Medium, 11.5, 0x7EE787, RIGHT);
+        p.text(x0 + w0 - 668.0, 150.0, 668.0, 16.0, &note, Face::Medium, 11.5, 0x7EE787, RIGHT);
     }
-    // the run's settings, on one row: how long, and this game's label
-    let (sx, sy, sw) = (348.0, 176.0, 1220.0);
-    p.fill(sx, sy, sw, 40.0, 0x0B0F14);
-    p.border(sx, sy, sw, 40.0, LINE);
-    p.text(sx + 14.0, sy + 7.0, 70.0, 26.0, "LENGTH", Face::Semi, 10.5, FAINT, LEFT);
-    let mut bx = sx + 80.0;
-    for v in crate::bench::LENGTHS {
-        let l = if v == 0 { "STOP IT MYSELF".to_string() } else { format!("{v} S") };
-        let bw = p.width(&l, Face::Semi, 10.5) + 16.0;
-        p.button(bx, sy + 9.0, bw, 22.0, &l, st.bench_len == v, 10.5, Act::BenchLen(v));
-        bx += bw + 4.0;
-    }
-    bx += 24.0;
-    p.text(bx, sy + 7.0, 54.0, 26.0, "LABEL", Face::Semi, 10.5, FAINT, LEFT);
-    bx += 54.0;
     *BENCH_SHOWN_KEY.lock().unwrap() = key.clone();
-    let mine = key.as_ref().and_then(|k| st.bench_labels.get(k)).cloned().unwrap_or_default();
-    let typing = matches!(ed, Editing::Label(_));
-    let shown = match ed {
-        Editing::Label(t) => format!("{t}|"),
-        _ => if mine.is_empty() { format!("name this game's settings, e.g. Ultra, DLSS Quality") } else { mine.clone() },
-    };
-    let note = settings::profile_of(&np.exe).filter(|p| p.bench_len > 0).map(|pf| format!("{}'s profile sets {} s", pf.name, pf.bench_len));
-    let note_w = note.as_ref().map_or(0.0, |n| p.width(n, Face::Medium, 11.0) + 20.0);
-    let lw = (sx + sw - 12.0 - bx - note_w).max(160.0);
-    p.fill(bx, sy + 7.0, lw, 26.0, if typing { 0x121A23 } else { 0x0E1319 });
-    p.border(bx, sy + 7.0, lw, 26.0, if typing { lime() } else { LINE2 });
-    p.text(bx + 8.0, sy + 7.0, lw - 16.0, 26.0, &shown, Face::Medium, 12.0, if mine.is_empty() && !typing { FAINT } else { TEXT }, LEFT);
-    if key.is_some() {
-        p.hit(bx, sy + 7.0, lw, 26.0, Act::EditLabel);
-    }
-    if let Some(n) = note {
-        p.text(bx + lw + 10.0, sy + 7.0, note_w, 26.0, &n, Face::Medium, 11.0, FAINT, LEFT);
-    }
 
     // runs: newest first, tick up to six to compare (the first ticked is the base)
     let mut picks = BENCH_PICK.lock().unwrap().clone();
@@ -115,35 +58,92 @@ pub(super) fn tab_bench(p: &mut P, st: &Settings, ed: &Editing) {
     *BENCH_PICK.lock().unwrap() = picks.clone();
     let sel: Vec<&crate::bench::Run> = picks.iter().filter_map(|t| runs.iter().find(|r| r.start == *t)).collect();
     let col = |i: usize| RUN_COLS[i.min(BENCH_MAX - 1)];
-    // chart area: frame times, bars or numbers
+
+    // four figures for the base run
+    let fy = 176.0;
+    if let Some(r) = sel.first() {
+        let fps_sub = if r.fg && r.real.is_finite() { format!("real {} \u{b7} frame gen", num_or(r.real, 0)) } else { "average".into() };
+        let figs: [(&str, String, String, u32); 4] = [
+            ("FPS", num_or(r.avg, 0), fps_sub, C_SHOWN),
+            ("1% LOW", num_or(r.low1, 0), if r.v2 { "on screen".into() } else { "older count".into() }, C_LOW),
+            ("STUTTERS", num_or(r.stut, 0), format!("in {:.0} s", r.secs), TEXT),
+            ("GPU TEMP", if r.gpu_t.is_finite() { format!("{:.0}\u{b0}", settings::temp32(r.gpu_t)) } else { "\u{2013}".into() }, "average".into(), TEXT),
+        ];
+        let mut fx = x0;
+        for (lab, val, sub, rgb) in figs.iter() {
+            p.text(fx, fy, 260.0, 16.0, lab, Face::Semi, 11.0, FAINT, LEFT);
+            p.text(fx, fy + 16.0, 300.0, 52.0, val, Face::Bold, 44.0, *rgb, LEFT);
+            p.text(fx, fy + 70.0, 300.0, 16.0, sub, Face::Medium, 12.0, MUTED, LEFT);
+            fx += p.width(val, Face::Bold, 44.0).max(p.width(sub, Face::Medium, 12.0)).max(90.0) + 80.0;
+        }
+        let rn = if sel.len() > 1 { format!("{} (base of {} ticked)", run_name(r), sel.len()) } else { run_name(r) };
+        p.text(fx, fy + 30.0, x0 + w0 - fx, 20.0, &rn, Face::Medium, 12.0, FAINT, LEFT);
+    } else {
+        p.text(x0, fy + 20.0, w0, 40.0, "No runs for this game yet: press START RUN, or Ctrl + Shift + B while the game is open.",
+               Face::Medium, 14.0, MUTED, LEFT);
+    }
+
+    // the chart's views: frame times and compare, or the full details
+    let view = st.bench_view.clamp(0, 3);
+    let ty = 288.0;
+    let tabs: Vec<(&str, i32)> = if view >= 2 { vec![("ALL FIGURES", 2), ("BY TUNING", 3)] } else { vec![("FRAME TIMES", 0), ("COMPARE", 1)] };
+    let mut tx0 = x0;
+    if view >= 2 {
+        let t = "\u{2039} BACK";
+        let tw = p.width(t, Face::Bold, 13.5);
+        p.text(tx0, ty, tw + 4.0, 22.0, t, Face::Bold, 13.5, MUTED, LEFT);
+        p.hit(tx0 - 6.0, ty - 4.0, tw + 12.0, 30.0, Act::BenchView(0));
+        tx0 += tw + 30.0;
+    }
+    for (lab, v) in tabs {
+        let on = view == v;
+        let tw = p.width(lab, Face::Bold, 13.5);
+        p.text(tx0, ty, tw + 4.0, 22.0, lab, Face::Bold, 13.5, if on { lime() } else { FAINT }, LEFT);
+        if on {
+            p.fill(tx0, ty + 23.0, tw, 2.0, lime());
+        }
+        p.hit(tx0 - 6.0, ty - 4.0, tw + 12.0, 30.0, Act::BenchView(v));
+        tx0 += tw + 26.0;
+    }
+    if view < 2 && !runs.is_empty() {
+        let t = "MORE DETAILS \u{203a}";
+        let tw = p.width(t, Face::Semi, 11.5);
+        p.text(tx0 + 14.0, ty + 2.0, tw + 4.0, 20.0, t, Face::Semi, 11.5, lime(), LEFT);
+        p.hit(tx0 + 8.0, ty - 4.0, tw + 16.0, 30.0, Act::BenchView(2));
+    }
+    {
+        let big = BENCH_BIG.load(std::sync::atomic::Ordering::Relaxed);
+        let t = if big { "CLOSE (ESC)" } else { "ENLARGE" };
+        let tw = p.width(t, Face::Semi, 11.0);
+        let ex = if big { 1568.0 - tw - 8.0 } else { x0 + w0 - tw - 4.0 };
+        let ey = if big { 122.0 } else { ty + 2.0 };
+        if big {
+            // drawn after the big view below
+        } else {
+            p.text(ex, ey, tw + 4.0, 20.0, t, Face::Semi, 11.0, MUTED, LEFT);
+            p.hit(ex - 6.0, ey - 4.0, tw + 16.0, 28.0, Act::BenchBig);
+        }
+    }
+
+    const RUN_ROWS: usize = 5;
+    let th = 30.0 + RUN_ROWS as f64 * 32.0;
+    let runs_y = 920.0 - th;
     let big = BENCH_BIG.load(std::sync::atomic::Ordering::Relaxed);
     let (cx, cy, cw, ch) = if big {
         // the bigger view: over everything below the header, nothing under it clickable
         p.hits.truncate(hit0);
         p.fill(0.0, 101.0, 1600.0, 900.0, BG);
-        (32.0, 116.0, 1536.0, 800.0)
+        let t = "CLOSE (ESC)";
+        let tw = p.width(t, Face::Semi, 11.0);
+        p.text(1568.0 - tw - 4.0, 116.0, tw + 4.0, 20.0, t, Face::Semi, 11.0, MUTED, LEFT);
+        p.hit(1568.0 - tw - 10.0, 112.0, tw + 16.0, 28.0, Act::BenchBig);
+        (32.0, 140.0, 1536.0, 776.0)
     } else {
-        // the compare chart: taller (the runs list is a fifth of the tab) and
-        // wider (the averages column is 20% narrower)
-        (348.0, 232.0, BENCH_CW, BENCH_RUNS_Y - 12.0 - 232.0)
+        (x0, 322.0, w0, runs_y - 14.0 - 322.0)
     };
-    p.fill(cx, cy, cw, ch, 0x0B0F14);
-    p.border(cx, cy, cw, ch, LINE);
-    let view = st.bench_view.clamp(0, 3);
-    let title = ["FRAME TIMES, MS", "COMPARE AS BARS", "COMPARE AS NUMBERS", "BY TUNING, AGAINST STOCK"][view as usize];
-    p.text(cx + 14.0, cy + 8.0, 300.0, 22.0, title, Face::Semi, 10.5, FAINT, LEFT);
-    {
-        let mut vx = cx + cw - 12.0;
-        for (i, l) in ["TUNING", "NUMBERS", "BARS", "FRAME TIMES"].iter().enumerate() {
-            let v = 3 - i as i32;
-            let bw = p.width(l, Face::Semi, 10.0) + 14.0;
-            vx -= bw;
-            p.button(vx, cy + 8.0, bw, 22.0, l, view == v, 10.0, Act::BenchView(v));
-            vx -= 4.0;
-        }
-        p.text(vx - 50.0, cy + 8.0, 46.0, 22.0, "VIEW", Face::Semi, 10.0, FAINT, RIGHT);
-        let (l, bw) = if big { ("CLOSE (ESC)", 96.0) } else { ("EXPAND", 70.0) };
-        p.button(vx - 60.0 - bw, cy + 8.0, bw, 22.0, l, big, 10.0, Act::BenchBig);
+    if view != 0 {
+        p.fill(cx, cy, cw, ch, 0x0B0F14);
+        p.border(cx, cy, cw, ch, LINE);
     }
     if view == 3 && !runs.is_empty() {
         bench_tuning(p, &runs, sel.first().copied(), cx, cy, cw, ch);
@@ -186,6 +186,12 @@ pub(super) fn tab_bench(p: &mut P, st: &Settings, ed: &Editing) {
             let yy = gy + gh - gh * i as f64 / 4.0;
             p.fill_a(gx, yy, gw, 1.0, 0xFFFFFF, 0.07);
             p.text(cx + 4.0, yy - 7.0, 34.0, 14.0, &format!("{v:.0}"), Face::Mono, 9.5, FAINT, RIGHT);
+        }
+        // a faint dotted guide across the middle: no box, only the lines
+        let mut dx = gx;
+        while dx < gx + gw {
+            p.fill_a(dx, gy + gh / 2.0, 3.0, 1.0, 0xFFFFFF, 0.18);
+            dx += 6.0;
         }
         let longest = sel.iter().map(|r| r.secs).fold(1.0f32, f32::max) as f64;
         // the base drawn last, on top
@@ -347,117 +353,140 @@ pub(super) fn tab_bench(p: &mut P, st: &Settings, ed: &Editing) {
     if big {
         return;
     }
-    // table of runs
-    const RUN_ROWS: usize = 4;
-    let (tx, ty, tw) = (348.0, BENCH_RUNS_Y, BENCH_CW);
-    let th = 29.0 + RUN_ROWS as f64 * 32.0;
-    p.fill(tx, ty, tw, th, 0x0B0F14);
-    p.border(tx, ty, tw, th, LINE);
-    let cols: [(&str, f64, u8); 9] = [("RUN", 40.0, LEFT), ("LABEL", 166.0, LEFT), ("AVG", 400.0, RIGHT), ("1% LOW", 466.0, RIGHT),
-        ("0.1%", 524.0, RIGHT), ("MS", 576.0, RIGHT), ("STUTTERS", 680.0, RIGHT), ("TUNING", 710.0, LEFT), ("", 760.0, RIGHT)];
+    // the runs: date, label, FPS and 1% low, ticks to compare
+    let (tx, tw) = (x0, w0);
+    let ty = runs_y;
+    let cols: [(&str, f64, u8); 4] = [("RUN", 40.0, LEFT), ("LABEL", 230.0, LEFT), ("FPS", tw - 230.0, RIGHT), ("1% LOW", tw - 110.0, RIGHT)];
     for (l, x, al) in cols {
         let (xx, ww) = if al == RIGHT { (tx + x - 100.0, 100.0) } else { (tx + x, 150.0) };
         p.text(xx, ty, ww, 28.0, l, Face::Semi, 10.5, FAINT, al);
     }
     let full = BENCH_FULL.lock().unwrap().map_or(false, |t| t.elapsed().as_secs_f64() < 4.0);
-    // runs from before 1.0.3 show their lows and stutters faint: counted another way
     let hint = if full { "6 runs at most: untick one first".to_string() }
-        else if runs.iter().any(|r| !r.v2) { format!("{} of {} \u{b7} faint: older count", picks.len(), BENCH_MAX) }
-        else { format!("{} of {} ticked", picks.len(), BENCH_MAX) };
-    p.text(tx + 230.0, ty, 150.0, 28.0, &hint, Face::Medium, 10.5, if full { AMBER } else { FAINT }, LEFT);
+        else { format!("tick up to {BENCH_MAX} runs to compare \u{b7} {} ticked", picks.len()) };
+    p.text(tx + 330.0, ty, 400.0, 28.0, &hint, Face::Medium, 10.5, if full { AMBER } else { FAINT }, LEFT);
     p.fill(tx, ty + 28.0, tw, 1.0, LINE);
-    // four at a time; the wheel scrolls (ticked runs stay ticked out of view)
+    // five at a time; the wheel scrolls (ticked runs stay ticked out of view)
     let total = runs.len();
     let first = BENCH_RUN_FIRST.load(std::sync::atomic::Ordering::Relaxed).min(total.saturating_sub(RUN_ROWS));
     BENCH_RUN_FIRST.store(first, std::sync::atomic::Ordering::Relaxed);
     p.wheel(tx, ty + 29.0, tw, RUN_ROWS as f64 * 32.0, Act::BenchRunScroll(1), 32.0);
-    p.scrollbar(tx + tw - 6.0, ty + 31.0, RUN_ROWS as f64 * 32.0 - 4.0, first, RUN_ROWS, total);
+    p.scrollbar(tx + tw - 4.0, ty + 31.0, RUN_ROWS as f64 * 32.0 - 4.0, first, RUN_ROWS, total);
+    let mut row_menu: Option<(f64, i64)> = None;
     for (i, r) in runs.iter().rev().skip(first).take(RUN_ROWS).enumerate() {
         let ry = ty + 29.0 + i as f64 * 32.0;
         let pi = picks.iter().position(|t| *t == r.start);
-        let on = pi.is_some();
         if let Some(pi) = pi {
-            p.fill(tx + 1.0, ry, tw - 2.0, 32.0, 0x121A23);
-            p.fill(tx + 1.0, ry, 3.0, 32.0, col(pi));
+            p.fill(tx, ry, tw - 8.0, 32.0, 0x121A23);
+            p.fill(tx, ry, 3.0, 32.0, col(pi));
         }
-        p.hit(tx, ry, tw - 70.0, 32.0, Act::BenchPick(r.start));
-        p.tick(tx + 14.0, ry + 8.0, 16.0, on);
-        let cells = [
-            (format!("{} {}", history::short_day(r.start), history::clock(r.start)), TEXT),
-            (r.label.clone(), TEXT),
-            (num_or(r.avg, 0), 0x7EE787),
-            (num_or(r.low1, 0), if r.v2 { AMBER } else { FAINT }),
-            (num_or(r.low01, 0), if r.v2 { RED } else { FAINT }),
-            (num_or(r.ms, 1), TEXT),
-            // counted before 1.0.3: judged another way, so marked
-            (num_or(r.stut, 0), if r.v2 { TEXT } else { FAINT }),
-            (if r.tune.is_empty() { "\u{2013}".to_string() } else { r.tune.clone() }, if r.tune == "STOCK" || r.tune.is_empty() { FAINT } else { 0xFF8A65 }),
-        ];
-        for (j, (t, c)) in cells.iter().enumerate() {
-            let (_, x, al) = cols[j];
-            let (xx, ww) = if al == RIGHT { (tx + x - 100.0, 100.0) } else { (tx + x, if j == 0 { 120.0 } else if j == 7 { tw - 72.0 - x - 10.0 } else { 160.0 }) };
-            p.text(xx, ry, ww, 32.0, t, if al == RIGHT { Face::Mono } else { Face::Medium }, if j == 7 { 11.5 } else { 12.5 }, *c, al);
+        p.hit(tx, ry, tw - 50.0, 32.0, Act::BenchPick(r.start));
+        p.tick(tx + 12.0, ry + 8.0, 16.0, pi.is_some());
+        p.text(tx + 40.0, ry, 180.0, 32.0, &format!("{} {}", history::short_day(r.start), history::clock(r.start)), Face::Medium, 12.5, TEXT, LEFT);
+        p.text(tx + 230.0, ry, tw - 600.0, 32.0, if r.label.is_empty() { "\u{2013}" } else { &r.label }, Face::Medium, 12.5,
+               if r.label.is_empty() { FAINT } else { TEXT }, LEFT);
+        p.text(tx + tw - 330.0, ry, 100.0, 32.0, &num_or(r.avg, 0), Face::Mono, 12.5, 0x7EE787, RIGHT);
+        p.text(tx + tw - 210.0, ry, 100.0, 32.0, &num_or(r.low1, 0), Face::Mono, 12.5, if r.v2 { TEXT } else { FAINT }, RIGHT);
+        // the run's own menu: delete
+        let open = popup_is(POP_ROW) && *BENCH_ROW.lock().unwrap() == Some(r.start);
+        for k in 0..3 {
+            p.dot(tx + tw - 38.0 + k as f64 * 6.0, ry + 16.0, 1.6, if open { lime() } else { MUTED });
         }
-        p.button(tx + tw - 72.0, ry + 6.0, 54.0, 20.0, "DELETE", false, 9.5, Act::BenchDelete(r.start));
-        p.fill(tx, ry + 32.0, tw, 1.0, LINE3);
+        p.hit(tx + tw - 50.0, ry, 40.0, 32.0, Act::BenchRow(r.start));
+        if open {
+            row_menu = Some((ry + 30.0, r.start));
+        }
+        p.fill(tx, ry + 32.0, tw - 8.0, 1.0, LINE3);
     }
-    // right: one run's numbers, or the averages of the ticked runs
-    let (vx, vy, vw) = (348.0 + BENCH_CW + 16.0, 232.0, 1568.0 - (348.0 + BENCH_CW + 16.0));
-    let vh = BENCH_RUNS_Y + 29.0 + RUN_ROWS as f64 * 32.0 - vy;
-    p.fill(vx, vy, vw, vh, 0x0B0F14);
-    p.border(vx, vy, vw, vh, LINE);
-    let head = match sel.len() {
-        0 => "NO RUN PICKED".to_string(),
-        1 => if sel[0].label.is_empty() { run_name(sel[0]).to_uppercase() } else { sel[0].label.to_uppercase() },
-        n => format!("AVERAGE OF {n} RUNS"),
+    if total == 0 {
+        p.text(tx + 40.0, ty + 34.0, tw - 80.0, 30.0, "Your runs will be listed here.", Face::Medium, 12.5, FAINT, LEFT);
+    }
+    let older = runs.iter().any(|r| !r.v2);
+    if older {
+        p.text(tx, ty + th - 2.0, 600.0, 16.0, "Faint 1% lows: runs from before 1.0.3, counted another way", Face::Medium, 10.5, FAINT, LEFT);
+    }
+
+    // the menus last, so they sit over everything
+    if let Some((my, t)) = row_menu {
+        p.menu(tx + tw - 10.0, (my).min(940.0 - 50.0), &[("Delete run".to_string(), Act::BenchDelete(t), RED)]);
+    }
+    if popup_is(POP_BENCH) {
+        let mut items: Vec<(String, Act, u32)> = Vec::new();
+        if !running {
+            items.push(("Reset numbers".into(), Act::NumArm(crate::numbers::BENCH), TEXT));
+        }
+        items.push(("Open folder".into(), Act::BenchFolder, TEXT));
+        if !runs.is_empty() {
+            items.push(("Save picture".into(), Act::BenchImage, TEXT));
+        }
+        p.menu(mx + 44.0, 146.0, &items);
+    }
+    if popup_is(POP_RUN) && !running {
+        bench_run_panel(p, st, ed, key.as_deref(), &np, sx + bw, 146.0);
+    }
+}
+
+/// Start run's panel: how long, this game's label, once or three times.
+fn bench_run_panel(p: &mut P, st: &Settings, ed: &Editing, key: Option<&str>, np: &Now, right: f64, y: f64) {
+    let w = 380.0;
+    let x = right - w;
+    // the length buttons wrap: find how many rows they take first
+    let (mut rx, mut rows) = (x + 16.0, 1.0);
+    for v in crate::bench::LENGTHS {
+        let l = if v == 0 { "Stop it myself".to_string() } else { format!("{v} s") };
+        let bw = p.width(&l, Face::Semi, 11.5) + 18.0;
+        if rx + bw > x + w - 16.0 {
+            rx = x + 16.0;
+            rows += 1.0;
+        }
+        rx += bw + 5.0;
+    }
+    let h = 32.0 + rows * 30.0 + 8.0 + 60.0 + 24.0 + 16.0 + 32.0 + 14.0;
+    p.fill(x - 3.0, y - 3.0, w + 6.0, h + 6.0, 0x000000);
+    p.fill(x, y, w, h, 0x141C25);
+    p.border(x, y, w, h, 0x2E3A48);
+    p.hit(x, y, w, h, Act::Noop);
+    p.text(x + 16.0, y + 12.0, 200.0, 16.0, "LENGTH", Face::Semi, 10.5, FAINT, LEFT);
+    let (mut bx, mut by) = (x + 16.0, y + 32.0);
+    for v in crate::bench::LENGTHS {
+        let l = if v == 0 { "Stop it myself".to_string() } else { format!("{v} s") };
+        let bw = p.width(&l, Face::Semi, 11.5) + 18.0;
+        if bx + bw > x + w - 16.0 {
+            bx = x + 16.0;
+            by += 30.0;
+        }
+        p.button(bx, by, bw, 24.0, &l, st.bench_len == v, 11.5, Act::BenchLen(v));
+        bx += bw + 5.0;
+    }
+    let ly = by + 38.0;
+    p.text(x + 16.0, ly, 200.0, 16.0, "LABEL", Face::Semi, 10.5, FAINT, LEFT);
+    let mine = key.and_then(|k| st.bench_labels.get(k)).cloned().unwrap_or_default();
+    let typing = matches!(ed, Editing::Label(_));
+    let shown = match ed {
+        Editing::Label(t) => format!("{t}|"),
+        _ => if mine.is_empty() { "e.g. Ultra, DLSS Quality".to_string() } else { mine.clone() },
     };
-    p.text(vx + 16.0, vy + 12.0, vw - 32.0, 16.0, &head, Face::Semi, 10.5, FAINT, LEFT);
-    if !sel.is_empty() {
-        let many = sel.len() > 1;
-        let shown: Vec<&BMeasure> = MEASURES.iter().filter(|m| has_data(m, &sel)).collect();
-        // rows shrink a little if there are many, so the foot always fits
-        let rh = ((vh - 40.0 - 96.0) / shown.len().max(1) as f64).min(40.0).floor();
-        for (i, m) in shown.iter().enumerate() {
-            let ry = vy + 40.0 + i as f64 * rh;
-            p.fill(vx + 16.0, ry + rh - 1.0, vw - 32.0, 1.0, LINE3);
-            p.text(vx + 16.0, ry, 130.0, rh, m.name, Face::Medium, 12.5, MUTED, LEFT);
-            let vals: Vec<f32> = sel.iter().map(|r| (m.get)(r)).filter(|v| v.is_finite()).collect();
-            // each run counts the same
-            let avg = if vals.is_empty() { f32::NAN } else { vals.iter().sum::<f32>() / vals.len() as f32 };
-            p.text(vx + 140.0, ry, 100.0, rh, &m.fmt(avg), Face::Mono, 14.0, if many { TEXT } else { C_RUN_A }, LEFT);
-            let lo = vals.iter().cloned().fold(f32::INFINITY, f32::min);
-            let hi = vals.iter().cloned().fold(f32::NEG_INFINITY, f32::max);
-            if many && vals.len() > 1 && m.fmt(lo) != m.fmt(hi) {
-                p.text(vx + 214.0, ry, vw - 230.0, rh, &format!("low {} \u{b7} high {}", m.fmt(lo), m.fmt(hi)), Face::Mono, 10.0, FAINT, RIGHT);
-            }
-        }
-        // stutters by likely cause, when any were named
-        let mut causes = [0u32; 6];
-        for r in sel.iter() {
-            for (i, c) in r.causes.iter().enumerate() {
-                causes[i] += c;
-            }
-        }
-        if causes.iter().any(|c| *c > 0) {
-            let short = ["loading", "another app", "VRAM full", "GPU slowing", "CPU limited", "other"];
-            let txt = causes.iter().enumerate().filter(|(_, c)| **c > 0).map(|(i, c)| format!("{} {c}", short[i]))
-                .collect::<Vec<_>>().join(" \u{b7} ");
-            p.text(vx + 16.0, vy + vh - 84.0, vw - 32.0, 20.0, &format!("Stutter causes: {txt}"), Face::Medium, 11.5, 0xB4BCC6, LEFT);
-        }
-        let foot = if many { "Each run counts the same in these averages." }
-                   else { "Tick up to 6 runs to compare them and see their averages." };
-        p.text(vx + 16.0, vy + vh - 58.0, vw - 32.0, 30.0, foot, Face::Medium, 11.5, FAINT, LEFT);
-        let mut drivers: Vec<&str> = sel.iter().map(|r| r.driver.as_str()).filter(|d| !d.is_empty()).collect();
-        drivers.dedup();
-        drivers.sort();
-        drivers.dedup();
-        let dl = match drivers.len() {
-            0 => "Driver \u{2013}".to_string(),
-            1 => format!("Driver {}", drivers[0]),
-            _ => format!("Drivers differ: {}", drivers.join(", ")),
-        };
-        p.text(vx + 16.0, vy + vh - 26.0, vw - 32.0, 18.0, &dl, Face::Medium, 11.5, if drivers.len() > 1 { AMBER } else { FAINT }, LEFT);
+    p.fill(x + 16.0, ly + 20.0, w - 32.0, 28.0, if typing { 0x121A23 } else { 0x0E1319 });
+    p.border(x + 16.0, ly + 20.0, w - 32.0, 28.0, if typing { lime() } else { LINE2 });
+    p.text(x + 24.0, ly + 20.0, w - 48.0, 28.0, &shown, Face::Medium, 12.0, if mine.is_empty() && !typing { FAINT } else { TEXT }, LEFT);
+    if key.is_some() {
+        p.hit(x + 16.0, ly + 20.0, w - 32.0, 28.0, Act::EditLabel);
     }
+    let times = BENCH_TIMES.load(std::sync::atomic::Ordering::Relaxed).max(1);
+    let oy = ly + 60.0;
+    let mut bx = x + 16.0;
+    for (l, n) in [("Run once", 1u8), ("Run 3 times", 3)] {
+        let bw = p.width(l, Face::Semi, 11.5) + 20.0;
+        p.button(bx, oy, bw, 24.0, l, times == n, 11.5, Act::BenchTimes(n));
+        bx += bw + 5.0;
+    }
+    if let Some(n) = settings::profile_of(&np.exe).filter(|pf| pf.bench_len > 0).map(|pf| format!("{}'s profile sets {} s", pf.name, pf.bench_len)) {
+        p.text(bx + 8.0, oy, x + w - bx - 24.0, 24.0, &n, Face::Medium, 10.5, FAINT, LEFT);
+    }
+    let no_game = crate::frames::current(0.0).0.is_none();
+    p.off = no_game.then(|| "Start a game first: a run records the game drawing frames now".to_string());
+    p.button(x + 16.0, y + h - 46.0, w - 32.0, 32.0, "START", true, 13.0, Act::BenchStart(times as u32));
+    p.off = None;
 }
 
 /// The TUNING view: this game's runs with the same settings label, grouped by

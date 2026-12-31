@@ -18,7 +18,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 use crate::alerts::Popup;
 use crate::draw::{self, Canvas, Face, CENTRE, LEFT, RIGHT};
 use crate::frames::{Graph, Stats};
-use crate::sensors::{Hardware, Readings};
+use crate::sensors::{Readings};
 use crate::settings::{self, Settings, GROUPS, METRICS};
 use crate::wide;
 
@@ -31,6 +31,7 @@ static BENCH_WIN: AtomicUsize = AtomicUsize::new(0);
 static CAUSE_WIN: AtomicUsize = AtomicUsize::new(0);
 /// The CPU thread panel's own window (its own spot, separate from the rest).
 static THREADS_WIN: AtomicUsize = AtomicUsize::new(0);
+/// The frame pacing panel's own window.
 static PACE_WIN: AtomicUsize = AtomicUsize::new(0);
 const TIMER_ID: usize = 7;
 
@@ -189,7 +190,6 @@ struct Snap {
     game: String,
     pops: Vec<Popup>,
     levels: HashMap<String, u8>,
-    hw: Hardware,
     at: Option<Instant>,
 }
 
@@ -216,11 +216,10 @@ fn num(key: &str, s: &Snap) -> Option<f64> {
     match key {
         "fps" => fs.map(|f| f.fps),
         "ft" => fs.map(|f| f.ft),
-        // the last 30 seconds, or the whole session when chosen
-        // (since RESET FIGURES, when pressed)
-        "avg" => fs.and_then(|f| if crate::settings::ses_of("avg") { f.shown_avg } else { f.avg }),
-        "low1" => fs.and_then(|f| if crate::settings::ses_of("low1") { f.shown_low1 } else { f.low1 }),
-        "low01" => fs.and_then(|f| if crate::settings::ses_of("low01") { f.shown_low01 } else { f.low01 }),
+        // over the whole session (since RESET FIGURES, when pressed)
+        "avg" => fs.and_then(|f| f.shown_avg),
+        "low1" => fs.and_then(|f| f.shown_low1),
+        "low01" => fs.and_then(|f| f.shown_low01),
         "lat" => fs.and_then(|f| f.lat),
         "gpu" => r.gpu_util,
         "gpu_t" => r.gpu_temp,
@@ -280,7 +279,20 @@ fn shown(key: &str, s: &Snap) -> String {
     shown_with(key, s, &settings::get())
 }
 
+/// As the overlay draws it: the small tags saying which temperature
+/// (HOT, MEM, CORE) stay in the Sensors tab only (see text_plain), so the overlay shows just the figure.
 fn shown_with(key: &str, s: &Snap, st: &Settings) -> String {
+    let t = shown_full(key, s, st);
+    match key {
+        "gpu_hi" => match t.split_once('\x1e') {
+            Some((fig, _)) => fig.to_string(),
+            None => t,
+        },
+        _ => t,
+    }
+}
+
+fn shown_full(key: &str, s: &Snap, st: &Settings) -> String {
     // on one line (the Glass pill style, side by side): the thread bars take
     // the value's place, drawn by thread_bars
     if key == "cpu" && st.cpu_threads {
@@ -330,11 +342,6 @@ fn shown_with(key: &str, s: &Snap, st: &Settings) -> String {
             Some((shown, rend)) if shown > 0.0 => format!("{shown:.1} \u{b7} {rend:.1} ms"),
             _ => text_of(key, num(key, s)),
         },
-        // over the whole session: a small SES after the figure (see draw: \x1e)
-        "avg" | "low1" | "low01" => {
-            let t = text_of(key, num(key, s));
-            if t != "--" && crate::settings::ses_of(key) { format!("{t}\x1eSES") } else { t }
-        }
         "bottleneck" => fs.and_then(|f| f.bottleneck.clone().map(|b| match cap_why(f) {
             Some(w) => format!("CAPPED \u{b7} {w}"),
             None => b,
@@ -690,6 +697,18 @@ fn cap_why(f: &Stats) -> Option<String> {
     sync_view(f).cap
 }
 
+/// The frame generation tag beside the FPS: shown when TAG is ticked, but not
+/// while the Game section shows its own Frame gen line (no doubling up). With
+/// the Game section or its Frame gen box off, the tag comes back.
+pub(super) fn fg_tag_wanted(st: &crate::settings::Settings, has_frames: bool) -> bool {
+    if !st.fg_tag {
+        return false;
+    }
+    let gs_fg = st.gs_show && st.gs_on[3] && has_frames
+        && crate::gamesettings::now().fg.is_some();
+    !gs_fg
+}
+
 /// Text that is the frame generation tag (for the styles that colour it).
 fn is_fg_tag(s: &str) -> bool {
     s.starts_with("FG ") || s.contains(" FG ") || s.starts_with("AFMF ")
@@ -878,50 +897,6 @@ fn fig_w(key: &str, text: &str, face: Face, px: i32) -> i32 {
 }
 
 
-/// How full a bar or ring is, 0..1.
-fn frac_of(key: &str, v: Option<f64>, s: &Snap) -> f32 {
-    let Some(v) = v else { return 0.0 };
-    let hw = &s.hw;
-    let f = match key {
-        "fps" | "avg" | "low1" | "low01" => v / (hw.refresh_hz.max(60) as f64),
-        "ft" => v / 33.3,
-        "lat" => v / 100.0,
-        "gpu" | "cpu" | "ssd_act" => v / 100.0,
-        "gpu_t" | "cpu_t" => v / 100.0,
-        "gpu_hot" | "gpu_mem" | "gpu_hi" => v / 110.0,
-        "ssd_t" => v / hw.ssd_crit.unwrap_or(85.0),
-        "vram" => v / s.r.vram_total.or(hw.gpu_vram_gb).unwrap_or(16.0),
-        "ram" => v / s.r.ram_total.or(hw.ram_gb).unwrap_or(32.0),
-        "gpu_pwr" => v / hw.gpu_power_limit.unwrap_or(360.0),
-        "cpu_pwr" => v / 162.0,
-        "ssd_r" | "ssd_w" => v / 7000.0,
-        "anim" => anim_figs(s.fs.as_ref(), &settings::get()).last().and_then(|f| f.1).unwrap_or(0.0) / 50.0,
-        "gpu_busy" | "cpu_busy" => {
-            // against the time per frame the game makes
-            let f = s.fs.as_ref();
-            let ms = f.and_then(|f| f.rendered).map(|r| 1000.0 / r).or(f.map(|f| f.ft)).unwrap_or(16.7);
-            v / ms
-        }
-        "pin16" => v / crate::sensors::cables().map_or(600.0, |c| c.rated),
-        "pin16v" => (v - 11.0) / 1.5,
-        "gpu_clk" => v / 3200.0,
-        "mem_clk" => v / 16000.0,
-        "cpu_clk" => v / 5500.0,
-        "gpu_fan" | "cpu_max" => v / 100.0,
-        "sys_pwr" => v / 850.0,
-        "battery" => v / 100.0,
-        "ping" => v / 200.0,
-        "jitter" => v / 50.0,
-        "loss" => v / 20.0,
-        "ram_t" => v / 85.0,
-        "ram_rd" | "ram_wr" => v / 100.0,
-        "fan1" | "fan2" | "fan3" | "fan4" | "fan5" | "fan6" | "fan7" | "fan8" => v / 2200.0,
-        "ssd_free" => v / s.r.disk_gb.unwrap_or(1000.0),
-        "self" => v / 500.0,
-        _ => 0.0,
-    };
-    f.clamp(0.0, 1.0) as f32
-}
 
 fn colour_of(key: &str, txt: &str, s: &Snap, st: &Settings) -> u32 {
     if txt == "--" {
@@ -1006,10 +981,8 @@ enum Op {
     Text { x: i32, y: i32, w: i32, h: i32, s: String, face: Face, px: i32, rgb: u32, align: u8 },
     Fill { x: i32, y: i32, w: i32, h: i32, rgb: u32, a: f32 },
     Line { pts: Vec<(f32, f32)>, width: f32, rgb: u32, a: f32 },
-    Ring { cx: f32, cy: f32, r: f32, th: f32, frac: f32, rgb: u32 },
     Poly { pts: Vec<(f32, f32)>, rgb: u32, a: f32 },
     // a rounded rectangle (Mini cards' tiles)
-    Round { x: i32, y: i32, w: i32, h: i32, r: f32, rgb: u32, a: f32 },
     // what follows sits left (3), in the middle (1) or right (2) of a row
     // whose packed width is the second number; 0 ends the group
 }
@@ -1048,9 +1021,8 @@ fn text_op(x: i32, y: i32, w: i32, h: i32, s: &str, face: Face, px: i32, rgb: u3
 /// The panel behind a style: 0 none, 1 glass, 6 retro LCD, 7 light.
 fn panel_of(style: i32) -> u8 {
     match style {
-        5 | 8 => 0,
+        5 => 0,
         6 => 6,
-        7 => 7,
         _ => 1,
     }
 }
@@ -1067,50 +1039,29 @@ fn darken(rgb: u32, f: f32) -> u32 {
 // one line, compact like the Glass pill), then paints its own panel and swaps
 // the fonts and colours. The frame time bar is left as it is.
 
-const FIRST_THEME: i32 = 9;
-const T_GLASS_BUBBLE: u8 = 8;
 const T_STARSHIP: u8 = 9;
 const T_GALAXY: u8 = 11;
-const T_WHEEL: u8 = 13;
 const T_SECTOR: u8 = 14;
-const T_EINK: u8 = 15;
-const T_SLATE: u8 = 16;
 const T_ALINE: u8 = 17;
-const T_MOON: u8 = 18;
 const T_COMIC: u8 = 19;
 const T_RALLY: u8 = 20;
-const T_NIGHT: u8 = 21;
-const T_LENS: u8 = 22;
-const T_STAINED: u8 = 23;
 const T_RAIN: u8 = 24;
-const T_FORGE: u8 = 25;
-const T_KENTE: u8 = 26;
-const T_ADIRE: u8 = 27;
-const T_BOGOLAN: u8 = 28;
+// the clean themes added in 1.0.4 (in theme numbers freed by removed themes)
+const T_MONO: u8 = 15;
 
 /// A themed style's theme number (the style numbers skip removed themes).
 pub fn theme_of_style(style: i32) -> Option<u8> {
     match style {
-        9..=13 => Some((style - FIRST_THEME) as u8),
-        15 => Some(T_GLASS_BUBBLE),
+        9 => Some(0),
+        13 => Some(4),
         16 => Some(T_STARSHIP),
         17 => Some(T_GALAXY),
-        19 => Some(T_WHEEL),
         20 => Some(T_SECTOR),
-        26 => Some(T_EINK),
-        27 => Some(T_SLATE),
         28 => Some(T_ALINE),
-        29 => Some(T_MOON),
         30 => Some(T_COMIC),
         31 => Some(T_RALLY),
-        32 => Some(T_NIGHT),
-        33 => Some(T_LENS),
-        34 => Some(T_STAINED),
         35 => Some(T_RAIN),
-        36 => Some(T_FORGE),
-        37 => Some(T_KENTE),
-        38 => Some(T_ADIRE),
-        39 => Some(T_BOGOLAN),
+        43 => Some(T_MONO),
         _ => None,
     }
 }
@@ -1132,9 +1083,6 @@ const CHIP_INK: u32 = 0x07090C; // text on a chip (FG, bottleneck) in the List s
 const CHIP_LIGHT: u32 = 0x07090D; // a themed chip's text, light
 const CHIP_DARK: u32 = 0x07090E; // a themed chip's text, dark
 
-fn is_glass(t: u8) -> bool {
-    t == T_GLASS_BUBBLE
-}
 
 struct Theme {
     head: u8,      // font for section headings
@@ -1159,15 +1107,6 @@ fn theme(t: u8) -> Theme {
         // sci-fi
         0 => Theme { head: TF_SHARETECH, label: TF_SHARETECH, num: TF_ORBITRON, big: TF_ORBITRON, label_rgb: 0x7FD9E6, head_rgb: 0x3EF2FF, num_rgb: 0xE8FBFF,
                      fps_rgb: 0x3EF2FF, tag_bg: 0x3EF2FF, tag_fg: 0x07131A, warn: 0xFFB020, crit: 0xFF3B6B, pad: 5.0, shadow: false },
-        // horror
-        1 => Theme { head: TF_CREEPSTER, label: TF_ELITE, num: TF_ELITE, big: TF_ELITE, label_rgb: 0xB8AC94, head_rgb: 0xD9CBB0, num_rgb: 0xE9DFC9,
-                     fps_rgb: 0xE9DFC9, tag_bg: 0x3B2F2A, tag_fg: 0xE9DFC9, warn: 0xFF8A3A, crit: 0xFF2A2A, pad: 6.0, shadow: false },
-        // cartoon
-        2 => Theme { head: TF_BANGERS, label: TF_FREDOKA, num: TF_FREDOKA, big: TF_FREDOKA, label_rgb: 0x14121F, head_rgb: 0x14121F, num_rgb: 0x14121F,
-                     fps_rgb: 0x14121F, tag_bg: 0xFF5DA2, tag_fg: 0xFFFFFF, warn: 0xB34700, crit: 0xD7261E, pad: 7.0, shadow: false },
-        // retro arcade
-        3 => Theme { head: TF_PRESSSTART, label: TF_VT323, num: TF_VT323, big: TF_PRESSSTART, label_rgb: 0xCCCCCC, head_rgb: 0x00E5FF, num_rgb: 0xFFFFFF,
-                     fps_rgb: 0xFFE600, tag_bg: 0x00E5FF, tag_fg: 0x000000, warn: 0xFF9F1C, crit: 0xFF2E4D, pad: 6.0, shadow: false },
         // military / tactical
         4 => Theme { head: TF_SHARETECH, label: TF_SHARETECH, num: TF_STENCIL, big: TF_STENCIL, label_rgb: 0x8FD97E, head_rgb: 0x9DFF8A, num_rgb: 0xE4FFDE,
                      fps_rgb: 0xE4FFDE, tag_bg: 0, tag_fg: 0x9DFF8A, warn: 0xFFB020, crit: 0xFF4A3A, pad: 6.0, shadow: false },
@@ -1177,54 +1116,24 @@ fn theme(t: u8) -> Theme {
         // galaxy
         T_GALAXY => Theme { head: TF_AUDIOWIDE, label: TF_MANROPE, num: TF_AUDIOWIDE, big: TF_AUDIOWIDE, label_rgb: 0xC9B6FF, head_rgb: 0xC9B6FF, num_rgb: 0xEDE6FF,
                      fps_rgb: 0xFFFFFF, tag_bg: 0xB48CFF, tag_fg: 0x0B0420, warn: 0xFFC86B, crit: 0xFF7AB6, pad: 6.0, shadow: false },
-        // racing: steering wheel dash
-        T_WHEEL => Theme { head: TF_SHARETECH, label: TF_SHARETECH, num: TF_ORBITRON, big: TF_ORBITRON, label_rgb: 0x8A939C, head_rgb: 0xC6F432, num_rgb: 0xE6EDF3,
-                     fps_rgb: 0xC6F432, tag_bg: 0xC6F432, tag_fg: 0x0B0F14, warn: 0xFFB74D, crit: 0xFF5252, pad: 6.0, shadow: false },
         // racing: sector colours (live timing)
         T_SECTOR => Theme { head: TF_RAJDHANI, label: TF_RAJDHANI, num: TF_RAJDHANI, big: TF_RAJDHANI, label_rgb: 0xA7ADB8, head_rgb: 0xFFFFFF, num_rgb: 0xFFFFFF,
                      fps_rgb: 0xFFFFFF, tag_bg: 0xFFFFFF, tag_fg: 0x15151E, warn: 0xFFB020, crit: 0xFF3B3B, pad: 6.0, shadow: false },
-        // e-ink: a calm off-white panel like an e-reader, a serif FPS and thin rules
-        T_EINK => Theme { head: TF_EINK_BOLD, label: TF_EINK_SEMI, num: TF_EINK_BOLD, big: TF_SERIF, label_rgb: 0x34332F, head_rgb: 0x1D1D1B, num_rgb: 0x1D1D1B,
-                     fps_rgb: 0x1D1D1B, tag_bg: 0x1D1D1B, tag_fg: 0xE9E7DF, warn: 0x9A5600, crit: 0xB3261E, pad: 7.0, shadow: false },
-        // slate card: a calm charcoal card with an accent line on top
-        T_SLATE => Theme { head: TF_MANROPE, label: TF_MANROPE, num: TF_RAJDHANI, big: TF_RAJDHANI, label_rgb: 0x93A1AE, head_rgb: 0x8AA0B4,
-                     num_rgb: 0xE8EDF2, fps_rgb: 0xFFFFFF, tag_bg: 0x2B333C, tag_fg: 0xFFD54F, warn: 0xFFB74D, crit: 0xFF5A5A, pad: 6.0, shadow: false },
         // accent line: one accent line and a shadow fading to the right
         T_ALINE => Theme { head: TF_MANROPE, label: TF_MANROPE, num: TF_RAJDHANI, big: TF_RAJDHANI, label_rgb: 0xC9D3DC, head_rgb: 0x9CC4E4,
                      num_rgb: 0xFFFFFF, fps_rgb: 0xFFFFFF, tag_bg: 0, tag_fg: 0xFFD54F, warn: 0xFFB74D, crit: 0xFF6B6B, pad: 5.0, shadow: true },
-        // moonbase: lunar grey panels, a small moon, thin widely spaced type
-        T_MOON => Theme { head: TF_SHARETECH, label: TF_MANROPE, num: TF_SHARETECH, big: TF_MANROPE, label_rgb: 0xA5A7A2, head_rgb: 0xC9CBC4,
-                     num_rgb: 0xF1F1EC, fps_rgb: 0xF7F7F2, tag_bg: 0x5A5D62, tag_fg: 0xF1F1EC, warn: 0xF2C14E, crit: 0xFF6E5E, pad: 7.0, shadow: false },
         // comic: a comic book panel, halftone dots, black caption headings
         T_COMIC => Theme { head: TF_BANGERS, label: TF_FREDOKA, num: TF_FREDOKA, big: TF_BANGERS, label_rgb: 0x333333, head_rgb: 0xFFFFFF,
                      num_rgb: 0x111111, fps_rgb: 0xE8202A, tag_bg: 0x111111, tag_fg: 0xFFD93B, warn: 0xD35400, crit: 0xC0141C, pad: 9.0, shadow: false },
         // rally: a white livery with blue and orange stripes
         T_RALLY => Theme { head: TF_RAJDHANI, label: TF_MANROPE, num: TF_RAJDHANI, big: TF_BANGERS, label_rgb: 0x6B6660, head_rgb: 0xE65F00,
                      num_rgb: 0x1B1B1B, fps_rgb: 0x0D47A1, tag_bg: 0x0D47A1, tag_fg: 0xFFFFFF, warn: 0xC25400, crit: 0xC62828, pad: 8.0, shadow: false },
-        // night endurance: black, a glowing headlight and a yellow stripe
-        T_NIGHT => Theme { head: TF_RAJDHANI, label: TF_MANROPE, num: TF_RAJDHANI, big: TF_AUDIOWIDE, label_rgb: 0x8A93A4, head_rgb: 0x9AA3B4,
-                     num_rgb: 0xEEF1F6, fps_rgb: 0xFFE24A, tag_bg: 0xFFE24A, tag_fg: 0x07080C, warn: 0xFFB74D, crit: 0xFF5A5A, pad: 7.0, shadow: false },
-        // lens: each section its own thick drop of glass
-        T_LENS => Theme { head: TF_MANROPE, label: TF_MANROPE, num: TF_MANROPE, big: TF_MANROPE, label_rgb: 0xE6EEF5, head_rgb: 0xFFFFFF, num_rgb: 0xFFFFFF,
-                     fps_rgb: 0xFFFFFF, tag_bg: 0xE8ECF4, tag_fg: 0x0E1116, warn: 0xFFC24D, crit: 0xFF5A7A, pad: 7.0, shadow: true },
-        // stained glass: a coloured pane per section in dark lead
-        T_STAINED => Theme { head: TF_RAJDHANI, label: TF_MANROPE, num: TF_RAJDHANI, big: TF_RAJDHANI, label_rgb: 0xF2E6D8, head_rgb: 0xFFF4D0,
-                     num_rgb: 0xFFFFFF, fps_rgb: 0xFFF4D0, tag_bg: 0x141414, tag_fg: 0xFFF4D0, warn: 0xFFD54F, crit: 0xFF9E9E, pad: 8.0, shadow: true },
         // rain: cool clear glass with drops and streaks running down
         T_RAIN => Theme { head: TF_MANROPE, label: TF_MANROPE, num: TF_MANROPE, big: TF_MANROPE, label_rgb: 0xB8C7D6, head_rgb: 0xD6E4F2, num_rgb: 0xEEF4FA,
                      fps_rgb: 0xFFFFFF, tag_bg: 0x9FD0FF, tag_fg: 0x0B1620, warn: 0xFFC24D, crit: 0xFF6B7A, pad: 6.0, shadow: true },
-        // forgeplate: worn bronze plate, brass rivets, stencil headings, amber figures
-        T_FORGE => Theme { head: TF_STENCIL, label: TF_RAJDHANI, num: TF_RAJDHANI, big: TF_STENCIL, label_rgb: 0xD9CBB2, head_rgb: 0xE3C48E,
-                     num_rgb: 0xF2E6D0, fps_rgb: 0xF0B04A, tag_bg: 0xF0B04A, tag_fg: 0x1A120B, warn: 0xFFC857, crit: 0xFF7A3A, pad: 8.0, shadow: false },
-        // kente (Ghana): woven gold, green, red and black strips along the edge
-        T_KENTE => Theme { head: TF_RAJDHANI, label: TF_MANROPE, num: TF_RAJDHANI, big: TF_RAJDHANI, label_rgb: 0xD9CCB0, head_rgb: 0xE8B21E,
-                     num_rgb: 0xF6EEDC, fps_rgb: 0xE8B21E, tag_bg: 0xE8B21E, tag_fg: 0x15110A, warn: 0xFFC857, crit: 0xFF6A5A, pad: 10.0, shadow: false },
-        // adire (Nigeria): indigo with pale resist-dye rings and zigzags
-        T_ADIRE => Theme { head: TF_RAJDHANI, label: TF_MANROPE, num: TF_RAJDHANI, big: TF_RAJDHANI, label_rgb: 0xB8C6E0, head_rgb: 0xC9D6EC,
-                     num_rgb: 0xEEF2FA, fps_rgb: 0xFFFFFF, tag_bg: 0xC9D6EC, tag_fg: 0x121B2F, warn: 0xF2C879, crit: 0xF49A8C, pad: 10.0, shadow: false },
-        // bogolan (Mali): mud brown with painted cream marks
-        T_BOGOLAN => Theme { head: TF_RAJDHANI, label: TF_MANROPE, num: TF_RAJDHANI, big: TF_RAJDHANI, label_rgb: 0xCDBB9C, head_rgb: 0xE0A35A,
-                     num_rgb: 0xF1E6D0, fps_rgb: 0xE9DCC3, tag_bg: 0xE0A35A, tag_fg: 0x2A1A10, warn: 0xF0B860, crit: 0xEF7D5E, pad: 10.0, shadow: false },
+        // mono: dark glass, fixed width letters, soft green headings
+        T_MONO => Theme { head: TF_MANROPE, label: TF_MANROPE, num: TF_MANROPE, big: TF_MANROPE, label_rgb: 0x8A949E, head_rgb: 0x7FD4A0, num_rgb: 0xD8DEE4,
+                     fps_rgb: 0xFFFFFF, tag_bg: 0, tag_fg: 0x7FD4A0, warn: 0xFFB74D, crit: 0xFF6B6B, pad: 6.0, shadow: false },
         // liquid glass, clear (also compact and bubble)
         _ => Theme { head: TF_MANROPE, label: TF_MANROPE, num: TF_MANROPE, big: TF_MANROPE, label_rgb: 0xE4E9F2, head_rgb: 0xFFFFFF, num_rgb: 0xFFFFFF,
                      fps_rgb: 0xFFFFFF, tag_bg: 0xE8ECF4, tag_fg: 0x0E1116, warn: 0xFFC24D, crit: 0xFF5A7A, pad: 5.0, shadow: true },
@@ -1237,7 +1146,7 @@ fn measuring_as<R>(t: Option<u8>, k: f64, f: impl FnOnce() -> R) -> R {
     let m = t.map(|t| {
         let th = theme(t);
         draw::MeasureAs { head: th.head, label: th.label, num: th.num, big: th.big, big_px: (24.0 * k).round() as i32, scale: theme_font_scale,
-                          mine: MINE_NOW.with(|c| c.get()) }
+                          mine: MINE_NOW.with(|c| c.get()), mono: t == T_MONO }
     });
     draw::measure_as(m);
     let r = f();
@@ -1255,7 +1164,7 @@ thread_local! {
 fn shift_ops(ops: &mut [Op], dx: i32, dy: i32) {
     for op in ops.iter_mut() {
         match op {
-            Op::FtgArea { x, y, .. } | Op::ThreadsArea { x, y, .. } | Op::Text { x, y, .. } | Op::Fill { x, y, .. } | Op::Round { x, y, .. } => {
+            Op::FtgArea { x, y, .. } | Op::ThreadsArea { x, y, .. } | Op::Text { x, y, .. } | Op::Fill { x, y, .. } => {
                 *x += dx;
                 *y += dy;
             }
@@ -1265,171 +1174,11 @@ fn shift_ops(ops: &mut [Op], dx: i32, dy: i32) {
                     p.1 += dy as f32;
                 }
             }
-            Op::Ring { cx, cy, .. } => {
-                *cx += dx as f32;
-                *cy += dy as f32;
-            }
         }
     }
 }
 
 
-
-/// Mini cards' frame part in the vertical panel: a big FPS card (FG tag inside)
-/// beside a grid of the other frame cards, on the side away from the screen's
-/// edge (fps_pos 2: the cards on the left). FPS alone: the card in the middle.
-fn cards_frame_vertical(c: &Ctx, fps: String, fps_rgb: u32, fg: Option<String>, small: Vec<(String, String, u32)>,
-                        (lab_px, val_px, padx, pady, gap): (i32, i32, i32, i32, i32)) -> Block {
-    let st = c.st;
-    let edge = c.px(10.0);
-    let top = c.px(8.0);
-    let alpha = 1.0;
-    let tile_rgb = 0x1B232D;
-    let lab_h = lab_px + c.px(3.0);
-    let mut ops = Vec::new();
-    // the small cards: each fits its own name and figure, three to a row
-    let sizes: Vec<(i32, i32)> = small.iter().map(|(l, v, _)| {
-        let lw = draw::measure(l, Face::OSemi, lab_px).0;
-        let vw = fig_w(l, v, Face::OMono, val_px);
-        (lw.max(vw) + 2 * padx, pady + lab_h + val_px + c.px(4.0) + pady)
-    }).collect();
-    let cols = 3.min(small.len().max(1));
-    let mut grid_w = 0;
-    let mut grid_h = 0;
-    let mut spots = Vec::new();
-    for (r, row) in sizes.chunks(cols).enumerate() {
-        let mut x = 0;
-        let row_h = row.iter().map(|s| s.1).max().unwrap_or(0);
-        for (n, s) in row.iter().enumerate() {
-            spots.push((x, grid_h, s.0, s.1, r * cols + n));
-            x += s.0 + gap;
-        }
-        grid_w = grid_w.max(x - gap);
-        grid_h += row_h + gap;
-    }
-    grid_h = (grid_h - gap).max(0);
-    // the big card: the same FPS size as the other styles
-    let fps_px = c.px(34.0 * st.fps_size as f64 / 100.0);
-    let fps_w = fig_w("fps", &fps, Face::OMono, fps_px).max(draw::measure("000", Face::OMono, fps_px).0);
-    let tag_px = c.px(10.0);
-    let tag_w = fg.as_ref().map_or(0, |t| draw::measure(t, Face::OBold, tag_px).0 + c.px(10.0));
-    let lab_w = draw::measure("FPS", Face::OSemi, lab_px).0;
-    let big_w = fps_w.max(tag_w).max(lab_w) + 2 * padx + c.px(6.0);
-    let big_nat_h = pady + lab_h + fps_px + c.px(4.0) + if fg.is_some() { tag_px + c.px(10.0) } else { 0 } + pady;
-    let big_h = big_nat_h.max(grid_h);
-    // the width this part is asked to fill in the panel (to line up with the rest)
-    let natural = edge * 2 + big_w + if small.is_empty() { 0 } else { gap * 2 + grid_w };
-    BASE_W.with(|v| v.set(natural));
-    let w = natural.max(COMB_W.with(|v| v.get()));
-    let (bx, gx) = if small.is_empty() {
-        ((w - big_w) / 2, 0)
-    } else if st.fps_pos == 2 {
-        (w - edge - big_w, edge)
-    } else {
-        (edge, w - edge - grid_w)
-    };
-    // the big card, its contents centred down it
-    ops.push(Op::Round { x: bx, y: top, w: big_w, h: big_h, r: c.px(6.0) as f32, rgb: tile_rgb, a: alpha });
-    let mut cy = top + (big_h - big_nat_h) / 2 + pady;
-    ops.push(text_op(bx, cy, big_w, lab_px + c.px(2.0), "FPS", Face::OSemi, lab_px, DIM, CENTRE));
-    cy += lab_h;
-    ops.push(text_op(bx, cy, big_w, fps_px + c.px(4.0), &fps, Face::OMono, fps_px, fps_rgb, CENTRE));
-    cy += fps_px + c.px(6.0);
-    if let Some(t) = &fg {
-        let tw = tag_w - c.px(10.0);
-        let tx = bx + (big_w - tag_w) / 2;
-        ops.push(Op::Fill { x: tx, y: cy, w: tag_w, h: tag_px + c.px(5.0), rgb: TAG_GOLD, a: 1.0 });
-        ops.push(text_op(tx + c.px(5.0), cy, tw, tag_px + c.px(5.0), t, Face::OBold, tag_px, CHIP_INK, LEFT));
-    }
-    // the small cards
-    for (x, y, tw, th, i) in spots {
-        let (l, v, cl) = &small[i];
-        let (x, y) = (gx + x, top + y);
-        ops.push(Op::Round { x, y, w: tw, h: th, r: c.px(6.0) as f32, rgb: tile_rgb, a: alpha });
-        if *cl == RED || *cl == AMBER {
-            ops.push(Op::Fill { x: x + c.px(6.0), y: y + th - c.px(2.0), w: tw - c.px(12.0), h: c.px(2.0), rgb: *cl, a: 1.0 });
-        }
-        ops.push(text_op(x + padx, y + pady, tw - 2 * padx, lab_px + c.px(2.0), l, Face::OSemi, lab_px, DIM, LEFT));
-        ops.push(text_op(x + padx, y + pady + lab_h, tw - 2 * padx, val_px + c.px(4.0), v, Face::OMono, val_px, *cl, LEFT));
-    }
-    let lvl = small.iter().map(|(_, _, cl)| if *cl == RED { 2 } else if *cl == AMBER { 1 } else { 0 }).max().unwrap_or(0);
-    Block { w, h: top + big_h + c.px(8.0), ops, panel: 0, edge: 0, lvl, aux: (0, 0) }
-}
-
-/// How many of `n` shift lights are lit: the GPU's load (the FPS against the
-/// refresh rate when there's no GPU reading).
-fn lights_lit(c: &Ctx, n: usize) -> usize {
-    let f = match c.s.r.gpu_util {
-        Some(u) => (u / 100.0) as f32,
-        None => frac_of("fps", num("fps", c.s), c.s),
-    };
-    ((f.clamp(0.0, 1.0) * n as f32).round() as usize).min(n)
-}
-
-fn light_rgb(i: usize, n: usize) -> u32 {
-    let f = i as f32 / n as f32;
-    if f < 0.4 { 0x7EE787 } else if f < 0.7 { 0xFFB74D } else { 0xFF5252 }
-}
-
-/// A row of round shift lights from (x, y), each `d` across.
-fn lights_ops(ops: &mut Vec<Op>, x: f32, y: f32, d: f32, gap: f32, n: usize, lit: usize) {
-    for i in 0..n {
-        let cx = x + d / 2.0 + i as f32 * (d + gap);
-        ops.push(Op::Ring { cx, cy: y + d / 2.0, r: d / 4.0, th: d / 2.0, frac: if i < lit { 1.0 } else { 0.0 }, rgb: light_rgb(i, n) });
-    }
-}
-
-/// Compact steering wheel: five shift lights.
-fn mini_lights(c: &Ctx, h: i32) -> (i32, Vec<Op>) {
-    let d = (h as f32 * 0.34).max(5.0);
-    let gap = (d * 0.35).max(2.0);
-    let n = 5;
-    let mut ops = Vec::new();
-    lights_ops(&mut ops, 0.0, (h as f32 - d) / 2.0, d, gap, n, lights_lit(c, n));
-    (((d + gap) * n as f32 - gap).ceil() as i32, ops)
-}
-
-/// Steering wheel's frame section: shift lights over a big FPS, the other frame figures beside it.
-fn wheel_block(c: &Ctx, items: &[usize], horizontal: bool) -> Block {
-    let st = c.st;
-    let s = c.s;
-    let fs = s.fs.as_ref();
-    let scale = (st.fps_size as f64 / 100.0).clamp(0.85, 3.0);
-    let n = 10;
-    let ld = c.px(9.0 * scale) as f32;
-    let lg = (ld * 0.4).max(2.0);
-    let w = ((ld + lg) * n as f32 - lg).ceil() as i32;
-    let mut ops = Vec::new();
-    lights_ops(&mut ops, 0.0, 0.0, ld, lg, n, lights_lit(c, n));
-    let fps = shown_with("fps", s, st);
-    let top = ld as i32 + c.px(6.0);
-    let big = c.px(40.0 * scale);
-    ops.push(text_op(0, top, w, big, &fps, Face::OMono, (big as f64 * 0.95) as i32, colour_of("fps", &fps, s, st), CENTRE));
-    let small = c.px(10.0 * scale.min(1.4));
-    let tag = if st.fg_tag { fs.and_then(fg_text) } else { None };
-    let ty = top + big + c.px(2.0);
-    match &tag {
-        Some(t) => ops.push(text_op(0, ty, w, small + c.px(4.0), t, Face::OBold, small, TAG_GOLD, CENTRE)),
-        None => ops.push(text_op(0, ty, w, small + c.px(4.0), "FPS", Face::OSemi, small, HEAD, CENTRE)),
-    }
-    beside(c, ops, w, ty + small + c.px(4.0), items, horizontal)
-}
-
-/// A gauge (`lw` by `lh`) with the frame section's other figures in a column beside it.
-fn beside(c: &Ctx, mut ops: Vec<Op>, lw: i32, lh: i32, items: &[usize], horizontal: bool) -> Block {
-    let rest: Vec<usize> = items.iter().cloned().filter(|&i| METRICS[i].key != "fps").collect();
-    let cap = (!rest.is_empty()).then(|| section_base(c, 0, &rest, horizontal));
-    let gap = c.px(10.0);
-    let hh = lh.max(cap.as_ref().map_or(0, |b| b.h));
-    shift_ops(&mut ops, 0, (hh - lh) / 2);
-    let mut w = lw;
-    if let Some(mut cb) = cap {
-        shift_ops(&mut cb.ops, lw + gap, (hh - cb.h) / 2);
-        ops.extend(cb.ops);
-        w = lw + gap + cb.w;
-    }
-    Block { w, h: hh, ops, panel: 0, edge: 0, lvl: 0, aux: (0, 0) }
-}
 
 // ---- sector colours ---------------------------------------------------------------
 
@@ -1497,113 +1246,6 @@ fn sector_colour(key: &str, s: &Snap) -> Option<u32> {
     Some(if (v - r.best * (1.0 - 0.005 * dir)) * dir >= 0.0 { SEC_PURPLE } else if (v - avg) * dir > 0.0 { SEC_GREEN } else { SEC_YELLOW })
 }
 
-/// Glass bubble's frame section: the FPS in a round bubble, the other frame
-/// figures in a capsule beside it.
-fn bubble_block(c: &Ctx, items: &[usize], horizontal: bool, compact: bool) -> Block {
-    let st = c.st;
-    let s = c.s;
-    let fs = s.fs.as_ref();
-    let fps = shown_with("fps", s, st);
-    if compact {
-        // compact: a small bubble with just the FPS, a slim capsule beside it
-        let rest: Vec<usize> = items.iter().cloned().filter(|&i| METRICS[i].key != "fps").collect();
-        let cap = (!rest.is_empty()).then(|| section_base(c, 0, &rest, true));
-        let d = c.px(40.0 * (st.fps_size as f64 / 100.0).clamp(0.85, 2.0)).max(cap.as_ref().map_or(0, |b| b.h + c.px(8.0)));
-        let df = d as f64;
-        let mut ops = vec![text_op(0, 0, d, d, &fps, Face::OMono, (df * 0.40) as i32, colour_of("fps", &fps, s, st), CENTRE)];
-        let gap = c.px(6.0);
-        let (mut w, mut cap_h) = (d, 0);
-        // with frame generation and REAL ticked: "| 50" opens the capsule, in the
-        // FPS's size and colour; the FG tag closes it (as the other compact styles)
-        let real = if st.real_fps { fs.and_then(|f| f.rendered).map(|r| format!("{r:.0}")) } else { None };
-        let tag = if st.fg_tag { fs.and_then(fg_text) } else { None };
-        let cap = cap.or_else(|| (real.is_some() || tag.is_some()).then(|| Block { w: c.px(20.0), h: c.px(28.0), ops: Vec::new(),
-                                                                              panel: 0, edge: 0, lvl: 0, aux: (0, 0) }));
-        if let Some(mut cb) = cap {
-            let pad = cb.ops.iter().filter_map(|o| match o { Op::Text { x, .. } => Some(*x), _ => None }).min().unwrap_or(c.px(10.0)).max(c.px(8.0));
-            let fpx = (df * 0.40) as i32;
-            let mut pre = Vec::new();
-            let mut px_at = pad;
-            if let Some(rv) = &real {
-                let lw = c.px(1.5).max(1);
-                pre.push(Op::Fill { x: px_at, y: cb.h / 2 - fpx * 2 / 5, w: lw, h: fpx * 4 / 5, rgb: HEAD, a: 0.7 });
-                px_at += lw + c.px(7.0);
-                let rw = draw::measure(&digit_shape(rv), Face::OMono, fpx).0;
-                pre.push(text_op(px_at, 0, rw, cb.h, rv, Face::OMono, fpx, colour_of("fps", &fps, s, st), LEFT));
-                px_at += rw + c.px(12.0);
-            }
-            let shift = px_at - pad;
-            shift_ops(&mut cb.ops, shift, 0);
-            cb.ops.extend(pre);
-            cb.w += shift;
-            if let Some(t) = &tag {
-                let tpx = c.px(10.5);
-                let tw = draw::measure(t, Face::OBold, tpx).0;
-                let tx = cb.w - pad + c.px(16.0);
-                cb.ops.push(text_op(tx, 0, tw, cb.h, t, Face::OBold, tpx, TAG_GOLD, LEFT));
-                cb.w = tx + tw + pad;
-            }
-            shift_ops(&mut cb.ops, d + gap, (d - cb.h) / 2);
-            ops.extend(cb.ops);
-            w = d + gap + cb.w;
-            cap_h = cb.h;
-        }
-        return Block { w, h: d, ops, panel: 0, edge: 0, lvl: 0, aux: (d, cap_h) };
-    }
-    let d = c.px(78.0 * (st.fps_size as f64 / 100.0).clamp(0.85, 3.0));
-    let mut ops = Vec::new();
-    let df = d as f64;
-    ops.push(text_op(0, (df * 0.14) as i32, d, (df * 0.46) as i32, &fps, Face::OMono, (df * 0.36) as i32,
-                     colour_of("fps", &fps, s, st), CENTRE));
-    let tag = if st.fg_tag { fs.and_then(fg_text) } else { None };
-    // stacked, the real FPS has its own row beside the bubble
-    let real = if st.real_fps && horizontal { fs.and_then(|f| f.rendered).map(|r| format!("real {r:.0}")) } else { None };
-    let small = c.px(11.0).max((df * 0.13) as i32);
-    match &tag {
-        Some(t) => ops.push(text_op(0, (df * 0.60) as i32, d, (df * 0.15) as i32, t, Face::OBold, small, TAG_GOLD, CENTRE)),
-        None => ops.push(text_op(0, (df * 0.60) as i32, d, (df * 0.15) as i32, "FPS", Face::OSemi, small, DIM, CENTRE)),
-    }
-    if let Some(r) = &real {
-        ops.push(text_op(0, (df * 0.75) as i32, d, (df * 0.13) as i32, r, Face::OSemi, (small as f64 * 0.9) as i32, DIM, CENTRE));
-    }
-    let rest: Vec<usize> = items.iter().cloned().filter(|&i| METRICS[i].key != "fps").collect();
-    // the frame time bar was removed in 1.48 (the frame time graph took its place)
-    let cap = (!rest.is_empty()).then(|| section_base(c, 0, &rest, horizontal));
-    let gap = c.px(6.0);
-    let hh = d.max(cap.as_ref().map_or(0, |b| b.h));
-    shift_ops(&mut ops, 0, (hh - d) / 2);
-    let mut w = d;
-    let mut cap_h = 0;
-    if let Some(mut cb) = cap {
-        shift_ops(&mut cb.ops, d + gap, (hh - cb.h) / 2);
-        ops.extend(cb.ops);
-        w = d + gap + cb.w;
-        cap_h = cb.h;
-    }
-    Block { w, h: hh, ops, panel: 0, edge: 0, lvl: 0, aux: (d, cap_h) }
-}
-
-/// A piece of liquid glass: see-through (Windows blurs what's behind when the
-/// background is Glass), a rim catching the light, a shine and colour fringes.
-fn glass_piece(cv: &mut Canvas, x: i32, y: i32, w: i32, h: i32, r: f32, k: f64, light: bool, alpha: f32, lvl: u8) {
-    if w <= 2 || h <= 2 {
-        return;
-    }
-    let lift = ((2.0 * k).round() as i32).max(1);
-    cv.round_rect(x, y + lift, w, h, r, 0x000000, 0.12);
-    if light {
-        cv.round_rect(x, y, w, h, r, 0xF4F6FA, (0.50 + alpha * 0.35).min(0.9));
-    } else {
-        cv.round_rect(x, y, w, h, r, 0x0A0C14, (0.08 + alpha * 0.34).min(0.8));
-        cv.round_rect(x, y, w, h, r, 0xFFFFFF, 0.07);
-    }
-    match lvl {
-        2 => cv.round_rect(x, y, w, h, r, 0xFF3B5C, 0.36),
-        1 => cv.round_rect(x, y, w, h, r, 0xFFB020, 0.28),
-        _ => {}
-    }
-    cv.glass_rim(x, y, w, h, r, (1.4 * k as f32).max(1.0), if light { 0.95 } else { 0.85 }, if light { 0.38 } else { 0.24 }, true);
-}
 
 /// A soft round glow (the galaxy's nebula), fading to nothing at its edge.
 fn blob(cv: &mut Canvas, cx: f32, cy: f32, rx: f32, ry: f32, rgb: u32, a: f32) {
@@ -1623,79 +1265,27 @@ fn blob(cv: &mut Canvas, cx: f32, cy: f32, rx: f32, ry: f32, rgb: u32, a: f32) {
 }
 
 
-thread_local! {
-    /// The vertical panel's parts (top and height of each, from the panel's
-    /// top), for styles that draw each section apart: (width, height, parts).
-    static COMB_PARTS: std::cell::RefCell<Option<(i32, i32, Vec<(i32, i32)>)>> = const { std::cell::RefCell::new(None) };
-}
-
-/// The parts of a panel of this size: each section of the vertical panel, or
-/// the whole panel as one.
-fn comb_parts(w: i32, h: i32) -> Vec<(i32, i32)> {
-    COMB_PARTS.with(|c| c.borrow().as_ref().filter(|(cw, chh, _)| *cw == w && *chh == h).map(|(_, _, p)| p.clone()))
-        .unwrap_or_else(|| vec![(0, h)])
-}
-
-/// Lens: one thick drop of glass, a bright top edge and a shade at its foot.
-fn lens_drop(cv: &mut Canvas, x: i32, y: i32, w: i32, h: i32, k: f64, a: f32, lvl: u8) {
-    let px = |v: f64| ((v * k).round() as i32).max(1);
-    let r = (h as f32 / 2.0).min(px(18.0) as f32);
-    cv.round_rect(x, y, w, h, r, 0x0A1520, (a * 0.5).max(0.3));
-    cv.round_rect(x, y, w, h, r, 0xFFFFFF, 0.13);
-    let ri = r as i32;
-    cv.fade(x + ri / 2, y + h - h / 3, w - ri, h / 3 - px(1.0), 0x000000, 0.0, 0.2, true);
-    cv.fade(x + ri * 3 / 5, y + px(1.0), w - ri * 6 / 5, px(7.0), 0xFFFFFF, 0.5, 0.0, true);
-    cv.fill(x + ri, y + px(1.0), w - 2 * ri, px(1.0), 0xFFFFFF, 0.7);
-    cv.round_frame(x, y, w, h, r, (k as f32).max(1.0), 0xFFFFFF, 0.45);
-    if lvl > 0 {
-        cv.round_frame(x, y, w, h, r, (2.0 * k as f32).max(1.0), if lvl == 2 { 0xFF5A7A } else { 0xFFC24D }, 0.9);
-    }
-}
-
-
 /// A small sample of a themed style, for its tile on the Look tab.
 pub fn theme_sample(t: u8, w: i32, h: i32, k: f64) -> Canvas {
     let mut cv = Canvas::new(w, h);
     let th = theme(t);
     THEME_K.with(|c| c.set(k));
-    if is_glass(t) || matches!(t, T_LENS | T_STAINED | T_RAIN) {
+    if t == T_RAIN {
         // a little made up sunset behind, so the glass shows
         cv.fill(0, 0, w, h, 0x4A4FD8, 1.0);
         cv.fade(0, h / 4, w, h - h / 4, 0xF0866A, 0.0, 1.0, true);
         cv.round_rect(w * 3 / 5, h / 6, h / 2, h / 2, h as f32 / 4.0, 0xFFD27A, 1.0);
         cv.round_rect(-w / 5, h * 3 / 4, w * 4 / 5, h, h as f32 / 2.0, 0x14513F, 1.0);
     }
-    if t == T_GLASS_BUBBLE {
-        let m = (2.0 * k) as i32;
-        let d = h - 2 * m;
-        glass_piece(&mut cv, m, m, d, d, d as f32 / 2.0, k * 0.6, false, 0.9, 0);
-        let cx = m + d + m * 2;
-        let ch = (d as f32 * 0.66) as i32;
-        glass_piece(&mut cv, cx, (h - ch) / 2, w - cx - m, ch, ch as f32 / 2.0, k * 0.6, false, 0.9, 0);
-        theme_text(&mut cv, t, m, m, d, d, "144", Face::OMono, (d as f64 * 0.42) as i32, 0xFFFFFF, draw::CENTRE);
-        theme_text(&mut cv, t, cx + (4.0 * k) as i32, 0, w - cx - (8.0 * k) as i32, h, "GPU 97%", Face::OSemi, (10.0 * k) as i32, DIM, draw::CENTRE);
-        return cv;
-    }
     theme_panel_paint(&mut cv, t, 0, 0, 0, w, h, k * 0.6, 0.9, 0, (0, 0));
-    if t == T_WHEEL || t == T_SECTOR {
+    if t == T_SECTOR {
         let m = (6.0 * k) as i32;
-        let lead = if t == T_WHEEL {
-            let d = (h as f32 * 0.22) as i32;
-            for i in 0..5 {
-                let cx = m as f32 + d as f32 / 2.0 + i as f32 * (d as f32 * 1.35);
-                cv.ring(cx, h as f32 / 2.0, d as f32 / 4.0, d as f32 / 2.0, if i < 4 { 1.0 } else { 0.0 }, light_rgb(i * 2, 10), 0xFFFFFF, 0.14);
-            }
-            (d as f32 * 1.35 * 5.0) as i32
-        } else {
-            theme_text(&mut cv, t, m + (4.0 * k) as i32, 0, w / 3, h, "FPS", Face::OSemi, (11.0 * k) as i32, DIM, draw::LEFT);
-            w / 3
-        };
-        let x0 = m + lead + (6.0 * k) as i32;
-        let fill = if t == T_SECTOR { SEC_PURPLE } else { 0xFFFFFF };
-        theme_text(&mut cv, t, x0, 0, w - x0 - m, h, "144", Face::OMono, (20.0 * k) as i32, fill, draw::RIGHT);
+        theme_text(&mut cv, t, m + (4.0 * k) as i32, 0, w / 3, h, "FPS", Face::OSemi, (11.0 * k) as i32, DIM, draw::LEFT);
+        let x0 = m + w / 3 + (6.0 * k) as i32;
+        theme_text(&mut cv, t, x0, 0, w - x0 - m, h, "144", Face::OMono, (20.0 * k) as i32, SEC_PURPLE, draw::RIGHT);
         return cv;
     }
-    let pad = (th.pad * k * 0.6) as i32 + (4.0 * k) as i32 + if is_glass(t) { (4.0 * k) as i32 } else { 0 };
+    let pad = (th.pad * k * 0.6) as i32 + (4.0 * k) as i32;
     let lw = (w - 2 * pad) * 2 / 5;
     theme_text(&mut cv, t, pad, 0, lw, h, "FPS", Face::OSemi, (11.0 * k) as i32, DIM, draw::LEFT);
     theme_text(&mut cv, t, pad + lw, 0, w - 2 * pad - lw, h, "144", Face::OMono, (24.0 * k) as i32, 0xFFFFFF, draw::RIGHT);
@@ -1772,15 +1362,30 @@ fn section_base(c: &Ctx, g: usize, items: &[usize], horizontal: bool) -> Block {
 
 /// The game's name (and a pop-up for each alert).
 fn title_block(c: &Ctx, game: &str) -> Block {
-    let pad = c.px(10.0);
-    let h = c.px(26.0);
+    // in the overlay's style: the Glass pill's pill, a theme's own panel (thin
+    // on the slim line), or the style's panel with its accent line
+    let style = c.st.style_all;
+    let theme = theme_of_style(style);
+    let compact = c.st.horizontal && compact_of(c.st, 1);
+    let pill = c.st.horizontal && (style == 0 || compact);
+    let (h, pad) = if pill { (c.px(34.0), 0) } else { (c.px(26.0), c.px(10.0)) };
+    let x = if pill { c.px(14.0) } else { pad + c.px(4.0) };
     let mut ops = Vec::new();
-    let x = pad + c.px(4.0);
     // a small controller mark: a rounded bar with two dots
-    let (gw, _) = draw::measure(game, Face::OBold, c.px(14.0));
+    let (gw, _) = measuring_as(theme, c.k, || draw::measure(game, Face::OBold, c.px(14.0)));
     ops.push(Op::Fill { x, y: pad + h / 2 - c.px(4.0), w: c.px(14.0), h: c.px(8.0), rgb: c.st.accent(), a: 1.0 });
     ops.push(text_op(x + c.px(22.0), pad, gw, h, game, Face::OBold, c.px(14.0), 0xE6EDF3, LEFT));
-    Block { w: x + c.px(22.0) + gw + pad, h: h + 2 * pad, ops, panel: 1, edge: c.st.accent(), lvl: 0, aux: (0, 0) }
+    let w = x + c.px(22.0) + gw + if pill { c.px(14.0) } else { pad };
+    let bh = h + 2 * pad;
+    match theme {
+        Some(t) => {
+            let tp = if c.st.combined_now() { c.px(5.0) } else if compact { c.px(THIN_PAD) } else { c.px(self::theme(t).pad) };
+            shift_ops(&mut ops, tp, tp);
+            Block { w: w + 2 * tp, h: bh + 2 * tp, ops, panel: theme_panel(t, 0), edge: 0, lvl: 0, aux: (0, 0) }
+        }
+        None if style == 0 && pill => Block { w, h: bh, ops, panel: 2, edge: 0, lvl: 0, aux: (0, 0) },
+        None => Block { w, h: bh, ops, panel: panel_of(style), edge: c.st.accent(), lvl: 0, aux: (0, 0) },
+    }
 }
 
 fn popup_block(c: &Ctx, p: &Popup) -> Block {
@@ -1811,7 +1416,7 @@ thread_local! {
 static FRAME_IN_WIN: Mutex<Option<(i32, i32)>> = Mutex::new(None);
 
 /// The stutter flash: a red outline in the shape of the panel it surrounds.
-fn flash_outline(cv: &mut Canvas, panel: u8, x: i32, y: i32, w: i32, h: i32, k: f64, aux: (i32, i32)) {
+fn flash_outline(cv: &mut Canvas, panel: u8, x: i32, y: i32, w: i32, h: i32, k: f64, _aux: (i32, i32)) {
     let px = |v: f64| ((v * k).round() as i32).max(1);
     let t = (2.0 * k as f32).max(2.0);
     let line = |cv: &mut Canvas, pts: &[(f32, f32)]| {
@@ -1821,17 +1426,6 @@ fn flash_outline(cv: &mut Canvas, panel: u8, x: i32, y: i32, w: i32, h: i32, k: 
     };
     let (x0, y0, x1, y1) = (x as f32 + t / 2.0, y as f32 + t / 2.0, (x + w) as f32 - t / 2.0, (y + h) as f32 - t / 2.0);
     match theme_of_panel(panel) {
-        Some((T_GLASS_BUBBLE, 0)) if aux.0 > 0 => {
-            // round the bubble
-            let pad = px(theme(T_GLASS_BUBBLE).pad);
-            let d = aux.0;
-            cv.round_frame(x + pad, y + (h - d) / 2, d, d, d as f32 / 2.0, t, RED, 1.0);
-        }
-        Some((T_GLASS_BUBBLE, _)) => {
-            let s = px(2.0);
-            let (pw, ph) = (w - 2 * s, h - 2 * s);
-            cv.round_frame(x + s, y + s, pw, ph, (ph.min(pw) as f32 / 2.0).min(px(22.0) as f32), t, RED, 1.0);
-        }
         Some((0, _)) => {
             let c = px(12.0) as f32;
             line(cv, &[(x0 + c, y0), (x1, y0), (x1, y1 - c), (x1 - c, y1), (x0, y1), (x0, y0 + c)]);
@@ -1840,21 +1434,9 @@ fn flash_outline(cv: &mut Canvas, panel: u8, x: i32, y: i32, w: i32, h: i32, k: 
             let c = px(12.0) as f32;
             line(cv, &[(x0, y0), (x1, y0), (x1, y1), (x0 + c, y1), (x0, y1 - c)]);
         }
-        Some((1, _)) => cv.round_frame(x, y, w, h, px(3.0) as f32, t, RED, 1.0),
-        Some((2, _)) => {
-            // the cartoon card sits above its hard shadow
-            let s = px(4.0);
-            cv.round_frame(x, y, w - s, h - s, px(14.0) as f32, t, RED, 1.0);
-        }
+        Some((T_MONO, _)) => cv.round_frame(x, y, w, h, px(6.0) as f32, t, RED, 1.0),
         Some((T_GALAXY, _)) => cv.round_frame(x, y, w, h, px(12.0) as f32, t, RED, 1.0),
-        Some((T_LENS, _)) => cv.round_frame(x, y, w, h, (h as f32 / 2.0).min(px(18.0) as f32), t, RED, 1.0),
-        Some((T_STAINED, _)) => cv.round_frame(x, y, w, h, px(8.0) as f32, t, RED, 1.0),
         Some((T_RAIN, _)) => cv.round_frame(x, y, w, h, px(10.0) as f32, t, RED, 1.0),
-        Some((T_FORGE, _)) => {
-            let c = (px(9.0) as f32).min(h as f32 / 3.0);
-            line(cv, &[(x0 + c, y0), (x1, y0), (x1, y1 - c), (x1 - c, y1), (x0, y1), (x0, y0 + c)]);
-        }
-        Some((T_EINK, _)) => cv.round_frame(x, y, w, h, px(3.0) as f32, t, RED, 1.0),
         Some(_) => cv.round_frame(x, y, w, h, 0.0, t, RED, 1.0),
         None => {
             let r = match panel {
@@ -1954,11 +1536,9 @@ fn ftg_style(st: &Settings) -> (i32, usize) {
 /// The line's colour on a given panel.
 fn ftg_rgb(st: &Settings, panel: u8) -> u32 {
     match theme_of_panel(panel) {
-        Some((T_EINK, _)) => 0x1D1D1B,
         Some((T_COMIC, _)) => 0xE8202A,
         Some((T_RALLY, _)) => 0x0D47A1,
         Some((t, _)) => theme(t).fps_rgb,
-        None if panel == 7 => 0xB36200,
         None if panel == 6 => 0x1C2214,
         None => if st.hud_colours { st.accent() } else { METRICS[settings::metric("ft")].colour },
     }
@@ -1966,8 +1546,6 @@ fn ftg_rgb(st: &Settings, panel: u8) -> u32 {
 
 
 thread_local! {
-    /// Mini cards: each tile's width, held while its figure is briefly narrower.
-    static CARD_W: std::cell::RefCell<HashMap<(usize, String), (i32, Option<Instant>)>> = std::cell::RefCell::new(HashMap::new());
     /// Figure widths held by held_w.
     static HELD: std::cell::RefCell<HashMap<usize, (i32, Option<Instant>)>> = std::cell::RefCell::new(HashMap::new());
     static LAST_SUP: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
@@ -1977,7 +1555,6 @@ thread_local! {
 /// fits its new figures straight away.
 fn units_changed(sup: bool) {
     if LAST_SUP.with(|c| c.replace(Some(sup))) != Some(sup) {
-        CARD_W.with(|m| m.borrow_mut().clear());
         HELD.with(|m| m.borrow_mut().clear());
         FIG_HELD.with(|m| m.borrow_mut().clear());
     }
@@ -2054,7 +1631,13 @@ fn ftg_live_ops(c: &Ctx, x: i32, y: i32, w: i32, h: i32, compact: bool, panel: u
     if !compact {
         ops.push(text_op(gx + gw - col, gy, col - c.px(3.0), c.px(12.0), &fmt(top), Face::OSemi, small, DIM, RIGHT));
     }
-    ops.push(Op::Fill { x: gx, y: gy + gh / 2, w: gw - col, h: 1, rgb: guide, a: 0.16 });
+    // a faint dotted guide across the middle (the graph has no box behind it)
+    let (dash, gap) = (c.px(3.0).max(2), c.px(3.0).max(2));
+    let mut dx = gx;
+    while dx < gx + gw - col {
+        ops.push(Op::Fill { x: dx, y: gy + gh / 2, w: dash.min(gx + gw - col - dx), h: 1, rgb: guide, a: 0.18 });
+        dx += dash + gap;
+    }
     if !compact {
         // the middle number only where there's room for three
         if gh >= c.px(50.0) {
@@ -2102,11 +1685,7 @@ fn ftg_live_ops(c: &Ctx, x: i32, y: i32, w: i32, h: i32, compact: bool, panel: u
     if pts.len() < 2 {
         return ops;
     }
-    // a soft fill under the line, the line, then spikes in red
-    let mut area = pts.clone();
-    area.push((pts[pts.len() - 1].0, (gy + gh) as f32));
-    area.push((pts[0].0, (gy + gh) as f32));
-    ops.push(Op::Poly { pts: area, rgb, a: 0.14 });
+    // the line only (no box or shading under it), then spikes in red
     ops.push(Op::Line { pts: pts.clone(), width: (1.5 * c.k) as f32, rgb, a: 1.0 });
     let spike = (d.avg * 2.0).max(d.avg + 8.0);
     let seen: Vec<&(f32, f32)> = d.pts.iter().filter(|p| p.0 >= -0.01).collect();
@@ -2149,6 +1728,11 @@ fn ov_k(st: &Settings) -> f64 {
 
 /// The scaling of the screen the overlay is on (1.0 = 100%), so it's the
 /// same size on a second screen with other scaling.
+/// The chosen screen's own scaling (1.5 at 150%), for the Place tab.
+pub fn screen_scale(st: &Settings) -> f64 {
+    mon_dpi(st)
+}
+
 fn mon_dpi(st: &Settings) -> f64 {
     use windows_sys::Win32::UI::HiDpi::GetDpiForMonitor;
     let (mut x, mut y) = (0u32, 0u32);
@@ -2171,13 +1755,70 @@ pub fn screens() -> Vec<(HMONITOR, RECT)> {
     v
 }
 
+/// A screen's own identity: the monitor and the port it's plugged into
+/// ("\\?\DISPLAY#LEN67C7#..."), which stays the same when screens are
+/// rearranged in Windows (their order and positions don't).
+pub fn screen_id(m: HMONITOR) -> String {
+    unsafe {
+        let mut mi: MONITORINFOEXW = std::mem::zeroed();
+        mi.monitorInfo.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
+        if GetMonitorInfoW(m, &mut mi as *mut MONITORINFOEXW as *mut MONITORINFO) == 0 {
+            return String::new();
+        }
+        let mut dd: DISPLAY_DEVICEW = std::mem::zeroed();
+        dd.cb = std::mem::size_of::<DISPLAY_DEVICEW>() as u32;
+        // 1: EDD_GET_DEVICE_INTERFACE_NAME (the monitor's own id, not the adapter's)
+        if EnumDisplayDevicesW(mi.szDevice.as_ptr(), 0, &mut dd, 1) == 0 {
+            let end = mi.szDevice.iter().position(|&c| c == 0).unwrap_or(mi.szDevice.len());
+            return String::from_utf16_lossy(&mi.szDevice[..end]);
+        }
+        let end = dd.DeviceID.iter().position(|&c| c == 0).unwrap_or(dd.DeviceID.len());
+        String::from_utf16_lossy(&dd.DeviceID[..end])
+    }
+}
+
+/// Every screen with its identity, looked up again every few seconds.
+fn screens_with_ids() -> Vec<(HMONITOR, RECT, String)> {
+    static C: Mutex<Option<(Instant, Vec<(isize, RECT, String)>)>> = Mutex::new(None);
+    let mut g = C.lock().unwrap();
+    if let Some((t, v)) = g.as_ref() {
+        if t.elapsed() < Duration::from_secs(3) {
+            return v.iter().map(|(m, r, s)| (*m as HMONITOR, *r, s.clone())).collect();
+        }
+    }
+    let v: Vec<(isize, RECT, String)> = screens().into_iter().map(|(m, r)| (m as isize, r, screen_id(m))).collect();
+    *g = Some((Instant::now(), v.clone()));
+    v.into_iter().map(|(m, r, s)| (m as HMONITOR, r, s)).collect()
+}
+
+/// Which screen in the list the overlay goes on (0 the main one): the
+/// chosen screen found by its identity, else by its place in the list (a
+/// choice from before 1.0.4), back to the main one if that screen is gone.
+pub fn chosen_screen(st: &Settings) -> usize {
+    if st.show_on != 1 {
+        return 0;
+    }
+    let all = screens_with_ids();
+    if all.len() < 2 {
+        return 0;
+    }
+    if !st.show_mon_id.is_empty() {
+        // that screen by its identity, or the main one if it's unplugged
+        // (not whichever screen now has its old number)
+        return all.iter().position(|(_, _, id)| *id == st.show_mon_id).unwrap_or(0);
+    }
+    (st.show_mon.max(1) as usize).min(all.len() - 1)
+}
+
 /// The screen the overlay goes on: the main one, or the second screen picked
 /// on the Place tab (back to the main one if that screen is gone).
 fn target_monitor(st: &Settings) -> HMONITOR {
     if st.show_on == 1 {
-        let all = screens();
-        if let Some((m, _)) = all.get(st.show_mon.max(1) as usize) {
-            return *m;
+        let i = chosen_screen(st);
+        if i > 0 {
+            if let Some((m, _, _)) = screens_with_ids().get(i) {
+                return *m;
+            }
         }
     }
     unsafe { MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY) }
@@ -2243,6 +1884,15 @@ fn compose_sel_at(st0: &Settings, s: &Snap, graph: Option<&Graph>, hist: &HashMa
     // the CPU thread panel on its own: just that panel, in the style's panel
     let thr_only = THR_ONLY.with(|v| v.get());
     let pick: &dyn Fn(usize) -> bool = if thr_only { &|_| false } else { pick };
+    // Game settings as a section of the overlay (last), in either layout
+    // (Split: at its own spot; one panel: with the rest)
+    let gs_spot_here = if st.split { spot == st.gs_spot.clamp(0, 8) } else { extras };
+    let gs_sec: Vec<(String, String)> = if gs_spot_here && !thr_only && st.gs_show
+        && s.fs.is_some() && st.gs_on.iter().any(|o| *o) {
+        crate::gamesettings::lines(&crate::gamesettings::now(), &st.gs_on, st.gs_res)
+    } else {
+        Vec::new()
+    };
     if thr_only {
         // its own panel in the style's look (as the CPU section's would be)
         let mut b = threads_block(&c, 0);
@@ -2258,9 +1908,17 @@ fn compose_sel_at(st0: &Settings, s: &Snap, graph: Option<&Graph>, hist: &HashMa
         blocks.push(title_block(&c, &s.game));
     }
     // the frame panel goes first, after a chosen section, or last
-    let mut order: Vec<usize> = (1..GROUPS.len()).collect();
-    order.insert((st.frame_slot.max(0) as usize).min(order.len()), 0);
+    // the sections in the order set on the Place tab
+    let order: Vec<usize> = st.sec_order.iter().map(|&g| g as usize).collect();
     let order_all = order.clone();
+    // where Game settings goes: 0 first, after a section (its index + 1), 7
+    // last (Split: last at its own spot)
+    let gs_at = |pos: i32| !gs_sec.is_empty() && if st.split { pos == 7 } else { st.gs_slot.clamp(0, 7) == pos };
+    let gs_line = || -> Block {
+        let t = theme_of_style(st.style_all);
+        // (the panel and its accent line are the style's, as gs_section sets them)
+        measuring_as(t, c.k, || gs_section(&c, &gs_sec, true, 0))
+    };
     // where the sections start (after the game's name), for the combined panel
     let combine_from = blocks.len();
     let mut frame_block: Option<usize> = None;
@@ -2270,6 +1928,9 @@ fn compose_sel_at(st0: &Settings, s: &Snap, graph: Option<&Graph>, hist: &HashMa
     if ftg_here && st.ftg_slot <= 0 {
         ftg_idx.push(blocks.len());
         blocks.push(ftg_block(&c, None));
+    }
+    if gs_at(0) && !st.combined_now() {
+        blocks.push(gs_line());
     }
     for g in order {
         if !pick(g) {
@@ -2286,6 +1947,9 @@ fn compose_sel_at(st0: &Settings, s: &Snap, graph: Option<&Graph>, hist: &HashMa
                 ftg_idx.push(blocks.len());
                 blocks.push(ftg_block(&c, None));
             }
+            if gs_at(g as i32 + 1) && !st.combined_now() {
+                blocks.push(gs_line());
+            }
             continue;
         }
         if g == 0 {
@@ -2296,10 +1960,16 @@ fn compose_sel_at(st0: &Settings, s: &Snap, graph: Option<&Graph>, hist: &HashMa
             ftg_idx.push(blocks.len());
             blocks.push(ftg_block(&c, None));
         }
+        if gs_at(g as i32 + 1) && !st.combined_now() {
+            blocks.push(gs_line());
+        }
+    }
+    if gs_at(7) && !st.combined_now() {
+        blocks.push(gs_line());
     }
     // combined (vertical): every section, the graph and the CPU threads in one
     // panel, one style, each part as wide as the widest so the figures line up
-    if st.combined_now() && blocks.len() > combine_from {
+    if st.combined_now() && (blocks.len() > combine_from || !gs_sec.is_empty()) {
         blocks.truncate(combine_from);
         let build = |mins: &[i32]| -> (Vec<Block>, Vec<i32>, Option<usize>) {
             let (mut out, mut bases, mut fb) = (Vec::new(), Vec::new(), None);
@@ -2320,10 +1990,21 @@ fn compose_sel_at(st0: &Settings, s: &Snap, graph: Option<&Graph>, hist: &HashMa
                     None => first,
                 }
             };
+            let gs_part = |out: &mut Vec<Block>, bases: &mut Vec<i32>| {
+                let n = out.len();
+                let m = mins.get(n).cloned().unwrap_or(0);
+                let b = measuring_as(theme_of_style(st.style_all), c.k, || gs_section(&c, &gs_sec, false, m));
+                let w = b.w;
+                out.push(b);
+                bases.push(w);
+            };
             if ftg_here && st.ftg_slot <= 0 {
                 let b = ftg(out.len());
                 let w = b.w;
                 add(b, w, &mut out, &mut bases);
+            }
+            if gs_at(0) {
+                gs_part(&mut out, &mut bases);
             }
             for &g in &order_all {
                 if !pick(g) {
@@ -2356,6 +2037,12 @@ fn compose_sel_at(st0: &Settings, s: &Snap, graph: Option<&Graph>, hist: &HashMa
                     let w = b.w;
                     add(b, w, &mut out, &mut bases);
                 }
+                if gs_at(g as i32 + 1) {
+                    gs_part(&mut out, &mut bases);
+                }
+            }
+            if gs_at(7) {
+                gs_part(&mut out, &mut bases);
             }
             (out, bases, fb)
         };
@@ -2380,23 +2067,18 @@ fn compose_sel_at(st0: &Settings, s: &Snap, graph: Option<&Graph>, hist: &HashMa
         let (parts, _, fb) = result.unwrap();
         if !parts.is_empty() {
             let style = st.style_all;
-            let dark_text = matches!(style, 7) || matches!(theme_of_style(style), Some(2) | Some(T_EINK) | Some(T_COMIC) | Some(T_RALLY));
+            let dark_text = matches!(theme_of_style(style), Some(T_COMIC) | Some(T_RALLY));
             let w = parts.iter().map(|b| b.w).max().unwrap_or(0);
             let lvl = parts.iter().map(|b| b.lvl).max().unwrap_or(0);
             // the panel: the style's own (Mini cards' tiles sit on a plain dark one)
             let panel = parts.iter().map(|b| b.panel).find(|&p| p != 0 && p != 3 && p != 4)
-                .unwrap_or(if style == 21 { 1 } else { 0 });
+                .unwrap_or(0);
             let edge = parts.iter().map(|b| b.edge).find(|&e| e != 0).unwrap_or(if panel == 1 { st.accent() } else { 0 });
-            // Lens and Stained glass draw each part apart: a wider gap for the
-            // drops, the lead between the panes, and no lines
-            let apart = matches!(theme_of_style(style), Some(T_LENS) | Some(T_STAINED));
-            let gap_in = c.px(if theme_of_style(style) == Some(T_LENS) { 7.0 } else { 3.0 });
+            let gap_in = c.px(3.0);
             let mut ops = Vec::new();
             let mut y = 0;
-            let mut spans = Vec::new();
             for (i, b) in parts.into_iter().enumerate() {
-                spans.push((y, b.h));
-                if i > 0 && !apart {
+                if i > 0 {
                     // a thin line between parts, in the style's own ink
                     ops.push(Op::Fill { x: c.px(10.0), y: y - gap_in / 2 - 1, w: w - c.px(20.0), h: 1,
                                         rgb: if dark_text { 0x000000 } else { 0xFFFFFF }, a: 0.14 });
@@ -2410,7 +2092,6 @@ fn compose_sel_at(st0: &Settings, s: &Snap, graph: Option<&Graph>, hist: &HashMa
             if fb.is_some() {
                 frame_block = Some(blocks.len());
             }
-            COMB_PARTS.with(|cp| *cp.borrow_mut() = apart.then(|| (w, y - gap_in, spans)));
             blocks.push(Block { w, h: y - gap_in, ops, panel, edge, lvl, aux: (0, 0) });
         }
     }
@@ -2452,6 +2133,13 @@ fn compose_sel_at(st0: &Settings, s: &Snap, graph: Option<&Graph>, hist: &HashMa
     if extras {
         for p in &s.pops {
             blocks.push(popup_block(&c, p));
+        }
+    }
+    #[cfg(feature = "testhooks")]
+    if extras && crate::testenv("FLFPS_BLOCKS").is_ok() {
+        let hs: Vec<String> = blocks.iter().map(|b| format!("{}x{}", b.w, b.h)).collect();
+        if horiz {
+            let _ = std::fs::write("C:\\blocks.txt", format!("k={} {}\n", c.k, hs.join(" ")));
         }
     }
     // stack them: down the screen, or across it
@@ -2519,22 +2207,6 @@ fn compose_sel_at(st0: &Settings, s: &Snap, graph: Option<&Graph>, hist: &HashMa
             // where its glass pane goes: the panel's own shape, inside its box
             let shapes: Vec<(i32, i32, i32, i32, i32)> = match (b.panel, theme_of_panel(b.panel)) {
                 (2, _) => vec![(0, 0, bw, bh, b.h.min(c.px(34.0)) / 2)],
-                (_, Some((T_GLASS_BUBBLE, 0))) if b.aux.0 > 0 => {
-                    let pad = c.px(theme(T_GLASS_BUBBLE).pad);
-                    let d = b.aux.0;
-                    let mut v = vec![(pad, (bh - d) / 2, d, d, d / 2)];
-                    if b.aux.1 > 0 {
-                        let cx0 = pad + d + c.px(6.0) - c.px(2.0);
-                        let ch = b.aux.1;
-                        v.push((cx0, (bh - ch) / 2, bw - c.px(theme(T_GLASS_BUBBLE).pad) + c.px(2.0) - cx0, ch, (ch / 2).min(c.px(22.0))));
-                    }
-                    v
-                }
-                (_, Some((T_GLASS_BUBBLE, _))) => {
-                    let s2 = c.px(2.0);
-                    let (pw, ph) = (bw - 2 * s2, bh - 2 * s2);
-                    vec![(s2, s2, pw, ph, (ph.min(pw) / 2).min(c.px(22.0)))]
-                }
                 _ => vec![(0, 0, bw, bh, ((6.0 * k) as i32).min(bh / 2))],
             };
             GLASS_AT.with(|g| g.borrow_mut().push(((x, y, bw, bh), shapes)));
@@ -2612,6 +2284,169 @@ fn compose_sel_at(st0: &Settings, s: &Snap, graph: Option<&Graph>, hist: &HashMa
 
 /// The CPU threads as a part of the combined panel: each thread's clock and
 /// load, two columns, in the panel's style. `min_w` widens it to line up.
+/// A Game settings line's name as the other sections write theirs ("Preset",
+/// "Low latency"); makers and FG keep their capitals.
+fn gs_name(l: &str) -> String {
+    match l {
+        "PRESET" => "Preset".into(),
+        "RES" => "Res".into(),
+        "RENDER" => "Render".into(),
+        "V-SYNC" => "V-Sync".into(),
+        "LOW LATENCY" => "Low latency".into(),
+        "UPSCALER" => "Upscaler".into(),
+        "RT" => "Ray tracing".into(),
+        "XESS" => "XeSS".into(),
+        _ => l.to_string(),
+    }
+}
+
+/// Game settings as a section of the overlay, drawn like the others: its
+/// heading, then each setting's name and value (vertical: name left, value
+/// right, as wide as the panel; horizontal: one line).
+fn gs_section(c: &Ctx, lines: &[(String, String)], horizontal: bool, min_w: i32) -> Block {
+    // the slim line: the same sizes as its other sections (figures 14, names
+    // in bold at 11, or 9.5 over the figure), and no padding top and bottom
+    let slim = horizontal && (0..GROUPS.len()).all(|g| compact_of(c.st, g));
+    let pad = c.px(10.0);
+    let (head_px, lab_px, val_px) = (c.px(11.0), c.px(13.0), c.px(if slim { 14.0 } else { 15.0 }));
+    let heading = "GAME";
+    let mut ops = Vec::new();
+    let edge = c.st.accent();
+    let mw = |t: &str, f: Face, px: i32| draw::measure(t, f, px).0;
+    // a value's width ("→" drawn as a small arrow)
+    let vwid = |v: &str| -> i32 {
+        let parts: Vec<&str> = v.split('\u{2192}').map(|p| p.trim()).collect();
+        parts.iter().map(|p| mw(p, Face::OMono, val_px)).sum::<i32>() + (parts.len() as i32 - 1) * c.px(20.0)
+    };
+    let value = |ops: &mut Vec<Op>, x: i32, y: i32, h: i32, v: &str| {
+        let mut cx = x;
+        for (k, part) in v.split('\u{2192}').map(|p| p.trim()).enumerate() {
+            if k > 0 {
+                let mid = (y + h / 2) as f32;
+                let (a, b) = ((cx + c.px(4.0)) as f32, (cx + c.px(16.0)) as f32);
+                let t = c.px(1.6).max(1) as f32;
+                ops.push(Op::Line { pts: vec![(a, mid), (b - t, mid)], width: t, rgb: 0x4FC3F7, a: 1.0 });
+                let hh = c.px(4.0) as f32;
+                ops.push(Op::Poly { pts: vec![(b - hh, mid - hh), (b, mid), (b - hh, mid + hh)], rgb: 0x4FC3F7, a: 1.0 });
+                cx += c.px(20.0);
+            }
+            let pw = mw(part, Face::OMono, val_px);
+            ops.push(text_op(cx, y, pw, h, part, Face::OMono, val_px, 0xFFFFFF, LEFT));
+            cx += pw;
+        }
+    };
+    if horizontal {
+        // laid out as the style lays out its other sections: the Glass pill
+        // and the slim line (every style across the top) as a pill of values,
+        // a style's own panel round it, and its own names rule
+        let style = c.st.style_all;
+        let theme = theme_of_style(style);
+        let compact = compact_of(c.st, 1);
+        let pill = style == 0 || compact;
+        // names: 0 off, 1 where needed, 2 above, 3 before
+        let cmode = if style == 0 && !compact { if c.st.names { 1 } else { 0 } }
+                    else if pill { c.st.cnames } else if c.st.names { 3 } else { 0 };
+        let above = cmode == 2;
+        let (line_h, pad) = if pill { (c.px(if above { 42.0 } else { 34.0 }), 0) } else { (c.px(if above { 38.0 } else { 28.0 }), pad) };
+        let side = c.px(10.0);
+        let (name_face, name_px, name_col) = if pill { (Face::OBold, head_px, HEAD) } else { (Face::OSemi, lab_px, DIM) };
+        let small_px = c.px(9.5);
+        let mut x = if pill { c.px(14.0) } else { side + c.px(4.0) };
+        if cmode != 0 {
+            let (w, _) = draw::measure(heading, Face::OBold, head_px);
+            ops.push(text_op(x, pad, w, line_h, heading, Face::OBold, head_px, HEAD, LEFT));
+            x += w + c.px(10.0);
+        }
+        for (n, (l, v)) in lines.iter().enumerate() {
+            if n > 0 {
+                x += c.px(if pill { 12.0 } else { 14.0 });
+            }
+            let name = gs_name(l);
+            // where needed: only where the value alone doesn't say what it is
+            let needed = match l.as_str() {
+                "PRESET" | "RES" | "RENDER" => false,
+                "RT" => !v.contains("PATH"),
+                "LOW LATENCY" => v == "OFF",
+                _ => true,
+            };
+            match cmode {
+                0 => {
+                    // no names: a bare ON or OFF carries a short word in the value
+                    let shown = if needed { format!("{l} {v}") } else { v.clone() };
+                    value(&mut ops, x, pad, line_h, &shown);
+                    x += vwid(&shown);
+                }
+                2 => {
+                    // a small name over the value
+                    let up = name.to_uppercase();
+                    let nw = mw(&up, Face::OBold, small_px) + c.px(2.0);
+                    let ny = if pill { c.px(5.0) } else { pad + c.px(1.0) };
+                    ops.push(text_op(x, ny, nw, c.px(12.0), &up, Face::OBold, small_px, if pill { HEAD } else { DIM }, LEFT));
+                    let vy = if pill { c.px(16.0) } else { pad + c.px(13.0) };
+                    value(&mut ops, x, vy, line_h - (vy - pad), v);
+                    x += nw.max(vwid(v));
+                }
+                _ => {
+                    if cmode == 3 || needed {
+                        let name = if cmode == 1 && l == "RT" { "RT".to_string() } else { name };
+                        let lw = mw(&name, name_face, name_px) + c.px(3.0);
+                        ops.push(text_op(x, pad, lw, line_h, &name, name_face, name_px, name_col, LEFT));
+                        x += lw + c.px(4.0);
+                    }
+                    value(&mut ops, x, pad, line_h, v);
+                    x += vwid(v);
+                }
+            }
+        }
+        let w = x + if pill { c.px(14.0) } else { side };
+        let h = line_h + 2 * pad;
+        // the style's panel: a theme's own (with its thin room round the slim
+        // line), the Glass pill's, or the style's with its accent line
+        return match theme {
+            Some(t) => {
+                let tp = if c.st.combined_now() { c.px(5.0) } else if compact { c.px(THIN_PAD) } else { c.px(self::theme(t).pad) };
+                shift_ops(&mut ops, tp, tp);
+                Block { w: w + 2 * tp, h: h + 2 * tp, ops, panel: theme_panel(t, 0), edge: 0, lvl: 0, aux: (0, 0) }
+            }
+            None if style == 0 && !compact => Block { w, h, ops, panel: 2, edge: 0, lvl: 0, aux: (0, 0) },
+            None => Block { w, h, ops, panel: panel_of(style), edge, lvl: 0, aux: (0, 0) },
+        };
+    }
+    // laid out as the other sections' lists: the heading and names indented
+    // the same, rows as tall, and the style's own room round the section
+    let tp = gs_theme_pad(c);
+    let inner_x = pad + c.px(4.0);
+    let row_h = c.px(22.0);
+    let head_h = c.px(18.0);
+    let names: Vec<String> = lines.iter().map(|(l, _)| gs_name(l)).collect();
+    let lab_w = names.iter().map(|n| mw(n, Face::OSemi, lab_px)).max().unwrap_or(0);
+    let val_w = lines.iter().map(|(_, v)| vwid(v)).max().unwrap_or(0);
+    let w = (inner_x + lab_w + c.px(18.0) + val_w + pad).max(min_w - 2 * tp);
+    let (hw, _) = draw::measure(heading, Face::OBold, head_px);
+    ops.push(text_op(inner_x, pad, hw, head_h, heading, Face::OBold, head_px, HEAD, LEFT));
+    for (k, ((_, v), n)) in lines.iter().zip(&names).enumerate() {
+        let y = pad + head_h + k as i32 * row_h;
+        ops.push(text_op(inner_x, y, lab_w + c.px(2.0), row_h, n, Face::OSemi, lab_px, DIM, LEFT));
+        value(&mut ops, w - pad - vwid(v), y, row_h, v);
+    }
+    let h = 2 * pad + head_h + lines.len() as i32 * row_h;
+    shift_ops(&mut ops, tp, tp);
+    Block { w: w + 2 * tp, h: h + 2 * tp, ops, panel: panel_of(c.st.style_all), edge, lvl: 0, aux: (0, 0) }
+}
+
+/// The thin room a style keeps round each section on the slim line (its
+/// decoration still fits; the overlay's size setting makes it all bigger).
+pub(super) const THIN_PAD: f64 = 0.0;
+
+/// The room a style keeps round each section (as section() adds it), for the
+/// Game section: none for the plain styles.
+fn gs_theme_pad(c: &Ctx) -> i32 {
+    match theme_of_style(c.st.style_all) {
+        Some(t) => c.px(if c.st.combined_now() { 5.0 } else { theme(t).pad }),
+        None => 0,
+    }
+}
+
 fn threads_block(c: &Ctx, min_w: i32) -> Block {
     let t = theme_of_style(c.st.style_all);
     measuring_as(t, c.k, || threads_block_at(c, min_w))
@@ -2954,9 +2789,6 @@ fn paint_ops(cv: &mut Canvas, ops: &[Op], ox0: i32, oy0: i32, panel: u8, shadow:
             Op::Fill { x: ox, y: oy, w: ow, h: oh, rgb, a } => {
                 cv.fill(ox0 + ox, oy0 + oy, *ow, *oh, cb(*rgb), *a);
             }
-            Op::Round { x: ox, y: oy, w: ow, h: oh, r, rgb, a } => {
-                cv.round_rect(ox0 + ox, oy0 + oy, *ow, *oh, *r, *rgb, *a);
-            }
             Op::Line { pts, width, rgb, a } => {
                 let p: Vec<(f32, f32)> = pts.iter().map(|(px, py)| (px + ox0 as f32, py + oy0 as f32)).collect();
                 cv.polyline(&p, *width, cb(*rgb), *a);
@@ -2964,9 +2796,6 @@ fn paint_ops(cv: &mut Canvas, ops: &[Op], ox0: i32, oy0: i32, panel: u8, shadow:
             Op::Poly { pts, rgb, a } => {
                 let p: Vec<(f32, f32)> = pts.iter().map(|(px, py)| (px + ox0 as f32, py + oy0 as f32)).collect();
                 cv.fill_poly(&p, cb(*rgb), *a);
-            }
-            Op::Ring { cx: rx, cy: ry, r, th, frac, rgb } => {
-                cv.ring(rx + ox0 as f32, ry + oy0 as f32, *r, *th, *frac, cb(*rgb), 0xFFFFFF, 0.14);
             }
         }
     }
@@ -2994,7 +2823,7 @@ pub fn text_plain(key: &str) -> String {
         Some(state) => {
             let mut st = settings::get();
             st.cpu_threads = false;
-            shown_with(key, &state.snap, &st)
+            shown_full(key, &state.snap, &st)
         }
         None => "--".into(),
     }
@@ -3006,7 +2835,20 @@ pub fn preview(st: &Settings) -> Canvas {
     match g.as_ref() {
         Some(state) => {
             let (_, graph, _) = crate::frames::current(3.0);
-            compose(st, &state.snap, graph.as_ref(), &state.hist)
+            let cv = compose(st, &state.snap, graph.as_ref(), &state.hist);
+            // testing only: the picture as a file
+            if crate::testenv("FLFPS_DUMP").is_ok() {
+                let mut out = format!("P6\n{} {}\n255\n", cv.w, cv.h).into_bytes();
+                for &p in &cv.px {
+                    let a = (p >> 24) & 255;
+                    for sh in [16, 8, 0] {
+                        let c = (p >> sh) & 255;
+                        out.push((c + (0x30 * (255 - a)) / 255).min(255) as u8);
+                    }
+                }
+                let _ = std::fs::write(if st.horizontal { "C:\\dumph.ppm" } else { "C:\\dumpv.ppm" }, out);
+            }
+            cv
         }
         None => compose(st, &Snap::default(), None, &HashMap::new()),
     }
@@ -3028,7 +2870,8 @@ pub fn preview_parts(st: &Settings) -> Vec<(i32, Canvas)> {
     let frame_spot = st.split_at[0];
     let mut out = Vec::new();
     for spot in 0..9i32 {
-        let here = (0..GROUPS.len()).any(|g| st.split_at[g] == spot) || spot == frame_spot;
+        let here = (0..GROUPS.len()).any(|g| st.split_at[g] == spot) || spot == frame_spot
+            || (spot == st.gs_spot.clamp(0, 8) && st.gs_on.iter().any(|o| *o));
         if !here {
             continue;
         }
@@ -3339,7 +3182,13 @@ fn take_snap(st: &Settings) -> Snap {
     if reset > 0 && now_s.saturating_sub(reset) < 2 {
         pops.push(Popup { level: 0, title: "Frame figures reset".into(), value: String::new(), hidden: false });
     }
-    Snap { r, fs, status, game, pops, levels, hw, at: Some(Instant::now()) }
+    // and after a Game settings key changes the mode or preset
+    if let Some((t, at)) = crate::gamesettings::NOTE.lock().unwrap().clone() {
+        if at.elapsed().as_secs_f64() < 2.0 {
+            pops.push(Popup { level: 0, title: t, value: String::new(), hidden: false });
+        }
+    }
+    Snap { r, fs, status, game, pops, levels, at: Some(Instant::now()) }
 }
 
 /// Redraw just the moving parts from the kept picture. False when there's none.
@@ -3876,6 +3725,7 @@ fn refresh_here(force: bool) {
     for spot in 0..9i32 {
         let here = if st.split {
             (0..GROUPS.len()).any(|g| st.split_at[g] == spot) || spot == frame_spot
+                || (spot == st.gs_spot.clamp(0, 8) && st.gs_on.iter().any(|o| *o))
         } else {
             spot == st.place
         };

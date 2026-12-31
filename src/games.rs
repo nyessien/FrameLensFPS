@@ -73,6 +73,7 @@ pub fn scanning() -> bool {
 
 fn build_list() -> Vec<Game> {
     let mut found = scan_installed();
+    let running = crate::settings::running_game();
     // games played with FrameLens: their History key, play time and title
     let mut out: Vec<Game> = Vec::new();
     for h in crate::history::games().iter() {
@@ -95,7 +96,16 @@ fn build_list() -> Vec<Game> {
         let mut g = match pos {
             Some(i) => found.remove(i),
             None => {
-                let gv = crate::patches::find(&exe);
+                // on no launcher's list (uninstalled, or from a launcher
+                // FrameLens doesn't read, like the EA app): listed only when
+                // its exe is still on the PC, or it's running now. Its History
+                // and Benchmark records stay either way.
+                let (gv, path) = if exe.is_empty() { Default::default() } else { crate::patches::find_fresh(&exe) };
+                let here = running.as_deref() == Some(h.key.as_str())
+                    || path.as_ref().map_or(false, |p| p.exists());
+                if !here {
+                    continue;
+                }
                 Game {
                     launcher: gv.launcher.clone(),
                     appid: if appid.is_empty() { gv.appid.clone() } else { appid.clone() },
@@ -112,6 +122,34 @@ fn build_list() -> Vec<Game> {
             crate::art::note_exe(&exe);
         }
         out.push(g);
+    }
+    // the same game kept under two records (its exe changed, or it was
+    // found running before its launcher listed it): one row, with the
+    // launcher's details and both records' play time
+    let mut i = 0;
+    while i < out.len() {
+        let twin = (0..i).find(|&j| same_title(&out[j].title, &out[i].title)
+            && (out[j].launcher.is_empty() || out[i].launcher.is_empty() || out[j].launcher == out[i].launcher));
+        let Some(j) = twin else {
+            i += 1;
+            continue;
+        };
+        let g = out.remove(i);
+        let m = out[j].clone();
+        let (mut keep, other) = if m.launcher.is_empty() && !g.launcher.is_empty() { (g, m) } else { (m, g) };
+        // the key opens its History and profile: the one with a profile,
+        // else the record played last
+        let has_prof = |k: &str| crate::settings::profile_of(k).is_some();
+        let use_other = if has_prof(&keep.key) != has_prof(&other.key) { has_prof(&other.key) } else { other.last > keep.last };
+        let other_key = if use_other { std::mem::replace(&mut keep.key, other.key.clone()) } else { other.key.clone() };
+        keep.played += other.played;
+        keep.last = keep.last.max(other.last);
+        for e in std::iter::once(other_key).chain(other.exes.into_iter()) {
+            if !e.is_empty() && !keep.exes.contains(&e) {
+                keep.exes.push(e);
+            }
+        }
+        out[j] = keep;
     }
     found.sort_by(|a, b| a.title.to_lowercase().cmp(&b.title.to_lowercase()));
     out.extend(found);

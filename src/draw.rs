@@ -34,43 +34,27 @@ static ROBOTO_MONO: &[u8] = include_bytes!("../fonts/RobotoMonoFL-700.ttf");
 /// The overlay's default font (its Windows name).
 pub const OVERLAY_DEFAULT: &str = "Barlow SC FL";
 // the themed overlay styles' fonts (SIL Open Font License or Apache 2.0, see
-// fonts\themes), registered as "FLT Face 1" .. "FLT Face 12"
-static THEME_FONTS: [&[u8]; 15] = [
+// fonts\themes), registered under their own names "FLT Face 1" .. "FLT Face 12"
+// (only the ones a style still uses are shipped)
+static THEME_FONTS: [&[u8]; 8] = [
     include_bytes!("../fonts/themes/Orbitron.ttf"),
     include_bytes!("../fonts/themes/ShareTech.ttf"),
-    include_bytes!("../fonts/themes/Creepster.ttf"),
-    include_bytes!("../fonts/themes/Elite.ttf"),
     include_bytes!("../fonts/themes/Bangers.ttf"),
     include_bytes!("../fonts/themes/Fredoka.ttf"),
     include_bytes!("../fonts/themes/Rajdhani.ttf"),
-    include_bytes!("../fonts/themes/Bowlby.ttf"),
     include_bytes!("../fonts/themes/Audiowide.ttf"),
     include_bytes!("../fonts/themes/Manrope.ttf"),
-    include_bytes!("../fonts/themes/PressStart.ttf"),
     include_bytes!("../fonts/themes/Stencil.ttf"),
-    // Libre Baskerville, renamed "FLT Face 13" (E-ink's FPS)
-    include_bytes!("../fonts/themes/Serif.ttf"),
-    // Manrope semi-bold and bold, renamed "FLT Face 14" and "15" (E-ink's text)
-    include_bytes!("../fonts/themes/EinkSemi.ttf"),
-    include_bytes!("../fonts/themes/EinkBold.ttf"),
 ];
-/// Theme font numbers.
+/// Theme font numbers (each is "FLT Face" its number + 1).
 pub const TF_ORBITRON: u8 = 0;
 pub const TF_SHARETECH: u8 = 1;
-pub const TF_CREEPSTER: u8 = 2;
-pub const TF_ELITE: u8 = 3;
 pub const TF_BANGERS: u8 = 4;
 pub const TF_FREDOKA: u8 = 5;
 pub const TF_RAJDHANI: u8 = 6;
-pub const TF_BOWLBY: u8 = 7;
 pub const TF_AUDIOWIDE: u8 = 8;
 pub const TF_MANROPE: u8 = 9;
-pub const TF_PRESSSTART: u8 = 10;
 pub const TF_STENCIL: u8 = 11;
-pub const TF_VT323: u8 = 12;
-pub const TF_SERIF: u8 = 13;
-pub const TF_EINK_SEMI: u8 = 14;
-pub const TF_EINK_BOLD: u8 = 15;
 
 pub unsafe fn load_fonts() {
     for f in [CHAKRA_MED, CHAKRA_SEMI, CHAKRA_BOLD, MONO_BOLD, VT323, BARLOW_REG, BARLOW_SEMI, BARLOW_BOLD, BSC_MED, BSC_SEMI, BSC_BOLD, ROBOTO_MONO].into_iter().chain(THEME_FONTS) {
@@ -186,11 +170,7 @@ fn font_q(face: Face, px: i32, cleartype: bool) -> HFONT {
         Face::OBold => (ovl.clone(), 700),
         Face::OMono => (if chakra { "JetBrains Mono".to_string() } else { ovl.clone() }, 700),
         Face::Lcd => ("VT323".to_string(), 400),
-        Face::T(i) => (match i {
-            TF_VT323 => "VT323".to_string(),
-            _ if i >= TF_SERIF => format!("FLT Face {i}"),
-            _ => format!("FLT Face {}", i + 1),
-        }, 400),
+        Face::T(i) => (format!("FLT Face {}", i + 1), 400),
     };
     // a Light or SemiBold Bahnschrift keeps the weight in its name
     let weight = if matches!(face, Face::OMedium | Face::OSemi | Face::OBold | Face::OMono) && named_weight(&name) { 400 } else { weight };
@@ -249,9 +229,11 @@ pub struct MeasureAs {
     pub num: u8,
     pub big: u8,
     pub big_px: i32,
-    pub scale: fn(u8, bool) -> f32,
+    pub scale: fn(u8) -> f32,
     /// readings and names stay in the overlay's own font (Use my font for figures)
     pub mine: bool,
+    /// every word and figure in the fixed width figure font (the Mono style)
+    pub mono: bool,
 }
 
 thread_local! {
@@ -327,18 +309,20 @@ pub fn measure(s: &str, face: Face, px: i32) -> (i32, i32) {
         }
     }
     if let Some(m) = MEASURE_AS.with(|c| c.get()) {
+        if m.mono {
+            // Use my font for figures: readings and names in the overlay font
+            let own = m.mine && !matches!(face, Face::OBold) && !(matches!(face, Face::OMono) && px >= m.big_px);
+            return measure_raw(s, if own { face } else { Face::OMono }, px);
+        }
         let pick = match face {
-            Face::OBold => Some((m.head, true)),
-            Face::OMedium | Face::OSemi if !m.mine => Some((m.label, true)),
-            Face::OMono if px >= m.big_px => Some((m.big, false)),
-            Face::OMono if !m.mine => Some((m.num, false)),
+            Face::OBold => Some(m.head),
+            Face::OMedium | Face::OSemi if !m.mine => Some(m.label),
+            Face::OMono if px >= m.big_px => Some(m.big),
+            Face::OMono if !m.mine => Some(m.num),
             _ => None,
         };
-        if let Some((f, label)) = pick {
-            let mut p2 = ((px as f32) * (m.scale)(f, label)).round() as i32;
-            if f == TF_PRESSSTART {
-                p2 = ((p2 + 3) / 8 * 8).max(8);
-            }
+        if let Some(f) = pick {
+            let p2 = ((px as f32) * (m.scale)(f)).round() as i32;
             return measure_raw(s, Face::T(f), p2);
         }
     }
@@ -682,64 +666,6 @@ impl Canvas {
         }
     }
 
-    /// The edge of a piece of glass on a rounded shape: a bright rim catching
-    /// the light from the top left, a fainter one bottom right, a shine across
-    /// the top and (with `fringe`) red and blue splitting at the sides.
-    pub fn glass_rim(&mut self, x: i32, y: i32, w: i32, h: i32, r: f32, rim: f32, rim_a: f32, shine_a: f32, fringe: bool) {
-        if w <= 2 || h <= 2 {
-            return;
-        }
-        let r = r.min(w as f32 / 2.0).min(h as f32 / 2.0).max(0.0);
-        let (x0, y0, x1, y1) = (x as f32, y as f32, (x + w) as f32, (y + h) as f32);
-        let (wf, hf) = (w as f32, h as f32);
-        let shine_h = hf * 0.46;
-        let reach = rim * 3.2 + 1.0;
-        let band = (r.max(reach) + 2.0) as i32;
-        for yy in y.max(0)..(y + h).min(self.h) {
-            let fy0 = yy as f32 + 0.5;
-            // away from the top, the bottom and the shine only the two sides have anything
-            let full = fy0 - y0 < reach || y1 - fy0 < reach || fy0 < y0 + shine_h;
-            let (a0, a1) = (x.max(0), (x + w).min(self.w));
-            let mid = if full || w <= band * 2 { (a1, a1) } else { (x + band, x + w - band) };
-            for xx in (a0..mid.0.min(a1)).chain(mid.1.max(a0)..a1) {
-                let (fx, fy) = (xx as f32 + 0.5, fy0);
-                let cx = fx.clamp(x0 + r, x1 - r);
-                let cy = fy.clamp(y0 + r, y1 - r);
-                let corner = (fx - cx).abs() > 0.0 && (fy - cy).abs() > 0.0;
-                let straight = (fx - x0).min(x1 - fx).min(fy - y0).min(y1 - fy);
-                let d = if corner { r - ((fx - cx).powi(2) + (fy - cy).powi(2)).sqrt() } else { straight };
-                let cov = (d + 0.5).clamp(0.0, 1.0);
-                if cov <= 0.0 {
-                    continue;
-                }
-                let u = (fx - x0) / wf;
-                let v = (fy - y0) / hf;
-                // light from the top left; a weaker bounce at the bottom right
-                let tl = (1.0 - (u * 0.45 + v * 0.75) * 1.5).clamp(0.0, 1.0);
-                let br = ((u * 0.4 + v * 0.6 - 0.62) * 2.6).clamp(0.0, 1.0) * 0.6;
-                let light = tl.max(br).max(0.16);
-                if d < rim + 1.0 {
-                    let e = (rim + 0.5 - d).clamp(0.0, 1.0);
-                    self.put(xx, yy, (255.0, 255.0, 255.0), rim_a * light * e * cov);
-                }
-                if fringe && d < rim * 3.2 {
-                    let e = (1.0 - d / (rim * 3.2)).clamp(0.0, 1.0);
-                    if u < 0.5 {
-                        let k = ((0.5 - u) * 2.0).powi(2);
-                        self.put(xx, yy, (255.0, 70.0, 100.0), 0.30 * e * k * cov);
-                    } else {
-                        let k = ((u - 0.5) * 2.0).powi(2);
-                        self.put(xx, yy, (70.0, 160.0, 255.0), 0.32 * e * k * cov);
-                    }
-                }
-                if shine_a > 0.0 && fy < y0 + shine_h && u > 0.05 && u < 0.72 && d > rim * 0.6 {
-                    let t = 1.0 - (fy - y0) / shine_h;
-                    let ends = ((u - 0.05) / 0.12).min((0.72 - u) / 0.2).clamp(0.0, 1.0);
-                    self.put(xx, yy, (255.0, 255.0, 255.0), shine_a * t * t * ends * cov);
-                }
-            }
-        }
-    }
 
     /// A shape with one corner cut off (the HUD look): cut at bottom right.
     pub fn cut_rect(&mut self, x: i32, y: i32, w: i32, h: i32, cut: i32, rgb: u32, alpha: f32) {
@@ -1034,17 +960,30 @@ impl Canvas {
                     continue;
                 }
                 let s = src.px[(sy * src.w + sx) as usize];
-                let a = (s >> 24) as f32 / 255.0;
-                if a <= 0.0 {
+                // solid: the same as the blend gives (colours are premultiplied)
+                if s >> 24 == 255 {
+                    self.px[(ty * self.w + tx) as usize] = s;
                     continue;
                 }
+                let a = s >> 24;
+                if a == 0 {
+                    continue;
+                }
+                // premultiplied: each channel is the source plus what shows
+                // through, (255 - a) / 255 of the destination (whole numbers,
+                // two channels at a time)
                 let d = &mut self.px[(ty * self.w + tx) as usize];
-                let ch = |dv: u32, sv: u32, sh: u32| -> u32 {
-                    let o = ((dv >> sh) & 255) as f32;
-                    let s = ((sv >> sh) & 255) as f32;
-                    ((s + o * (1.0 - a)).round().clamp(0.0, 255.0) as u32) << sh
+                let ia = 255 - a;
+                let mul = |v: u32| -> u32 {
+                    // v holds two channels (bits 0-7 and 16-23); each times ia / 255, rounded
+                    let t = v * ia + 0x0080_0080;
+                    ((t + ((t >> 8) & 0x00FF_00FF)) >> 8) & 0x00FF_00FF
                 };
-                *d = ch(*d, s, 24) | ch(*d, s, 16) | ch(*d, s, 8) | ch(*d, s, 0);
+                let rb = mul(*d & 0x00FF_00FF) + (s & 0x00FF_00FF);
+                let ag = mul((*d >> 8) & 0x00FF_00FF) + ((s >> 8) & 0x00FF_00FF);
+                // (no channel goes past 255 for premultiplied colours; clamp anyway)
+                let cl = |v: u32| -> u32 { (v.min(0x00FF_0000 | (v & 0xFFFF)) & 0x00FF_0000) | (v & 0xFFFF).min(0xFF) };
+                *d = cl(rb) | (cl(ag) << 8);
             }
         }
     }
@@ -1145,4 +1084,32 @@ fn hsl_rgb(h: f32, s: f32, l: f32) -> u32 {
     };
     let q = |v: f32| (((v + m) * 255.0).round().clamp(0.0, 255.0)) as u32;
     (q(r) << 16) | (q(g) << 8) | q(b)
+}
+
+#[cfg(test)]
+mod blend_tests {
+    #[test]
+    fn integer_blend_matches() {
+        // the whole-number blend against the exact one, for a spread of values
+        for &(sv, dv) in &[(0x80402010u32, 0xFF3366CCu32), (0x40100804, 0xFFFFFFFF), (0xC0C08000, 0xFF000000), (0x01010101, 0xFF808080), (0xFE7F3F1F, 0xFF102030)] {
+            let a = sv >> 24;
+            let exact = |sh: u32| -> u32 {
+                let o = ((dv >> sh) & 255) as f32;
+                let s = ((sv >> sh) & 255) as f32;
+                ((s + o * (1.0 - a as f32 / 255.0)).round().clamp(0.0, 255.0)) as u32
+            };
+            let ia = 255 - a;
+            let mul = |v: u32| -> u32 {
+                let t = v * ia + 0x0080_0080;
+                ((t + ((t >> 8) & 0x00FF_00FF)) >> 8) & 0x00FF_00FF
+            };
+            let rb = mul(dv & 0x00FF_00FF) + (sv & 0x00FF_00FF);
+            let ag = mul((dv >> 8) & 0x00FF_00FF) + ((sv >> 8) & 0x00FF_00FF);
+            let got = [(ag >> 16) & 0x1FF, rb >> 16 & 0x1FF, ag & 0x1FF, rb & 0x1FF];
+            let want = [exact(24), exact(16), exact(8), exact(0)];
+            for i in 0..4 {
+                assert!((got[i] as i32 - want[i] as i32).abs() <= 1, "{sv:08x} over {dv:08x}: {got:?} vs {want:?}");
+            }
+        }
+    }
 }

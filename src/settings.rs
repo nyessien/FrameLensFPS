@@ -16,6 +16,14 @@ pub struct Metric {
     pub widest: &'static str,
 }
 
+/// The sections' order with the frame panel at a slot (0 first, 1 after GPU
+/// ... 5 last), the rest in their usual order.
+pub fn order_from_slot(slot: i32) -> [u8; 6] {
+    let mut v: Vec<u8> = (1..6).collect();
+    v.insert((slot.max(0) as usize).min(5), 0);
+    [v[0], v[1], v[2], v[3], v[4], v[5]]
+}
+
 pub const GROUPS: [&str; 6] = ["Frame", "GPU", "CPU", "System", "Cooling", "SSD"];
 
 pub const METRICS: &[Metric] = &[
@@ -95,7 +103,7 @@ pub fn metric(key: &str) -> usize {
 }
 
 /// The overlay styles: A glass pill, B list, C rings, D bars, E graph, F no panel.
-pub const STYLES: [&str; 40] = ["Glass pill", "List", "Rings", "Bars", "Graph", "No panel",
+pub const STYLES: [&str; 44] = ["Glass pill", "List", "Rings", "Bars", "Graph", "No panel",
                                 "Retro LCD", "Light", "Underline",
                                 "Sci-fi", "Horror", "Cartoon", "Arcade", "Military",
                                 "Glass compact", "Glass bubble", "Starship", "Galaxy",
@@ -103,34 +111,43 @@ pub const STYLES: [&str; 40] = ["Glass pill", "List", "Rings", "Bars", "Graph", 
                                 "Mini cards", "Hull plate", "Hologram", "Cockpit HUD", "Retro shuttle", "E-ink",
                                 "Slate card", "Accent line", "Moonbase", "Comic", "Rally", "Night endurance",
                                 "Lens", "Stained glass", "Rain",
-                                "Forgeplate", "Kente", "Adire", "B\u{f2}g\u{f2}lan"];
+                                "Forgeplate", "Kente", "Adire", "B\u{f2}g\u{f2}lan",
+                                "Duotone", "Hero", "Tabs", "Mono"];
 
 /// Removed styles keep their numbers, so saved numbers keep meaning the same
 /// styles; a removed one is swapped for its nearest kept style.
-/// Glass compact (1.59) becomes Glass pill; Rev counter (1.63) becomes Steering wheel;
-/// Bars (1.64) becomes Underline, which it looked like.
+/// Glass compact (1.59) becomes Glass pill.
 pub fn replace_gone(style: i32) -> i32 {
     match style {
-        // Rings (2.49) becomes Underline, a figure with a gauge; Graph (2.49) becomes List
-        2 => 8,
-        4 => 1,
-        3 => 8,
+        // Rings, Graph (2.49) and Bars (1.64) become List
+        2..=4 => 1,
+        // Underline, then Bars only (1.0.4), becomes List
+        8 => 1,
         14 => 0,
-        18 => 19,
         // Hull plate, Hologram, Cockpit HUD and Retro shuttle (1.73) become Starship
         22..=25 => 16,
+        // removed in 1.0.4: each becomes the kept style nearest to it
+        10 => 1,          // Horror becomes List
+        11 => 30,         // Cartoon becomes Comic
+        12 => 6,          // Arcade becomes Retro LCD
+        18 | 19 => 20,    // Rev counter and Steering wheel become Sector colours
+        7 | 21 | 26 => 1, // Light, Mini cards and E-ink become List
+        27 => 28,         // Slate card becomes Accent line
+        29 => 16,         // Moonbase becomes Starship
+        32 => 31,         // Night endurance becomes Rally
+        15 | 33 | 34 => 0, // Glass bubble, Lens and Stained glass become Glass pill
+        36..=39 => 1,     // Forgeplate and the textiles become List
+        40..=42 => 1,     // Duotone, Hero and Tabs (1.0.4 tests) become List
         v => v,
     }
 }
 
 /// The Look tab's groups of styles, in the order their tiles show.
-pub const STYLE_GROUPS: [(&str, &[i32]); 6] = [
-    ("CLEAN", &[1, 8, 7, 5, 21, 26, 27, 28]),
-    ("GLASS", &[0, 15, 33, 34, 35]),
-    ("SPACE", &[9, 16, 17, 29]),
-    ("FUN", &[6, 12, 11, 10, 13, 36, 30]),
-    ("RACING", &[19, 20, 31, 32]),
-    ("TEXTILES", &[37, 38, 39]),
+pub const STYLE_GROUPS: [(&str, &[i32]); 4] = [
+    ("CLEAN", &[1, 5, 28, 43]),
+    ("GLASS", &[0, 35]),
+    ("SPACE", &[9, 16, 17]),
+    ("FUN", &[6, 13, 30, 20, 31]),
 ];
 
 /// Every style the Look tab offers, group by group.
@@ -157,7 +174,7 @@ pub fn style_letter(style: i32) -> String {
 /// The styles that go into one slim line across the top (all but Glass pill,
 /// which is a slim pill of its own).
 pub fn compactable(style: i32) -> bool {
-    matches!(style, 1 | 5..=13 | 15 | 16 | 17 | 19 | 20 | 21 | 26..=39)
+    matches!(style, 1 | 5..=13 | 15 | 16 | 17 | 19 | 20 | 21 | 26..=43)
 }
 
 /// Style numbers saved before 1.31, when Drama (12) and Medieval (13) were
@@ -246,10 +263,6 @@ pub struct Settings {
     /// the style group last picked on the Look tab (-1: none yet, so the
     /// group of the style in use)
     pub style_group: i32,   // animation error: the average over the last second
-    /// Average FPS, 1% low and 0.1% low over the whole session (else the last 30 s)
-    pub avg_ses: bool,
-    pub low1_ses: bool,
-    pub low01_ses: bool,
     pub ftg_on: bool,   // the frame time graph, its own panel
     pub outline: bool,  // No panel: a thin dark outline round the text, not a soft shadow
     pub ftg_slot: i32,  // where its panel sits: 0 first, then after Frame, GPU, CPU, System, Cooling, SSD
@@ -289,6 +302,13 @@ pub struct Settings {
     pub patch_notes: bool,   // fetch Steam patch notes for the game history
     pub split: bool,         // each section in its own spot on the screen
     pub split_at: [i32; 6],  // where each section goes when split (PLACES index)
+    /// the sections' order down (or across) the overlay (GROUPS indexes)
+    pub sec_order: [u8; 6],
+    /// where the Game settings section sits: 0 first, 1..6 after that section
+    /// (GROUPS index + 1), 7 last
+    pub gs_slot: i32,
+    /// Place: fine tuning (edge distance, nudge) shown open
+    pub place_fine: bool,
     pub gap: i32,
     pub nudge_x: i32,
     pub nudge_y: i32,
@@ -304,6 +324,15 @@ pub struct Settings {
     pub summary_skip: bool, // not for sessions under 2 minutes
     pub peek_key: (u32, u32), // hold to see the full overlay; (0, 0) = none
     pub reset_key: (u32, u32), // starts Average FPS and the lows again; (0, 0) = none
+    // the Game settings section (1.0.4): what's in it (resolution, upscaler,
+    // preset, frame gen, V-Sync, low latency), shown or hidden (its key), its
+    // spot in Split, and the resolution as output (0), render (1) or both (2)
+    pub gs_on: [bool; 7],
+    pub gs_show: bool,
+    pub gs_spot: i32,
+    pub gs_res: i32,
+    // its keys (none to start with): next mode, previous mode, next preset, show / hide
+    pub gs_keys: [(u32, u32); 4],
     pub units_sup: bool,      // units as small raised text (7.0 with a raised "ms")
     pub temp_f: bool,         // temperatures shown in °F (kept and compared in °C)
     pub font_figures: bool,   // themed styles: readings and names in the overlay font
@@ -354,6 +383,7 @@ pub struct Settings {
     pub learned_game: String, // the game played while learning
     pub show_on: i32,         // 0 on the game, 1 on a second screen
     pub show_mon: i32,        // which screen (0 the main one)
+    pub show_mon_id: String,  // that screen's own identity, so rearranging screens doesn't move it
     pub show_size: i32,       // 0 as set, 1 larger, 2 largest
     pub hotkey: (u32, u32), // (modifiers, virtual key); (0, 0) = none
     pub overlay: bool,
@@ -432,16 +462,16 @@ impl Default for Settings {
             && (m.key != "battery" || crate::sensors::has_battery())).collect();
         let limits = ALERTS.iter().map(|a| Limit { on: a.on, warn: a.warn, crit: a.crit }).collect();
         Settings {
-            on, ft_number: true, lat_from: 0, cb_safe: false, anim_real: true, anim_avg: false, style_group: -1, avg_ses: false, low1_ses: false, low01_ses: false, ftg_on: true, outline: false, ftg_slot: 1, stutter_mode: 2, stutter_sens: 1, stutter_flash: 0, stutter_sound: false, stutter_why: true, cpu_threads: false, thr_panel: false, thr_spot: 3, thr_across: false, game_art: 2, bench_len: 60, bench_view: 0, bench_metric: -1, fg_tag: true, real_fps: true, edge_lines: 0, horizontal: false, names: true, compact: false, cnames: 2, fg_added: false, lat_tag: false, mix: true,
+            on, ft_number: true, lat_from: 0, cb_safe: false, anim_real: true, anim_avg: false, style_group: -1, ftg_on: true, outline: false, ftg_slot: 1, stutter_mode: 2, stutter_sens: 1, stutter_flash: 0, stutter_sound: false, stutter_why: true, cpu_threads: false, thr_panel: false, thr_spot: 3, thr_across: false, game_art: 2, bench_len: 60, bench_view: 0, bench_metric: -1, fg_tag: true, real_fps: true, edge_lines: 0, horizontal: false, names: true, compact: false, cnames: 2, fg_added: false, lat_tag: false, mix: true,
             style_all: 1, style_sec: [4, 3, 2, 1, 1, 1], background: 0, tint: 55, hud_colours: false, scale: 130,
-            game_name: true, hw_names: 1, place: 0, patch_notes: true, split: false, split_at: [1, 0, 0, 2, 2, 5], gap: 20, nudge_x: 0, nudge_y: 0, only_in_game: false,
+            game_name: true, hw_names: 1, place: 0, patch_notes: true, split: false, split_at: [1, 0, 0, 2, 2, 5], sec_order: [0, 1, 2, 3, 4, 5], gs_slot: 7, place_fine: true, gap: 20, nudge_x: 0, nudge_y: 0, only_in_game: false,
             game_mode: 0, quiet_alerts: 2, quiet_drops: true, quiet_hold: true, desk_mode: 0, strip_parts: 7,
-            desk_summary: false, summary_secs: 60, summary_skip: true, peek_key: (0x0002 | 0x0001, 0x51), reset_key: (0, 0), units_sup: false, temp_f: false, font_figures: false,
+            desk_summary: false, summary_secs: 60, summary_skip: true, peek_key: (0x0002 | 0x0001, 0x51), reset_key: (0, 0), gs_on: [false; 7], gs_show: true, gs_spot: 6, gs_res: 2, gs_keys: [(0, 0); 4], units_sup: false, temp_f: false, font_figures: false,
             clk_why: true, ping_to: 0, ping_online: true, vrr_tip: true, credit_mark: true, hide_na: true, win_size: 1, hist_keep: 0, pace_on: false, pace_mins: 2, pace_spot: 6, pace_size: 1, vrr_min: 0, dash: true, set_log: false, set_seen: false, online_look: true, read_settings: true, nv_vsync: true, update_check: true, update_skip: String::new(),
             dash_on: METRICS.iter().map(|m| matches!(m.key, "fps" | "ft" | "low1" | "lat" | "gpu" | "gpu_t" | "gpu_hot" | "vram" | "gpu_pwr"
                 | "cpu" | "cpu_t" | "cpu_pwr" | "ram" | "sys_pwr" | "ping")).collect(),
             dash_col: vec![0; METRICS.len()], dash_oled_ok: false, pc_idle_w: 0, pc_idle_cg: 0.0, stock: [0; 6], tune_tag: false, tile_order: Vec::new(), moved_tile: false,
-            welcome_seen: false, setup_done: false, saw_game: false, used_hotkey: false, seen_version: crate::VERSION.to_string(), learned: [0; 8], learned_tim: String::new(), learned_at: 0, learned_game: String::new(), show_on: 0, show_mon: 1, show_size: 1,
+            welcome_seen: false, setup_done: false, saw_game: false, used_hotkey: false, seen_version: crate::VERSION.to_string(), learned: [0; 8], learned_tim: String::new(), learned_at: 0, learned_game: String::new(), show_on: 0, show_mon: 1, show_mon_id: String::new(), show_size: 1,
             hotkey: (0x0002 | 0x0004, 0x4F), overlay: true, limits, notify_popup: true, notify_windows: true,
             notify_colour: true, notify_sound: false, bench_labels: BTreeMap::new(),
             clk_fast: true, clk_avg: false, vram_gb: true, vram_pct: true, ram_gb: true, ram_pct: true, self_mb: true, self_cpu: true,
@@ -486,6 +516,7 @@ impl Settings {
         // (settings from before 2.60: a returning user, so no welcome or
         // checklist, but What's new once)
         let (mut had_welcome, mut had_ver) = (false, false);
+        let mut order_seen = false;
         for line in txt.lines() {
             let Some((k, v)) = line.split_once('=') else { continue };
             let (k, v) = (k.trim(), v.trim());
@@ -498,9 +529,6 @@ impl Settings {
                 "lat_from" => s.lat_from = n.unwrap_or(0).clamp(0, 2),
                 "anim_avg" => s.anim_avg = b,
                 "style_group" => s.style_group = n.unwrap_or(-1),
-                "avg_ses" => s.avg_ses = b,
-                "low1_ses" => s.low1_ses = b,
-                "low01_ses" => s.low01_ses = b,
                 "ftg_on" => s.ftg_on = b,
                 "outline" => s.outline = b,
                 "thr_panel" => s.thr_panel = b,
@@ -543,6 +571,16 @@ impl Settings {
                 "place" => s.place = n.unwrap_or(0).clamp(0, 8),
                 "split" => s.split = b,
                 "patch_notes" => s.patch_notes = b,
+                "sec_order" => {
+                    let o: Vec<u8> = v.split(',').filter_map(|x| x.trim().parse::<u8>().ok()).filter(|x| *x < 6).collect();
+                    let mut seen = [false; 6];
+                    if o.len() == 6 && o.iter().all(|&x| !std::mem::replace(&mut seen[x as usize], true)) {
+                        s.sec_order.copy_from_slice(&o);
+                        order_seen = true;
+                    }
+                }
+                "gs_slot" => s.gs_slot = n.unwrap_or(7).clamp(0, 7),
+                "place_fine" => s.place_fine = b,
                 "split_at" => {
                     for (i, x) in v.split(',').take(6).enumerate() {
                         s.split_at[i] = x.trim().parse::<i32>().unwrap_or(0).clamp(0, 8);
@@ -614,7 +652,23 @@ impl Settings {
                 "pc_idle_cg" => s.pc_idle_cg = v.trim().parse::<f64>().unwrap_or(0.0).clamp(0.0, 1500.0),
                 "show_on" => s.show_on = n.unwrap_or(0).clamp(0, 1),
                 "show_mon" => s.show_mon = n.unwrap_or(1).clamp(0, 8),
+                "show_mon_id" => s.show_mon_id = v.trim().to_string(),
                 "show_size" => s.show_size = n.unwrap_or(1).clamp(0, 2),
+                "gs_on" => {
+                    for (i, c) in v.trim().chars().take(7).enumerate() {
+                        s.gs_on[i] = c == '1';
+                    }
+                }
+                "gs_show" => s.gs_show = b,
+                "gs_spot" => s.gs_spot = n.unwrap_or(6).clamp(0, 8),
+                "gs_res" => s.gs_res = n.unwrap_or(2).clamp(0, 2),
+                "gs_keys" => {
+                    for (i, kp) in v.split(';').take(4).enumerate() {
+                        if let Some((m, k)) = kp.split_once(',') {
+                            s.gs_keys[i] = (m.trim().parse().unwrap_or(0), k.trim().parse().unwrap_or(0));
+                        }
+                    }
+                }
                 "reset_key" => {
                     if let Some((m, k)) = v.split_once(',') {
                         s.reset_key = (m.trim().parse().unwrap_or(0), k.trim().parse().unwrap_or(0));
@@ -751,6 +805,11 @@ impl Settings {
         if !had_ver {
             s.seen_version.clear();
         }
+        // (before 1.0.4: only the frame panel's place; the rest in their
+        // usual order)
+        if !order_seen {
+            s.sec_order = order_from_slot(s.frame_slot);
+        }
         s
     }
 
@@ -772,9 +831,6 @@ impl Settings {
         put("lat_from", self.lat_from.to_string());
         put("anim_avg", b(self.anim_avg).into());
         put("style_group", self.style_group.to_string());
-        put("avg_ses", b(self.avg_ses).into());
-        put("low1_ses", b(self.low1_ses).into());
-        put("low01_ses", b(self.low01_ses).into());
         put("ftg_on", b(self.ftg_on).into());
         put("outline", b(self.outline).into());
         put("thr_panel", b(self.thr_panel).into());
@@ -814,6 +870,9 @@ impl Settings {
         put("split", (if self.split { "1" } else { "0" }).to_string());
         put("patch_notes", (if self.patch_notes { "1" } else { "0" }).to_string());
         put("split_at", self.split_at.iter().map(|x| x.to_string()).collect::<Vec<_>>().join(","));
+        put("sec_order", self.sec_order.iter().map(|x| x.to_string()).collect::<Vec<_>>().join(","));
+        put("gs_slot", self.gs_slot.to_string());
+        put("place_fine", b(self.place_fine).into());
         put("gap", self.gap.to_string());
         put("nudge_x", self.nudge_x.to_string());
         put("nudge_y", self.nudge_y.to_string());
@@ -878,9 +937,15 @@ impl Settings {
         put("pc_idle_cg", format!("{:.1}", self.pc_idle_cg));
         put("show_on", self.show_on.to_string());
         put("show_mon", self.show_mon.to_string());
+        put("show_mon_id", self.show_mon_id.clone());
         put("show_size", self.show_size.to_string());
         put("peek_key", format!("{},{}", self.peek_key.0, self.peek_key.1));
         put("reset_key", format!("{},{}", self.reset_key.0, self.reset_key.1));
+        put("gs_on", self.gs_on.iter().map(|o| if *o { '1' } else { '0' }).collect());
+        put("gs_show", b(self.gs_show).into());
+        put("gs_spot", self.gs_spot.to_string());
+        put("gs_res", self.gs_res.to_string());
+        put("gs_keys", self.gs_keys.iter().map(|k| format!("{},{}", k.0, k.1)).collect::<Vec<_>>().join(";"));
         put("hotkey", format!("{},{}", self.hotkey.0, self.hotkey.1));
         put("overlay", b(self.overlay).into());
         put("notify_popup", b(self.notify_popup).into());
@@ -994,7 +1059,6 @@ pub fn get() -> Settings {
     // shows the changes straight away, before they're applied
     if let Some(d) = live_draft() {
         apply(&mut s, &d, PROFILE_PARTS);
-        sync_ses(&s);
         return s;
     }
     let pr = profiles().lock().unwrap();
@@ -1003,28 +1067,7 @@ pub fn get() -> Settings {
             apply(&mut s, &p.s, PROFILE_PARTS);
         }
     }
-    sync_ses(&s);
     s
-}
-
-/// Which of Average FPS, 1% low and 0.1% low cover the whole session (bits
-/// 1, 2, 4), for code that reads figures without the settings at hand.
-pub static SES: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
-
-fn sync_ses(s: &Settings) {
-    let b = s.avg_ses as u8 | (s.low1_ses as u8) << 1 | (s.low01_ses as u8) << 2;
-    SES.store(b, std::sync::atomic::Ordering::Relaxed);
-}
-
-/// This figure covers the whole session ("avg", "low1" or "low01").
-pub fn ses_of(key: &str) -> bool {
-    let b = SES.load(std::sync::atomic::Ordering::Relaxed);
-    match key {
-        "avg" => b & 1 != 0,
-        "low1" => b & 2 != 0,
-        "low01" => b & 4 != 0,
-        _ => false,
-    }
 }
 
 // ---- changing a game's profile on the Sensors, Look and Place tabs -------------
@@ -1216,9 +1259,6 @@ pub fn apply(dst: &mut Settings, src: &Settings, controls: u32) {
         dst.cb_safe = src.cb_safe;
         dst.lat_from = src.lat_from;
         dst.anim_avg = src.anim_avg;
-        dst.avg_ses = src.avg_ses;
-        dst.low1_ses = src.low1_ses;
-        dst.low01_ses = src.low01_ses;
         dst.fg_tag = src.fg_tag;
         dst.real_fps = src.real_fps;
         dst.vram_gb = src.vram_gb;
@@ -1236,6 +1276,10 @@ pub fn apply(dst: &mut Settings, src: &Settings, controls: u32) {
         dst.thr_panel = src.thr_panel;
         dst.thr_across = src.thr_across;
         dst.thr_spot = src.thr_spot;
+        dst.gs_on = src.gs_on;
+        dst.gs_show = src.gs_show;
+        dst.gs_spot = src.gs_spot;
+        dst.gs_res = src.gs_res;
     }
     if controls & 4 != 0 {
         dst.mix = src.mix;
@@ -1256,6 +1300,8 @@ pub fn apply(dst: &mut Settings, src: &Settings, controls: u32) {
         dst.place = src.place;
         dst.split = src.split;
         dst.split_at = src.split_at;
+        dst.sec_order = src.sec_order;
+        dst.gs_slot = src.gs_slot;
         dst.gap = src.gap;
         dst.nudge_x = src.nudge_x;
         dst.nudge_y = src.nudge_y;
@@ -1510,6 +1556,11 @@ pub fn set_game(exe: Option<&str>) {
     }
     pr.game = new;
     pick_active(&mut pr);
+}
+
+/// The game running now (its key), if any.
+pub fn running_game() -> Option<String> {
+    profiles().lock().unwrap().game.clone()
 }
 
 /// Move a game's put-away profile back from "profiles\uninstalled".

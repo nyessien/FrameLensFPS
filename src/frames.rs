@@ -937,7 +937,21 @@ fn analyse(p: &mut Proc, pid: u32) -> Option<Stats> {
     } else {
         displayed
     };
-    let ratio = if rendered > 0.0 { presented / rendered } else { 1.0 };
+    let mut ratio = if rendered > 0.0 { presented / rendered } else { 1.0 };
+    // no frame labelled generated, and the game ships no frame generation
+    // (no DLSS or XeSS frame generation, no FSR 3): an uneven rhythm or the
+    // game's own timing isn't frame generation. Labelled frames (the driver's
+    // own, like AFMF or Smooth Motion) still count
+    // While the game's files are still being looked at (its first 20 seconds
+    // or so), an unlabelled guess waits: it shows once the files say the game
+    // can generate frames, or the 20 seconds are up
+    if gens == 0 && ratio > 1.0 && p.fg_kind.is_none() {
+        match crate::tech::ships_fg(&p.name) {
+            Some(false) => ratio = 1.0,
+            None if p.session.start.elapsed().as_secs() < 20 => ratio = 1.0,
+            _ => {}
+        }
+    }
     if p.fg.fed.map_or(true, |t| t.elapsed() > Duration::from_millis(500)) {
         p.fg.fed = Some(Instant::now());
         p.fg.feed(ratio);

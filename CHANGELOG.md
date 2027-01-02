@@ -301,6 +301,11 @@ Other hardware
 - GPU power alerts use the card's own limit when the driver gives it. A card whose limit can't be read (AMD, Intel) is off until you type one, instead of a 360 W guess that bigger cards pass in every game.
 
 Fixes
+- A game you've played no longer shows twice when its launcher names it differently (Zau and Tales of Kenzera ZAU), including Unreal games whose real exe sits deep in Binaries\Win64.
+- Frame generation is no longer reported in games that can't generate frames (such as Tales of Kenzera: ZAU): FrameLens checks what the game ships first, and waits while it does.
+- Game settings (beta): preset words in any case or spacing (Ultra, Very low, veryhigh), Reflex from the settings file when the frames carry no latency marks, and Unreal TSR's native mode.
+- Hardware (beta): the graphics card is only called stock once its clocks under load have been compared with your stock.
+- Uninstalled games no longer come back when only their saves are left in the folder.
 - The Game settings card on the Sensors tab no longer says GAME twice, and RESET ORDER no longer covers the word Settings.
 - Alerts step down through amber as a reading recovers, instead of jumping from red straight to normal. Alerts are now covered by the app's own tests.
 - The stutter rule on the Alerts page says exactly what counts as a stutter.

@@ -203,6 +203,8 @@ pub fn suggested(exe: &str) -> (Pick, Option<String>) {
             Some("UP") => Some("Ultra Performance"), Some("UQ") => Some("Ultra Quality"),
             Some("DLAA") => Some("DLAA"), Some("NAA") => Some("Native AA"), _ => None,
         };
+        // (Unreal's TSR calls its native mode just "Native")
+        let want = if p.maker == 5 && want == Some("Native AA") { Some("Native") } else { want };
         p.mode = want.and_then(|w| modes(p.maker).iter().position(|m| m.0 == w)).map_or(-1, |i| i as i32);
         if p.mode < 0 {
             if let Some(s) = u.scale.filter(|s| *s > 0.2 && *s <= 1.0) {
@@ -212,21 +214,32 @@ pub fn suggested(exe: &str) -> (Pick, Option<String>) {
         }
     }
     let q = u.quality.clone();
-    p.preset = match q.as_deref() {
-        Some("Low") => 1,
-        Some("Medium") => 2,
-        Some("High") => 3,
-        Some("Very High") => 4,
-        Some("Custom") => 6,
-        Some("Epic") | Some("Cinematic") => 5,
-        Some("Mixed") => 6,
-        _ => -1,
-    };
-    // Unreal's top levels keep their own names on the overlay
-    if matches!(q.as_deref(), Some("Epic") | Some("Cinematic")) {
+    let (preset, own) = preset_of(q.as_deref().unwrap_or(""));
+    p.preset = preset;
+    // a game's own words for its top level (Epic, Cinematic, Insane...) stay
+    // on the overlay
+    if own {
         p.name = q.clone().unwrap_or_default();
     }
     (p, q)
+}
+
+/// A settings file's preset word as one of PRESETS, in any case or spacing
+/// ("Very High", "veryhigh", "ULTRA"), and whether the game's own word should
+/// be shown instead (the top levels with names of their own).
+fn preset_of(q: &str) -> (i32, bool) {
+    let k: String = q.to_lowercase().chars().filter(|c| c.is_ascii_alphanumeric()).collect();
+    match k.as_str() {
+        "verylow" | "lowest" | "minimum" | "min" => (0, false),
+        "low" => (1, false),
+        "medium" | "normal" | "mid" => (2, false),
+        "high" => (3, false),
+        "veryhigh" | "higher" => (4, false),
+        "ultra" => (5, false),
+        "epic" | "cinematic" | "extreme" | "insane" | "max" | "maximum" | "ultimate" | "nightmare" => (5, true),
+        "custom" | "mixed" | "user" => (6, false),
+        _ => (-1, false),
+    }
 }
 
 /// A preset's name for the change note ("EPIC", "CUSTOM").
@@ -461,10 +474,15 @@ fn now_fresh() -> Now {
     let sv = crate::overlay::sync_view(&f);
     n.vsync = sv.on.map(|o| if o { "On".into() } else { "Off".into() });
     n.vsync_why = sv.why.clone();
+    // (the settings file's Reflex when the frames carry no latency marks: not
+    // every game sends them with Reflex on)
+    let file_reflex = crate::upmode::suggestion(&f.exe).filter(|u| !from_old_hardware(u)).and_then(|u| u.reflex)
+        .filter(|r| r.starts_with("On"));
     let (ll, from) = match f.lat_src {
         1 => ("Reflex".to_string(), "from the frames"),
         3 => ("XeLL".to_string(), "from the frames"),
         _ if crate::upmode::al2_on(&f.exe) => ("Anti-Lag 2".to_string(), "settings file"),
+        _ if file_reflex.is_some() => ("Reflex".to_string(), "settings file"),
         _ => ("Off".to_string(), "none in the frames"),
     };
     n.lowlat = Some(ll);
@@ -548,6 +566,17 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn preset_words() {
+        assert_eq!(preset_of("Very High"), (4, false));
+        assert_eq!(preset_of("veryhigh"), (4, false));
+        assert_eq!(preset_of("ULTRA"), (5, false));
+        assert_eq!(preset_of("Epic"), (5, true));
+        assert_eq!(preset_of("Very low"), (0, false));
+        assert_eq!(preset_of("Mixed"), (6, false));
+        assert_eq!(preset_of(""), (-1, false));
+    }
 
     #[test]
     fn render_sizes() {

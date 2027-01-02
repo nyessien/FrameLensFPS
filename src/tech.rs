@@ -327,6 +327,23 @@ pub fn of_exe(exe: &str) -> Option<Tech> {
     of_dir(&dir, &stamp)
 }
 
+/// Whether the game can generate frames itself, from what it ships: DLSS
+/// frame generation, XeSS frame generation, or FSR 3 and later. None while
+/// its files haven't been looked at yet.
+pub fn ships_fg(exe: &str) -> Option<bool> {
+    // the exe's own folder when known, else its game's folder on the Games
+    // list (an engine's exe sits deep inside it: Unreal's Binaries\Win64)
+    let t = of_exe(exe).or_else(|| {
+        let gk = crate::history::key_of(exe);
+        let gb = crate::games::base_key(&gk);
+        crate::games::cached().iter()
+            .find(|g| !g.folder.is_empty() && (g.key == gk || g.exes.contains(&gk)
+                || (!gb.is_empty() && g.exes.iter().any(|x| crate::games::base_key(x) == gb))))
+            .and_then(|g| of_dir(&g.folder, &g.version))
+    })?;
+    Some(t.iter().any(|(n, v)| n == "DLSS FG" || n == "XeSS FG" || (n == "FSR" && ver_key(v).first().copied().unwrap_or(0) >= 3)))
+}
+
 /// Which frame generation is in use, from what the game ships: "DLSS",
 /// "FSR", "XeSS", or None when it can't be told (both, or neither).
 pub fn fg_maker(exe: &str, nvidia_gpu: bool) -> Option<&'static str> {

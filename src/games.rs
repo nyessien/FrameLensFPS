@@ -98,13 +98,19 @@ fn build_list() -> Vec<Game> {
         let appid = ss.iter().rev().map(|s| s.appid.clone()).find(|a| !a.is_empty()).unwrap_or_default();
         // the launcher's entry for it, by Steam number or exe name
         let ek = crate::history::key_of(&exe);
+        let eb = base_key(&ek);
         let pos = found.iter().position(|f| (!appid.is_empty() && f.appid == appid)
-            || (!exe.is_empty() && (f.key == ek || f.exes.contains(&ek))))
+            || (!exe.is_empty() && (f.key == ek || f.exes.contains(&ek)
+                || (!eb.is_empty() && (base_key(&f.key) == eb || f.exes.iter().any(|x| base_key(x) == eb))))))
             // the same game under the same launcher, by its name
             .or_else(|| {
                 let gv = crate::patches::find(&exe);
                 found.iter().position(|f| !gv.launcher.is_empty() && f.launcher == gv.launcher && same_title(&f.title, &h.title))
-            });
+            })
+            // a short name inside a launcher's longer one ("Zau" in "Tales of
+            // Kenzera ZAU"), when the exe is named for it too
+            .or_else(|| found.iter().position(|f| title_within(&h.title, &f.title) && !eb.is_empty()
+                && words(&h.title).iter().any(|w| eb.starts_with(w.as_str()))));
         let mut g = match pos {
             Some(i) => found.remove(i),
             None => {
@@ -114,7 +120,10 @@ fn build_list() -> Vec<Game> {
                 // and Benchmark records stay either way.
                 let (gv, path) = if exe.is_empty() { Default::default() } else { crate::patches::find_fresh(&exe) };
                 // (or its folder from when a launcher last listed it)
-                let kept = known.iter().find(|s| s.0 == h.key && std::path::Path::new(&s.1).is_dir()).cloned();
+                // (a folder that still holds a game exe: an uninstall often
+                // leaves saves and settings behind in it)
+                let kept = known.iter().find(|s| s.0 == h.key && std::path::Path::new(&s.1).is_dir()
+                    && !folder_exes(std::path::Path::new(&s.1)).is_empty()).cloned();
                 let here = running.as_deref() == Some(h.key.as_str())
                     || path.as_ref().map_or(false, |p| p.exists())
                     || kept.is_some();
@@ -131,7 +140,10 @@ fn build_list() -> Vec<Game> {
             }
         };
         g.key = h.key.clone();
-        g.title = h.title.clone();
+        // the launcher's full name when the played one is its short form
+        if !title_within(&h.title, &g.title) {
+            g.title = h.title.clone();
+        }
         // remember where it was found, for when a launcher stops listing it
         if !g.folder.is_empty() {
             known.retain(|s| s.0 != g.key);
@@ -348,7 +360,11 @@ pub(crate) fn folder_exes(dir: &std::path::Path) -> Vec<String> {
             let path = e.path();
             let Ok(md) = e.metadata() else { continue };
             if md.is_dir() {
-                if depth < 2 {
+                // two levels, and deeper along an engine's binaries folders
+                // (Unreal's Binaries\Win64 holds its real exe)
+                let dn = e.file_name().to_string_lossy().to_lowercase();
+                let engine = ["binaries", "win64", "wingdk", "x64", "bin", "game"].contains(&dn.as_str());
+                if depth < 2 || (engine && depth < 5) {
                     walk.push((path, depth + 1));
                 }
                 continue;
@@ -608,6 +624,43 @@ fn is_helper(exe: &str) -> bool {
 }
 
 /// Titles compared loosely: "Gears of War: E-Day" = "gears of war e day".
+/// A title's words, lower case, letters and digits only.
+fn words(t: &str) -> Vec<String> {
+    t.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(String::from).collect()
+}
+
+/// The long title ends with the short one ("Tales of Kenzera ZAU" and
+/// "Zau"), and it's not a tiny word that could match anything. "Alan Wake"
+/// isn't within "Alan Wake 2": a sequel's number ends the long one.
+fn title_within(short: &str, long: &str) -> bool {
+    let (a, b) = (words(short), words(long));
+    !a.is_empty() && a.len() < b.len() && a.iter().map(|w| w.len()).sum::<usize>() >= 3 && b.ends_with(&a)
+}
+
+/// An exe's key without an engine's build tail: "zau-win64-shipping" and
+/// "zau" are the same game.
+pub(crate) fn base_key(k: &str) -> String {
+    let mut s = k.to_lowercase();
+    for t in ["-win64-shipping", "-wingdk-shipping", "-wingdk-test", "-win64-test", "-shipping", "_dx12", "_dx11", "-dx12", "-dx11", "_x64", "-x64"] {
+        if let Some(r) = s.strip_suffix(t) {
+            s = r.to_string();
+        }
+    }
+    s.trim().to_string()
+}
+
+#[cfg(test)]
+mod match_tests {
+    #[test]
+    fn short_titles_and_engine_exes() {
+        assert_eq!(super::base_key("zau-win64-shipping"), "zau");
+        assert!(super::title_within("Zau", "Tales of Kenzera ZAU"));
+        assert!(!super::title_within("Doom", "Doom"));
+        assert!(!super::title_within("Go", "Go Go Town"));
+        assert!(!super::title_within("Alan Wake", "Alan Wake 2"));
+    }
+}
+
 pub fn same_title(a: &str, b: &str) -> bool {
     let n = |s: &str| s.to_lowercase().chars().filter(|c| c.is_alphanumeric()).collect::<String>();
     let (a, b) = (n(a), n(b));

@@ -261,6 +261,9 @@ fn smbios() -> Ram {
 
 fn parse_smbios(buf: &[u8]) -> Ram {
     let mut ram = Ram::default();
+    if buf.len() < 8 {
+        return ram;
+    }
     let len = u32::from_le_bytes([buf[4], buf[5], buf[6], buf[7]]) as usize;
     let t = &buf[8..(8 + len).min(buf.len())];
     let mut at = 0usize;
@@ -939,9 +942,13 @@ fn work_out() -> Tune {
         let mut all = g_oc.clone();
         all.extend(g_uv.clone());
         Part::new(kind, g_sure, all.join(", "), "against the card's stock settings".into())
-    } else if (offs.is_some() || gt.default_w.is_some()) && (gpu_peak_stock.is_some() || from_ab) {
+    } else if (offs.is_some() || gt.default_w.is_some()) && (from_ab || (gpu_peak_stock.is_some() && load_n >= 20)) {
         Part::new(Kind::Stock, true, "no offsets, default power limit".into(),
                   if from_ab { "MSI Afterburner and the graphics driver".into() } else { "and the clocks match your stock".into() })
+    } else if (offs.is_some() || gt.default_w.is_some()) && gpu_peak_stock.is_some() {
+        // a stock to compare with, but no clocks under load yet
+        Part::new(Kind::Stock, false, "no offsets, default power limit".into(),
+                  "run a game a while and its clocks are compared with your stock".into())
     } else if offs.is_some() || gt.default_w.is_some() {
         Part::new(Kind::Stock, false, "no offsets, default power limit".into(),
                   "a clock curve (NVIDIA app Automatic Tuning) only shows once your stock is learned".into())

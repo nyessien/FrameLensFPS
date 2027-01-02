@@ -1183,16 +1183,22 @@ fn cpu_times() -> Option<Vec<(i64, i64)>> {
     if groups > 1 {
         if let Some(qx) = qx {
             let qx: QueryEx = unsafe { std::mem::transmute(qx) };
+            let mut ok = true;
             for g in 0..groups {
                 let mut grp: u16 = g;
                 let mut got = 0u32;
                 if unsafe { qx(8, &mut grp as *mut u16 as *mut c_void, 2, buf.as_mut_ptr() as *mut c_void, buf.len() as u32, &mut got) } != 0 {
-                    return None;
+                    ok = false;
+                    break;
                 }
                 let n = (got as usize).min(buf.len()) / 48;
                 out.extend((0..n).map(|i| (rd(&buf, i * 48), rd(&buf, i * 48 + 8) + rd(&buf, i * 48 + 16))));
             }
-            return Some(out);
+            if ok {
+                return Some(out);
+            }
+            // (a group that can't be read: the plain way, for the first group)
+            out.clear();
         }
     }
     let q: Query = unsafe { std::mem::transmute(q?) };

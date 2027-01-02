@@ -201,7 +201,7 @@ dialog img{display:block;max-width:96vw;max-height:94vh;border-radius:10px;curso
 <div class="tx">
 <span class="num">01</span>
 <h3>Where the stutter was</h3>
-<p>A frame time graph shows each frame as it lands, so a 40 ms spike stands out even when the average says 120 FPS. The 1% and 0.1% lows, latency, GPU and CPU busy time and the bottleneck sit beside it.</p>
+<p>A frame time graph shows each frame as it lands, so a 40 ms spike stands out even when the average says 120 FPS. Its DETAIL view adds your screen's refresh line, uneven stretches in amber and, with frame generation, the game's real frames. The 1% and 0.1% lows (over the session or the last 30 s to 15 min), latency, GPU and CPU busy time and the bottleneck sit beside it.</p>
 </div>
 <button type="button" class="pic" data-src="feat/frametimes.jpg?v=105"><img src="feat/frametimes.jpg?v=105" alt="The overlay's frame time graph with FPS and lows" loading="lazy" width="586" height="330"></button>
 </article>
@@ -236,7 +236,7 @@ dialog img{display:block;max-width:96vw;max-height:94vh;border-radius:10px;curso
 <div class="card"><button type="button" class="pic" data-src="feat/quiet.jpg"><img src="feat/quiet.jpg" alt="The small FPS figure of quiet mode" loading="lazy" style="object-fit:contain"></button><div class="tx"><h3>Quiet until you need it</h3><p>The full overlay, a small FPS figure, or nothing until something goes wrong. Hold Ctrl + Alt + Q to peek at everything.</p></div></div>
 <div class="card"><button type="button" class="pic" data-src="feat/screen.jpg"><img src="feat/screen.jpg" alt="The frame cap note" loading="lazy" style="object-fit:contain"></button><div class="tx"><h3>Frame cap note</h3><p>FrameLens reads your refresh rate and G-Sync or FreeSync range, and explains when a game runs above it, and what a cap would change.</p></div></div>
 <div class="card"><div style="height:180px;border-radius:10px;background:#0C0F14;display:flex;flex-direction:column;justify-content:center;gap:14px;padding:0 22px;font:600 12px/1.2 Inter,sans-serif;letter-spacing:.06em;color:#8B929B" role="img" aria-label="The Your PC at idle setting in FrameLens, with 110 W typed in"><span style="color:#E6EDF3;font-size:15px;letter-spacing:0">System power</span><span style="display:flex;align-items:center;gap:12px">YOUR PC AT IDLE<span style="border:1px solid #2A323C;padding:7px 12px;color:#C6F432;font-family:Consolas,monospace;font-size:13px;letter-spacing:0">110 W</span><span style="border:1px solid #2A323C;color:#E6EDF3;padding:7px 10px">AUTO</span></span></div><div class="tx"><h3>Your PC's own power</h3><p>Add your PC's idle watts from a wall meter, and PC power becomes your own total. Power cables are found by themselves: 16-pin, 8-pin or 6-pin.</p></div></div>
-<div class="card wide"><button type="button" class="pic" data-src="feat/styles.png?v=106"><img src="feat/styles.png?v=106" alt="All 14 overlay styles, as the Look tab shows them" loading="lazy"></button><div class="tx"><h3>14 overlay styles</h3><p>Clean, glass, space and fun looks, as one slim line across the screen with names above the figures, or one panel down the side, in your colour and font. Shown here: all 14, as the Look tab shows them.</p></div></div>
+<div class="card wide"><button type="button" class="pic" data-src="feat/styles.png?v=1061"><img src="feat/styles.png?v=1061" alt="All 15 overlay styles, as the Look tab shows them" loading="lazy"></button><div class="tx"><h3>15 overlay styles</h3><p>Clean, glass, space and fun looks, as one slim line across the screen or down the side as one panel or a card per section, with names above, below or before the figures, in your colour and font. Shown here: all 15, as the Look tab shows them.</p></div></div>
 </div>
 </section>
 
@@ -325,7 +325,7 @@ dialog img{display:block;max-width:96vw;max-height:94vh;border-radius:10px;curso
 
 <section style="border-top:1px solid var(--line)">
 <div class="story" style="border-top:0;padding:0">
-<button type="button" class="pic" data-src="shots/benchmark.png?v=105" style="max-width:none"><img src="shots/benchmark.png?v=105" alt="The Benchmark tab comparing saved runs" loading="lazy"></button>
+<button type="button" class="pic" data-src="shots/benchmark.png?v=1061" style="max-width:none"><img src="shots/benchmark.png?v=1061" alt="The Benchmark tab comparing saved runs" loading="lazy"></button>
 <div class="tx">
 <p class="kick">Benchmarks</p>
 <h2 style="font-size:clamp(32px,3.6vw,44px)">Change one setting. Run it again.</h2>
@@ -429,21 +429,21 @@ const hw=[
 document.getElementById('hwrows').innerHTML=hw.map(r=>`<tr>${r.map(c=>`<td>${c}</td>`).join('')}</tr>`).join('');
 const shots=[
  ["sensors","Sensors","tick the readings you want; GPU temps in one card, boxes you can move"],
- ["look","Look","14 styles, colours, font, size, °C or °F and a live preview"],
+ ["look","Look","15 styles, a style per section, colours, font, size and a live preview; what a style can't use is greyed"],
  ["place","Place","where each section goes, vertical or side by side, which screen"],
  ["dashboard","Dashboard","big live readings on a second screen"],
  ["history","History","one chart by week, month or year, with patches, drivers and Windows updates marked"],
- ["games","Games","the games installed on this PC, play time and a profile for each"],
+ ["games","Games","your games as picture cards: play time, features such as DLSS and frame generation, and a profile for each"],
  ["benchmark","Benchmark","runs side by side, with a tuning view of your card's settings"],
  ["alerts","Alerts","limits that suit your PC, marked auto"],
- ["quiet","When it shows","what shows while you play, and on the desktop, side by side"],
- ["screen","Your screen","refresh rate, VRR range and the frame cap tip"],
+ ["overlay","Overlay","what shows while a game runs and when none does, and your screen's refresh rate"],
+ ["general","General","this window, starting with Windows, and every hotkey"],
  ["sources","Sources","where each reading comes from, all read only"],
  ["hardware","Hardware","stock or overclocked, learned from your own card and CPU"],
- ["about","About","version, the tour and the getting started checklist"]
+ ["about","About and backup","version, updates, the tour, and a backup of your settings"]
 ];
 const strip=document.getElementById('strip');
-strip.innerHTML=shots.map(([f,t,d])=>`<figure><button type="button" class="pic" data-src="shots/${f}.png?v=105"><img src="shots/${f}.png?v=105" alt="The ${t} screen: ${d}" loading="lazy"></button><figcaption><b>${t}</b> · ${d}</figcaption></figure>`).join('');
+strip.innerHTML=shots.map(([f,t,d])=>`<figure><button type="button" class="pic" data-src="shots/${f}.png?v=1061"><img src="shots/${f}.png?v=1061" alt="The ${t} screen: ${d}" loading="lazy"></button><figcaption><b>${t}</b> · ${d}</figcaption></figure>`).join('');
 const reduce=matchMedia('(prefers-reduced-motion: reduce)').matches;
 const step=d=>{const f=strip.querySelector('figure');strip.scrollBy({left:d*((f?f.offsetWidth:600)+18),behavior:reduce?'auto':'smooth'})};
 document.getElementById('gprev').addEventListener('click',()=>step(-1));
@@ -452,7 +452,7 @@ strip.addEventListener('keydown',e=>{if(e.key==='ArrowRight'){step(1);e.preventD
 const faqs=[
  ["Does FrameLens touch my games?","No. FrameLens never opens a running game, reads its memory or changes it, and it installs no drivers. It reads frame timing from Intel's PresentMon and readings from your graphics and hardware drivers, the same data Task Manager and HWiNFO use. It only writes its own files."],
  ["Why does it ask for administrator rights?","Windows only lets PresentMon read frame timing events for other programs with administrator rights. FrameLens itself doesn't change anything on your PC."],
- ["Do I need MSI Afterburner, RivaTuner or HWiNFO?","No. Frame timing and most graphics card readings work on their own. HWiNFO adds CPU temperatures, power cables and a few motherboard sensors, HWiNFO, AIDA64 or LibreHardwareMonitor can name your fans, and RivaTuner can feed the frame time graph if you already use it."],
+ ["Do I need MSI Afterburner, RivaTuner or HWiNFO?","No. Frame timing and most graphics card readings work on their own. HWiNFO adds CPU temperatures, power cables and a few motherboard sensors, HWiNFO, AIDA64 or LibreHardwareMonitor can name your fans, and RivaTuner (RTSS) drives the frame time graph and pacing score, timing every frame as it arrives."],
  ["Does it slow my games down?","It's written in Rust and draws its overlay outside the game, in step with your screen. It uses a small amount of CPU and adds nothing to the game's own work."],
  ["Does it work with AMD and Intel?","Yes, graphics cards and CPUs from NVIDIA, AMD and Intel, desktops, laptops and handhelds. Some readings depend on what each maker's driver shares; the Sources page in the app shows where each one comes from."],
  ["Is it free?","Yes, and open source under the MIT licence. The source is on GitHub, where you can also suggest features. To report a bug, use the bug report form linked at the bottom of this page."],

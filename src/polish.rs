@@ -215,7 +215,7 @@ fn share_card(title: &str, runs: &[crate::bench::Run]) -> Canvas {
         cv.round_rect(px(34.0), y + px(32.0), px(200.0), px(8.0), px(4.0) as f32, 0x232B35, 1.0);
         cv.round_rect(px(34.0), y + px(32.0), bw.max(px(8.0)), px(8.0), px(4.0) as f32, acc, 1.0);
         let fmt = |v: f32, unit: &str| if v.is_finite() && v > 0.0 { format!("{v:.0}{unit}") } else { "\u{2013}".to_string() };
-        let vals = [(fmt(r.avg, ""), 0x7EE787), (fmt(r.low1, ""), 0xFFB74D), (fmt(r.low01, ""), 0xFF8A80),
+        let vals = [(fmt(r.avg, ""), 0x7EE787), (fmt(r.lo1(), ""), 0xFFB74D), (fmt(r.lo01(), ""), 0xFF8A80),
                     (fmt(r.lat, " ms"), 0xCE93D8), (format!("{:.0} s", r.secs), 0xB5BDC6)];
         for ((v, c), (_, x)) in vals.iter().zip(cols.iter()) {
             cv.text(px(x - 45.0), y, px(90.0), px(row - 8.0), v, Face::OMono, px(17.0), *c, 1);
@@ -233,7 +233,7 @@ fn share_card(title: &str, runs: &[crate::bench::Run]) -> Canvas {
         cv.text(px(34.0), y + px(8.0), px(220.0), px(20.0), "AVERAGE", Face::OBold, px(14.0), acc, 0);
         cv.text(px(34.0), y + px(28.0), px(220.0), px(16.0), &format!("of {} runs", runs.len()), Face::OMedium, px(10.5), 0x9AA4AE, 0);
         let fmt = |v: f32, unit: &str| if v.is_finite() && v > 0.0 { format!("{v:.0}{unit}") } else { "\u{2013}".to_string() };
-        let vals = [(fmt(mean(&|r| r.avg), ""), 0x7EE787), (fmt(mean(&|r| r.low1), ""), 0xFFB74D), (fmt(mean(&|r| r.low01), ""), 0xFF8A80),
+        let vals = [(fmt(mean(&|r| r.avg), ""), 0x7EE787), (fmt(mean(&|r| r.lo1()), ""), 0xFFB74D), (fmt(mean(&|r| r.lo01()), ""), 0xFF8A80),
                     (fmt(mean(&|r| r.lat), " ms"), 0xCE93D8), (format!("{:.0} s", mean(&|r| r.secs)), 0xB5BDC6)];
         for ((v, c), (_, x)) in vals.iter().zip(cols.iter()) {
             cv.text(px(x - 45.0), y, px(90.0), px(row - 8.0), v, Face::OMono, px(17.0), *c, 1);

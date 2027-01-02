@@ -719,10 +719,30 @@ fn is_fg_tag(s: &str) -> bool {
 /// 1% and 0.1% lows are then of the frames shown, generated ones included,
 /// and their labels say "shown" (History keeps the game's own frames).
 pub static FG_NOW: AtomicBool = AtomicBool::new(false);
+/// Which of Average FPS (1), the 1% low (2) or the 0.1% low (3) carries the
+/// span's name in its label (0: none, the whole session), and the span.
+static SPAN_FIRST: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+static SPAN_NOW: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// " · 5 min" after the label that names the span, else nothing.
+fn span_tail(key: &str, caps: bool) -> String {
+    let n = match key { "avg" => 1, "low1" => 2, "low01" => 3, _ => 0 };
+    if n == 0 || SPAN_FIRST.load(Ordering::Relaxed) != n {
+        return String::new();
+    }
+    let t = match SPAN_NOW.load(Ordering::Relaxed) { 30 => "30 s", 60 => "1 min", 120 => "2 min", 300 => "5 min", 900 => "15 min", _ => return String::new() };
+    format!(" \u{b7} {}", if caps { t.to_uppercase() } else { t.to_string() })
+}
 
 fn short_label(i: usize) -> String {
     match METRICS[i].key {
-        "low1" | "low01" if FG_NOW.load(Ordering::Relaxed) => format!("{} shown", METRICS[i].short),
+        // AVG picked on the LOWS box: the label says so (PCTL keeps the plain label)
+        "low1" | "low01" => {
+            let avg = if crate::frames::low_avg() { " avg" } else { "" };
+            let shown = if FG_NOW.load(Ordering::Relaxed) { " shown" } else { "" };
+            format!("{}{avg}{shown}{}", METRICS[i].short, span_tail(METRICS[i].key, false))
+        }
+        "avg" => format!("{}{}", METRICS[i].short, span_tail("avg", false)),
         "pin16v" => crate::sensors::cables().map_or(METRICS[i].short.to_string(), |c| format!("{} V", c.short)),
         // a fan: the name HWiNFO gives it
         _ => crate::settings::metric_short(i),
@@ -797,14 +817,19 @@ fn fg_on() -> bool {
 fn slot_w(i: usize, text: &str, face: Face, px: i32, st: &Settings) -> i32 {
     // the bottleneck takes just the room of what it says now, so the panel
     // hugs it (no gap beside a short reason, no wait to shrink back)
+    // the bottleneck: room for its usual words from the start (GPU BOUND,
+    // CPU BOUND, CAPPED), wider only for a longer reason, so the panel
+    // doesn't jump when it changes
     if METRICS[i].key == "bottleneck" {
-        return draw::measure(text, face, px).0;
+        let usual = ["GPU BOUND", "CPU BOUND", "CAPPED"].iter().map(|t| draw::measure(t, face, px).0).max().unwrap_or(0);
+        return usual.max(fig_w("bottleneck", text, face, px));
     }
-    // session time, stutters and animation error: only as wide as the longest
-    // they've shown (held, so they never jump back), not the longest they
-    // could ever be, which left a wide empty gap after a short figure
+    // session time, stutters and animation error: room for their usual
+    // length from the start (held wider only past it), so the first stutter
+    // or a longer session doesn't push the panel wider
     if matches!(METRICS[i].key, "session" | "stutters" | "anim") {
-        return fig_w(METRICS[i].key, text, face, px);
+        let usual = match METRICS[i].key { "stutters" => "00 \u{b7} 00 s ago", "session" => "0:00:00", _ => "+0.0 ms" };
+        return draw::measure(usual, face, px).0.max(fig_w(METRICS[i].key, text, face, px));
     }
     // the widest this figure usually gets (measured as drawn, so superscript
     // units make it snug), wider only for an unusually long figure, and then
@@ -1041,8 +1066,14 @@ const T_ALINE: u8 = 17;
 const T_COMIC: u8 = 19;
 const T_RALLY: u8 = 20;
 const T_RAIN: u8 = 24;
-// the clean themes added in 1.0.4 (in theme numbers freed by removed themes)
+// the clean themes added in 1.0.4 and 1.0.5 (in theme numbers freed by removed themes)
 const T_MONO: u8 = 15;
+const T_COLUMNS: u8 = 16;
+const T_PAPER: u8 = 18;
+/// Meter: the List style with a hairline bar under each reading showing how full it is.
+pub const STYLE_METER: i32 = 46;
+// (47 was Big type in the 1.0.5 tests: now List)
+// (48 was Cards in the 1.0.5 tests: now List with SECTIONS: SEPARATE)
 
 /// A themed style's theme number (the style numbers skip removed themes).
 pub fn theme_of_style(style: i32) -> Option<u8> {
@@ -1057,18 +1088,106 @@ pub fn theme_of_style(style: i32) -> Option<u8> {
         31 => Some(T_RALLY),
         35 => Some(T_RAIN),
         43 => Some(T_MONO),
+        45 => Some(T_PAPER),
         _ => None,
+    }
+}
+
+/// What a style takes from the Look tab, so the choices it ignores can be
+/// greyed out. Worked out from how each style is drawn.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct StyleUses {
+    pub none: bool,   // BACKGROUND NONE: light figures that read without a panel
+    pub bg: bool,     // GLASS, CLEAR or SOLID change its panel
+    pub tint: bool,   // TINT changes its panel
+    pub accent: bool, // the accent colour shows somewhere
+    pub numbers: bool, // NUMBERS: ACCENT or PER SENSOR
+    pub edges: bool,  // ACCENT LINES down its sides
+    pub font: u8,     // 0 your font, 1 its own (Use my font for figures works), 2 its own only
+    pub names: bool,  // NAMES ABOVE, BEFORE, WHERE NEEDED, OFF (else SHOW NAMES ON, OFF)
+}
+
+pub fn style_uses(style: i32) -> StyleUses {
+    let plain = StyleUses { none: true, bg: true, tint: true, accent: true, numbers: true, edges: true, font: 0, names: true };
+    match theme_of_style(style) {
+        // light cards with dark figures: a panel they can't lose, and a floor
+        // of 96% or more that the tint never gets under
+        Some(t) if t == T_PAPER || t == T_COMIC || t == T_RALLY =>
+            StyleUses { none: false, bg: false, tint: false, accent: false, numbers: false, edges: false, font: 1, names: true },
+        // Rain: the glass and its drops are the style
+        Some(T_RAIN) => StyleUses { none: false, bg: true, tint: true, accent: false, numbers: false, edges: false, font: 1, names: true },
+        // a panel that stays near solid (86% to 90% at least): only NONE does anything
+        Some(t) if t == T_STARSHIP || t == T_GALAXY || t == T_SECTOR =>
+            StyleUses { none: true, bg: false, tint: false, accent: false, numbers: false, edges: false, font: 1, names: true },
+        Some(t) => StyleUses { none: true, bg: true, tint: true, accent: t == T_ALINE, numbers: false, edges: false, font: 1, names: true },
+        None => match style {
+            // Glass pill: the pill is the style, no side lines
+            0 => StyleUses { none: false, edges: false, ..plain },
+            // Retro LCD: its own screen, digits and colours
+            6 => StyleUses { none: false, bg: false, tint: false, accent: false, numbers: false, edges: false, font: 2, names: true },
+            _ => plain,
+        },
+    }
+}
+
+/// Whether a panel is drawn bare now (BACKGROUND NONE and a style that takes it).
+fn bare_panel(st: &Settings, panel: u8) -> bool {
+    st.background == 3 && match (panel, theme_of_panel(panel)) {
+        (1, _) => true,
+        (_, Some((t, _))) => t != T_PAPER && t != T_COMIC && t != T_RALLY && t != T_RAIN,
+        _ => false,
+    }
+}
+
+thread_local! {
+    /// A themed panel drawn bare: its text gets the shadow that keeps it readable.
+    static BARE_NOW: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+thread_local! {
+    /// The Meter style is being laid out: a hairline bar under each reading.
+    pub(super) static METER_NOW: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// How full a reading is, 0 to 1, for Meter's bar: use and load out of 100%,
+/// temperatures out of 100 °C, VRAM and RAM out of what's fitted, frame
+/// rates out of the screen's refresh rate. Others have no bar.
+fn meter_frac(key: &str, s: &Snap) -> Option<f32> {
+    let m = METRICS.get(settings::metric(key))?;
+    let r = &s.r;
+    let f = match key {
+        "vram" => r.vram_used.zip(r.vram_total).filter(|(_, t)| *t > 0.0).map(|(u, t)| u / t),
+        "ram" => r.ram_used.zip(r.ram_total).filter(|(_, t)| *t > 0.0).map(|(u, t)| u / t),
+        "fps" | "avg" | "low1" | "low01" => {
+            let hz = crate::screen::screen().hz;
+            num(key, s).filter(|_| hz > 0).map(|v| v / hz as f64)
+        }
+        _ if m.widest.contains('\u{b0}') => num(key, s).map(|v| v / 100.0),
+        _ if m.widest.ends_with('%') => num(key, s).map(|v| v / 100.0),
+        _ => None,
+    }?;
+    f.is_finite().then(|| (f as f32).clamp(0.0, 1.0))
+}
+
+/// Meter's bar under a reading: a faint track and its fill in the reading's colour.
+fn meter_ops(ops: &mut Vec<Op>, key: &str, s: &Snap, x: i32, y: i32, w: i32, h: i32, rgb: u32) {
+    if let Some(f) = meter_frac(key, s) {
+        ops.push(Op::Fill { x, y, w, h, rgb: 0xFFFFFF, a: 0.12 });
+        let fw = (w as f32 * f).round() as i32;
+        if fw > 0 {
+            ops.push(Op::Fill { x, y, w: fw, h, rgb, a: 0.95 });
+        }
     }
 }
 
 /// Whether a section is drawn compact: Glass compact, or a style the Compact
 /// button squeezes while it is on.
 fn compact_of(st: &Settings, g: usize) -> bool {
+    let style = st.style_of(g);
     // the vertical layout is one combined panel: never compact
     if st.combined_now() {
         return false;
     }
-    let style = st.style_of(g);
     // since 2.49 the horizontal layout is always the slim line (Glass pill is
     // a slim pill of its own)
     settings::compactable(style)
@@ -1126,6 +1245,12 @@ fn theme(t: u8) -> Theme {
         // rain: cool clear glass with drops and streaks running down
         T_RAIN => Theme { head: TF_MANROPE, label: TF_MANROPE, num: TF_MANROPE, big: TF_MANROPE, label_rgb: 0xB8C7D6, head_rgb: 0xD6E4F2, num_rgb: 0xEEF4FA,
                      fps_rgb: 0xFFFFFF, tag_bg: 0x9FD0FF, tag_fg: 0x0B1620, warn: 0xFFC24D, crit: 0xFF6B7A, pad: 6.0, shadow: true },
+        // columns: a dark slate, small grey names above white figures
+        T_COLUMNS => Theme { head: TF_MANROPE, label: TF_MANROPE, num: TF_MANROPE, big: TF_MANROPE, label_rgb: 0x8B949E, head_rgb: 0x8B949E, num_rgb: 0xF2F4F7,
+                     fps_rgb: 0xFFFFFF, tag_bg: 0, tag_fg: 0xC9D1D9, warn: 0xFFB74D, crit: 0xFF6B6B, pad: 6.0, shadow: false },
+        // paper: a warm off-white card, charcoal figures, the FPS in muted green
+        T_PAPER => Theme { head: TF_MANROPE, label: TF_MANROPE, num: TF_MANROPE, big: TF_MANROPE, label_rgb: 0x6E675B, head_rgb: 0x6E675B, num_rgb: 0x2A2824,
+                     fps_rgb: 0x3F7D58, tag_bg: 0x3F7D58, tag_fg: 0xFFFFFF, warn: 0xB35C00, crit: 0xB3261E, pad: 7.0, shadow: false },
         // mono: dark glass, fixed width letters, soft green headings
         T_MONO => Theme { head: TF_MANROPE, label: TF_MANROPE, num: TF_MANROPE, big: TF_MANROPE, label_rgb: 0x8A949E, head_rgb: 0x7FD4A0, num_rgb: 0xD8DEE4,
                      fps_rgb: 0xFFFFFF, tag_bg: 0, tag_fg: 0x7FD4A0, warn: 0xFFB74D, crit: 0xFF6B6B, pad: 6.0, shadow: false },
@@ -1325,9 +1450,9 @@ fn tiny_name(i: usize) -> String {
         "gpu_hi" => "HIGHEST".into(),
         "anim" => "ANIM".into(),
         "mem_clk" => "MEM CLK".into(),
-        "avg" => "AVG".into(),
-        "low1" => "1% LOW".into(),
-        "low01" => "0.1% LOW".into(),
+        "avg" => format!("AVG{}", span_tail("avg", true)),
+        "low1" => format!("{}{}", if crate::frames::low_avg() { "1% LOW AVG" } else { "1% LOW" }, span_tail("low1", true)),
+        "low01" => format!("{}{}", if crate::frames::low_avg() { "0.1% LOW AVG" } else { "0.1% LOW" }, span_tail("low01", true)),
         "ram_t" => "TEMP".into(),
         "ram_rd" => "READ".into(),
         "ram_wr" => "WRITE".into(),
@@ -1462,21 +1587,18 @@ struct FtgData {
 
 fn ftg_data(st: &Settings, s: &Snap) -> Option<FtgData> {
     let pid = s.fs.as_ref()?.pid;
-    let mut pts: Vec<(f32, f32)> = Vec::new();
     // RTSS only: it times every frame itself and runs smoother than PresentMon's batches
     let _ = st;
     let (status, v) = crate::rtss::frame_times(pid, FTG_N);
     let src = match status {
-        crate::rtss::Status::Ok => {
-            let n = v.len();
-            pts = v.iter().enumerate().map(|(i, ms)| (1.0 - (n - 1 - i) as f32 / (FTG_N - 1) as f32, *ms)).collect();
-            "RTSS".to_string()
-        }
+        crate::rtss::Status::Ok => "RTSS".to_string(),
         crate::rtss::Status::NotRunning => "RTSS NOT RUNNING \u{b7} START IT TO SEE THE GRAPH".to_string(),
         crate::rtss::Status::NoGame => "RTSS ISN'T SHOWING THIS GAME".to_string(),
     };
+    let n = v.len();
+    let pts: Vec<(f32, f32)> = v.iter().enumerate().map(|(i, ms)| (1.0 - (n - 1 - i) as f32 / (FTG_N - 1) as f32, *ms)).collect();
     let seen: Vec<f32> = pts.iter().filter(|p| p.0 >= 0.0).map(|p| p.1).collect();
-    if seen.is_empty() {
+    if seen.len() < 2 {
         return Some(FtgData { pts, src, avg: 0.0, max: 0.0 });
     }
     let avg = seen.iter().sum::<f32>() / seen.len() as f32;
@@ -1612,7 +1734,7 @@ fn ftg_live_ops(c: &Ctx, x: i32, y: i32, w: i32, h: i32, compact: bool, panel: u
         (x, y + c.px(22.0), w, h - c.px(22.0))
     };
     let top = ftg_top(d.avg, d.max);
-    let light = panel == 7;
+    let light = panel == 7 || matches!(theme_of_panel(panel), Some((T_PAPER | T_COMIC | T_RALLY, _)));
     let guide = if light { 0x000000 } else { 0xFFFFFF };
     // the line fills its box; the tall graph's scale sits outside it, on the right
     let col = if compact { 0 } else { c.px(TALL_SCALE) };
@@ -1623,33 +1745,45 @@ fn ftg_live_ops(c: &Ctx, x: i32, y: i32, w: i32, h: i32, compact: bool, panel: u
     // with frame generation: the time between the game's own frames, from
     // PresentMon (the line itself is drawn as before, from RTSS)
     let rend_ms = fs.and_then(|f| f.rendered).filter(|r| *r > 0.0).map(|r| 1000.0 / r as f32);
-    if !compact {
+    // (the heat strip and the meter have no height scale; the bars draw
+    // their own guide)
+    // a fixed top (33 ms unless picked otherwise), so one hitch doesn't
+    // flatten the rest of the line; spikes over it get a notch
+    let cap = match c.st.ft_cap { 33 => 33.3, v if v > 0 => v as f32, _ => 0.0 };
+    let top = if cap > 0.0 && c.st.ft_view != 1 { cap } else { top };
+    // GRAPH (0) and DETAIL (2) are both the line; SCORE (1) is the score
+    let scale = c.st.ft_view != 1;
+    let detail = c.st.ft_view == 2;
+    if !compact && scale {
         ops.push(text_op(gx + gw - col, gy, col - c.px(3.0), c.px(12.0), &fmt(top), Face::OSemi, small, DIM, RIGHT));
     }
     // a faint dotted guide across the middle (the graph has no box behind it)
     let (dash, gap) = (c.px(3.0).max(2), c.px(3.0).max(2));
     let mut dx = gx;
-    while dx < gx + gw - col {
+    while scale && dx < gx + gw - col {
         ops.push(Op::Fill { x: dx, y: gy + gh / 2, w: dash.min(gx + gw - col - dx), h: 1, rgb: guide, a: 0.18 });
         dx += dash + gap;
     }
     if !compact {
         // the middle number only where there's room for three
-        if gh >= c.px(50.0) {
+        if gh >= c.px(50.0) && scale {
             ops.push(text_op(gx + gw - col, gy + gh / 2 - c.px(6.0), col - c.px(3.0), c.px(12.0), &fmt(top / 2.0), Face::OSemi, small, DIM, RIGHT));
         }
-        ops.push(text_op(gx + gw - col, gy + gh - c.px(13.0), col - c.px(3.0), c.px(12.0), "ms", Face::OSemi, small, DIM, RIGHT));
+        if scale {
+            ops.push(text_op(gx + gw - col, gy + gh - c.px(13.0), col - c.px(3.0), c.px(12.0), "ms", Face::OSemi, small, DIM, RIGHT));
+        }
         let lx = if c.st.names { c.px(26.0) } else { 0 };
         // the frame time you see, and the worst recent frame
         let n = |v: Option<f32>| v.filter(|v| *v > 0.0).map_or("--".into(), |v| format!("{v:.1}"));
+        let dmax = d.max;
         let avg = shown_ms.or((d.avg > 0.0).then_some(d.avg));
-        let tries: Vec<String> = match (avg, d.max > 0.0, rend_ms) {
-            (Some(_), true, Some(r)) => vec![format!("{} \u{b7} {r:.1} ms \u{b7} max {} ms", n(avg), n(Some(d.max))),
+        let tries: Vec<String> = match (avg, dmax > 0.0, rend_ms) {
+            (Some(_), true, Some(r)) => vec![format!("{} \u{b7} {r:.1} ms \u{b7} max {} ms", n(avg), n(Some(dmax))),
                                              format!("{} \u{b7} {r:.1} ms", n(avg)),
                                              format!("{} ms", n(avg))],
             (Some(_), false, Some(r)) => vec![format!("{} \u{b7} {r:.1} ms", n(avg)), format!("{} ms", n(avg))],
-            (Some(_), true, None) => vec![format!("{} ms \u{b7} max {} ms", n(avg), n(Some(d.max))),
-                                    format!("{} \u{b7} max {} ms", n(avg), n(Some(d.max))),
+            (Some(_), true, None) => vec![format!("{} ms \u{b7} max {} ms", n(avg), n(Some(dmax))),
+                                    format!("{} \u{b7} max {} ms", n(avg), n(Some(dmax))),
                                     format!("{} ms", n(avg))],
             (Some(_), false, None) => vec![format!("{} ms", n(avg))],
             _ => vec!["--".into()],
@@ -1680,25 +1814,361 @@ fn ftg_live_ops(c: &Ctx, x: i32, y: i32, w: i32, h: i32, compact: bool, panel: u
     if pts.len() < 2 {
         return ops;
     }
+    if c.st.ft_view == 1 {
+        ftg_view(&mut ops, c, (gx, gy, gw - col, gh), d, RED);
+        return ops;
+    }
+    let seen: Vec<&(f32, f32)> = d.pts.iter().filter(|p| p.0 >= -0.01).collect();
+    let spike = (d.avg * 2.0).max(d.avg + 8.0);
+    // DETAIL: behind the line, the screen's refresh and the game's real frames
+    if detail {
+        ftg_detail_back(&mut ops, c, (gx, gy, gw - col, gh), &seen, &pts, top, guide);
+    }
     // the line only (no box or shading under it), then spikes in red
     ops.push(Op::Line { pts: pts.clone(), width: (1.5 * c.k) as f32, rgb, a: 1.0 });
-    let spike = (d.avg * 2.0).max(d.avg + 8.0);
-    let seen: Vec<&(f32, f32)> = d.pts.iter().filter(|p| p.0 >= -0.01).collect();
+    // DETAIL: uneven stretches in amber (spikes go red over them)
+    if detail {
+        for (a, b) in uneven_runs(&seen.iter().map(|p| p.1).collect::<Vec<f32>>(), spike) {
+            ops.push(Op::Line { pts: pts[a..=b.min(pts.len() - 1)].to_vec(), width: (2.0 * c.k) as f32, rgb: AMBER, a: 1.0 });
+        }
+    }
+    let spike_rgb = RED;
     for i in 1..seen.len() {
         if seen[i].1 > spike {
-            ops.push(Op::Line { pts: vec![pts[i - 1], pts[i]], width: (2.0 * c.k) as f32, rgb: RED, a: 1.0 });
+            ops.push(Op::Line { pts: vec![pts[i - 1], pts[i]], width: (2.0 * c.k) as f32, rgb: spike_rgb, a: 1.0 });
             if i + 1 < pts.len() {
-                ops.push(Op::Line { pts: vec![pts[i], pts[i + 1]], width: (2.0 * c.k) as f32, rgb: RED, a: 1.0 });
+                ops.push(Op::Line { pts: vec![pts[i], pts[i + 1]], width: (2.0 * c.k) as f32, rgb: spike_rgb, a: 1.0 });
             }
+        }
+        // over the top of the graph: a short red notch where it's cut off
+        if seen[i].1 > top {
+            let nw = c.px(6.0).max(4);
+            ops.push(Op::Fill { x: pts[i].0.round() as i32 - nw / 2, y: gy, w: nw, h: c.px(2.0).max(2), rgb: spike_rgb, a: 1.0 });
         }
     }
     ops
 }
 
+/// DETAIL, behind the line: a dashed line at the screen's refresh (the top
+/// of the VRR range: under it, a frame every refresh) and, with frame
+/// generation on, a faint line of the game's real frames, each the sum of a
+/// group of shown frames (4 at 4×), worked out from RTSS's own frames.
+fn ftg_detail_back(ops: &mut Vec<Op>, c: &Ctx, (gx, gy, gw, gh): (i32, i32, i32, i32), seen: &[&(f32, f32)], pts: &[(f32, f32)], top: f32, guide: u32) {
+    let yof = |ms: f32| (gy + gh) as f32 - (ms / top).clamp(0.0, 1.0) * (gh - c.px(2.0)) as f32;
+    let hz = crate::screen::hz() as f32;
+    if hz > 0.0 {
+        let sy = yof(1000.0 / hz).round() as i32;
+        let (dash, gap) = (c.px(5.0).max(3), c.px(4.0).max(2));
+        let mut dx = gx;
+        while dx < gx + gw {
+            ops.push(Op::Fill { x: dx, y: sy, w: dash.min(gx + gw - dx), h: 1.max(c.px(1.0)), rgb: 0x4FD1B5, a: 0.6 });
+            dx += dash + gap;
+        }
+    }
+    let m = c.s.fs.as_ref().and_then(|f| f.fg.as_deref()).and_then(|t| t.chars().next()?.to_digit(10)).unwrap_or(1) as usize;
+    if m >= 2 && seen.len() >= m * 2 {
+        // groups counted back from the newest frame, each drawn at its last frame
+        let mut real = Vec::new();
+        let mut i = seen.len();
+        while i >= m {
+            let sum: f32 = seen[i - m..i].iter().map(|p| p.1).sum();
+            real.push((pts[i - 1].0, yof(sum)));
+            i -= m;
+        }
+        real.reverse();
+        if real.len() >= 2 {
+            ops.push(Op::Line { pts: real, width: (1.2 * c.k) as f32, rgb: guide, a: 0.45 });
+        }
+    }
+}
+
+/// Where the line is uneven: windows of 24 frames (stepping by 12) whose
+/// slowest 5% average more than 4 ms over the window's average, the pacing
+/// score's rule. Stutters (over `spike`) are left to the red. Returns runs of
+/// frame indices (first, last).
+fn uneven_runs(ms: &[f32], spike: f32) -> Vec<(usize, usize)> {
+    const W: usize = 24;
+    let mut mark = vec![false; ms.len()];
+    let mut s = 0;
+    while s + W <= ms.len() {
+        let win: Vec<f32> = ms[s..s + W].iter().copied().filter(|v| *v <= spike).collect();
+        if win.len() >= W / 2 {
+            let avg = win.iter().sum::<f32>() / win.len() as f32;
+            let mut v = win.clone();
+            v.sort_by(|a, b| b.partial_cmp(a).unwrap_or(std::cmp::Ordering::Equal));
+            let k = (v.len() as f32 * 0.05).ceil().max(1.0) as usize;
+            let slow = v[..k].iter().sum::<f32>() / k as f32;
+            if slow - avg > 4.0 {
+                mark[s..s + W].iter_mut().for_each(|m| *m = true);
+            }
+        }
+        s += W / 2;
+    }
+    let mut runs = Vec::new();
+    let mut i = 0;
+    while i < mark.len() {
+        if mark[i] {
+            let a = i;
+            while i + 1 < mark.len() && mark[i + 1] {
+                i += 1;
+            }
+            if i > a {
+                runs.push((a, i));
+            }
+        }
+        i += 1;
+    }
+    runs
+}
+
+/// The pacing score's verdict: (big word, its colour, PACE word, PACE
+/// colour, PACE fill 0..1, PACE detail, SPEED word, SPEED colour, FPS on
+/// screen, the input line under the big word and whether it's a warning).
+/// The rules follow published studies (listed on the website's FAQ):
+/// PACE compares the slowest 5% of frames on screen with the average (the
+/// "95% floor", Liu and Claypool, CHI 2023), counts it even within 4 ms
+/// (Klein et al., IEEE CoG 2024) and turns CHOPPY at once on a big hitch
+/// (spike size matters most, 2026); SPEED steps at 60, 90 and 144 FPS (gains
+/// level off past about 90, little difference past 144 Hz); with frame
+/// generation, a warning when measured PC latency passes 60 ms, or the
+/// game's own FPS falls under 40 when there's no measurement.
+struct Score {
+    word: &'static str,
+    col: u32,
+    pace: &'static str,
+    pace_col: u32,
+    pace_fill: f32,
+    pace_note: String,
+    speed: &'static str,
+    speed_col: u32,
+    fps: f32,
+    input: Option<(String, bool)>,
+}
+
+/// The frames the score reads: RTSS's only, every frame as it comes
+/// (PresentMon's arrive in batches, which breaks the drawings), with frame
+/// generation's pattern grouped away (see comb_group). `fps` is frames on
+/// screen a second.
+struct ScoreFrames {
+    frames: Vec<f32>,
+    fps: f32,
+}
+
+fn score_frames(rtss: &[f32]) -> ScoreFrames {
+    if rtss.len() < 30 {
+        return ScoreFrames { fps: 0.0, frames: Vec::new() };
+    }
+    let avg = rtss.iter().sum::<f32>() / rtss.len() as f32;
+    let frames = comb_group(rtss);
+    ScoreFrames { frames, fps: if avg > 0.0 { 1000.0 / avg } else { 0.0 } }
+}
+
+/// Frame generation seen in RTSS's own frames, straight away: the game's
+/// presents come short, long, short, long (or three short and a long at
+/// 4×). Each run of 16 frames is checked: two clear groups, the long ones at
+/// least 2.5 times the short, each group at least 15% of the run (so a stray
+/// stutter isn't mistaken for it). Within a run of such blocks, frames are
+/// added up to and including each long one: one sum is one of the game's
+/// own frames, whatever the multiplier. Frames outside stay as they are, so
+/// the line doesn't jump when frame generation turns on or off.
+fn comb_group(v: &[f32]) -> Vec<f32> {
+    const B: usize = 16;
+    let split = |b: &[f32]| -> Option<f32> {
+        let (mn, mx) = b.iter().fold((f32::MAX, 0.0f32), |a, m| (a.0.min(*m), a.1.max(*m)));
+        if mx <= 0.0 {
+            return None;
+        }
+        let t = (mn + mx) / 2.0;
+        let (lo, hi): (Vec<f32>, Vec<f32>) = b.iter().partition(|m| **m < t);
+        let min_n = (b.len() as f32 * 0.15).ceil() as usize;
+        if lo.len() < min_n || hi.len() < min_n {
+            return None;
+        }
+        let lm = lo.iter().sum::<f32>() / lo.len() as f32;
+        let hm = hi.iter().sum::<f32>() / hi.len() as f32;
+        (hm >= lm * 2.5).then_some((lm + hm) / 2.0)
+    };
+    let comb: Vec<Option<f32>> = v.chunks(B).map(split).collect();
+    let mut out = Vec::with_capacity(v.len());
+    let mut i = 0;
+    while i < comb.len() {
+        let on = comb[i].is_some();
+        let mut j = i;
+        while j < comb.len() && comb[j].is_some() == on {
+            j += 1;
+        }
+        let run = &v[i * B..(j * B).min(v.len())];
+        if on {
+            // one threshold for the whole run: the middle of its blocks'
+            let ts: Vec<f32> = comb[i..j].iter().flatten().copied().collect();
+            let t = ts.iter().sum::<f32>() / ts.len() as f32;
+            let mut sum = 0.0;
+            let mut started = false;
+            for &m in run {
+                // (start at the first long frame, so each sum is whole)
+                if !started {
+                    if m >= t {
+                        started = true;
+                    }
+                    continue;
+                }
+                sum += m;
+                if m >= t {
+                    out.push(sum);
+                    sum = 0.0;
+                }
+            }
+        } else {
+            out.extend_from_slice(run);
+        }
+        i = j;
+    }
+    out
+}
+
+fn pacing_score(frames: &[f32], shown_fps: f32, fs: Option<&crate::frames::Stats>, spike_rgb: u32) -> Option<Score> {
+    const GREEN: u32 = 0x3DDC84;
+    let v: Vec<f32> = frames.iter().copied().filter(|m| m.is_finite() && *m > 0.05 && *m < 2000.0).collect();
+    if v.len() < 30 {
+        return None;
+    }
+    let avg = v.iter().sum::<f32>() / v.len() as f32;
+    let mut srt = v.clone();
+    srt.sort_by(|a, b| a.total_cmp(b));
+    // the 5% low line: the frame time the slowest 5% are at or above
+    let p95 = srt[((srt.len() as f32 * 0.95) as usize).min(srt.len() - 1)];
+    let worst = *srt.last().unwrap();
+    let hitch = worst > (avg * 3.0).max(50.0);
+    let ratio = if p95 > 0.0 { avg / p95 } else { 1.0 };
+    let (pace, pace_col) = if hitch {
+        ("CHOPPY", spike_rgb)
+    } else if p95 - avg <= 4.0 || ratio >= 0.85 {
+        ("EVEN", GREEN)
+    } else if ratio >= 0.65 {
+        ("UNEVEN", AMBER)
+    } else {
+        ("CHOPPY", spike_rgb)
+    };
+    // (FPS on screen from the frames before grouping)
+    let fps = if shown_fps > 0.0 { shown_fps } else { 1000.0 / avg };
+    let (speed, speed_col) = if fps >= 144.0 {
+        ("FLUID", GREEN)
+    } else if fps >= 90.0 {
+        ("GOOD", GREEN)
+    } else if fps >= 60.0 {
+        ("OK", AMBER)
+    } else if fps >= 40.0 {
+        ("SLOW", AMBER)
+    } else {
+        ("SLOW", spike_rgb)
+    };
+    let rank = |c: u32| if c == GREEN { 0 } else if c == AMBER { 1 } else { 2 };
+    let (word, col) = if rank(pace_col) > rank(speed_col) || (rank(pace_col) == rank(speed_col) && pace_col != GREEN) {
+        (pace, pace_col)
+    } else {
+        (speed, speed_col)
+    };
+    let pace_note = if hitch { format!("a big hitch just now ({worst:.0} ms)") } else { format!("looks smooth \u{b7} slowest 5% at {:.0}", 1000.0 / p95) };
+    let pace_note = if pace == "EVEN" || hitch { pace_note } else { format!("slowest 5% at {:.0} FPS", 1000.0 / p95) };
+    // with frame generation: the game's own frame rate and the latency
+    let input = fs.and_then(|f| {
+        let fg = f.fg.is_some() || f.rendered.is_some();
+        if !fg {
+            return None;
+        }
+        let real = f.rendered.filter(|r| *r > 0.0);
+        let lat = f.lat.filter(|l| *l > 0.0);
+        match (lat, real) {
+            (Some(l), _) if l > 60.0 => Some((format!("{l:.0} MS INPUT \u{b7} FEELS SLOWER"), true)),
+            (None, Some(r)) if r < 40.0 => Some((format!("INPUT {r:.0} FPS \u{b7} FEELS SLOWER"), true)),
+            (Some(l), Some(r)) => Some((format!("real {r:.0} FPS \u{b7} {l:.0} ms"), false)),
+            (None, Some(r)) => Some((format!("real {r:.0} FPS"), false)),
+            (Some(l), None) => Some((format!("{l:.0} ms"), false)),
+            _ => None,
+        }
+    });
+    Some(Score { word, col, pace, pace_col, pace_fill: if hitch { 0.15 } else { ratio.clamp(0.0, 1.0) }, pace_note, speed, speed_col, fps, input })
+}
+
+/// The frame time panel's other view (Sensors, the frame time box's VIEW
+/// button): the pacing score, from the frames the line uses (the source
+/// chosen on the Sensors tab), with frame generation's pattern grouped away.
+fn ftg_view(ops: &mut Vec<Op>, c: &Ctx, area: (i32, i32, i32, i32), d: &FtgData, spike_rgb: u32) {
+    let (gx, gy, gw, gh) = area;
+    let ghf = gh as f32;
+    let seen: Vec<f32> = d.pts.iter().filter(|p| p.0 >= -0.01).map(|p| p.1).collect();
+    let small = c.px(9.5);
+    // RTSS's frames, or with frame generation on, PresentMon's on screen
+    let sf = score_frames(&seen);
+    let Some(sc) = pacing_score(&sf.frames, sf.fps, c.s.fs.as_ref(), spike_rgb) else {
+        ops.push(text_op(gx, gy, gw, gh, "WAITING FOR FRAMES", Face::OSemi, small, DIM, CENTRE));
+        return;
+    };
+    // the big word, the input line under it, then PACE and SPEED with meters
+    let big = c.px(20.0).min((ghf * 0.5) as i32).max(c.px(11.0));
+    // the big word's column: as wide as the word (with room for wider
+    // overlay styles' fonts), never more than a third of the panel
+    let vw = ((draw::measure(sc.word, Face::OSemi, big).0 as f32 * 1.2) as i32 + c.px(6.0)).max(c.px(70.0)).min(gw / 3);
+    // the input line (real FPS, latency, the warning) gets its own row
+    // along the bottom when there's room, so it never runs into SPEED;
+    // otherwise it sits under the big word, made small enough to fit
+    let in_row = sc.input.is_some() && gh >= c.px(48.0);
+    let under = sc.input.is_some() && !in_row && gh >= c.px(30.0);
+    let block_h = if in_row { gh - c.px(13.0) } else { gh };
+    let wy = if under { gy + block_h / 2 - big + c.px(2.0) } else { gy + (block_h - big) / 2 - c.px(2.0) };
+    ops.push(text_op(gx, wy, vw, big + c.px(4.0), sc.word, Face::OSemi, big, sc.col, LEFT));
+    if let Some((t, warn)) = sc.input.as_ref() {
+        let col = if *warn { AMBER } else { DIM };
+        if in_row {
+            ops.push(text_op(gx, gy + gh - c.px(12.0), gw, c.px(11.0), t, Face::OSemi, c.px(8.5), col, LEFT));
+        } else if under {
+            // shrunk to the column (measured with room to spare for wide fonts)
+            let want = c.px(8.5);
+            let tw = draw::measure(t, Face::OSemi, want).0 as f32 * 1.25;
+            let px = if tw > vw as f32 { ((want as f32) * vw as f32 / tw).max(6.0) as i32 } else { want };
+            ops.push(text_op(gx, gy + block_h / 2 + c.px(3.0), vw, c.px(11.0), t, Face::OSemi, px, col, LEFT));
+        }
+    }
+    let gh = block_h;
+    let lx = gx + vw + c.px(8.0);
+    let lw = gw - (lx - gx);
+    if lw < c.px(80.0) {
+        return;
+    }
+    let line_h = c.px(12.0);
+    let y1 = gy + gh / 2 - line_h - c.px(2.0);
+    let y2 = gy + gh / 2 + c.px(2.0);
+    let kw = c.px(36.0);
+    let mw = c.px(96.0).min(lw / 3);
+    let ww = c.px(52.0);
+    let segs = 12;
+    let meter = |ops: &mut Vec<Op>, x: i32, y: i32, frac: f32, col: u32| {
+        let on = (frac.clamp(0.0, 1.0) * segs as f32).round() as i32;
+        let sw = mw / segs;
+        for i in 0..segs {
+            ops.push(Op::Fill { x: x + i * sw, y: y + line_h / 2 - c.px(3.0), w: (sw - c.px(1.5).max(1)).max(1), h: c.px(6.0).max(3), rgb: if i < on { col } else { 0xFFFFFF }, a: if i < on { 1.0 } else { 0.10 } });
+        }
+    };
+    for (y, k, frac, col, word, note) in [
+        (y1, "PACE", sc.pace_fill, sc.pace_col, sc.pace, sc.pace_note.clone()),
+        (y2, "SPEED", (sc.fps / 180.0).min(1.0), sc.speed_col, sc.speed, format!("{:.0} FPS on screen", sc.fps)),
+    ] {
+        ops.push(text_op(lx, y, kw, line_h, k, Face::OSemi, c.px(8.5), DIM, LEFT));
+        meter(ops, lx + kw, y, frac, col);
+        let wx = lx + kw + mw + c.px(6.0);
+        ops.push(text_op(wx, y, ww, line_h, word, Face::OSemi, c.px(9.5), col, LEFT));
+        let nx = wx + ww;
+        if gx + gw - nx > c.px(60.0) {
+            ops.push(text_op(nx, y, gx + gw - nx, line_h, &note, Face::OSemi, c.px(8.5), DIM, LEFT));
+        }
+    }
+}
+
 /// The live part on its own, on top of a kept picture.
 fn draw_ftg(cv: &mut Canvas, at: FtgAt, st: &Settings, snap: &Snap) {
     let Some(d) = ftg_data(st, snap) else { return };
-    let k = ov_k(st);
+    // (drawn at the graph part's own size: 80% in the vertical panel)
+    let k = ov_k(st) * if !at.compact && st.combined_now() { sections::FTG_SCALE } else { 1.0 };
     THEME_K.with(|t| t.set(k));
     let hist = HashMap::new();
     let c = Ctx { k, st, s: snap, graph: None, hist: &hist };
@@ -1861,6 +2331,14 @@ thread_local! {
 
 fn compose_sel_at(st0: &Settings, s: &Snap, graph: Option<&Graph>, hist: &HashMap<&'static str, VecDeque<f32>>,
                pick: &dyn Fn(usize) -> bool, extras: bool, fallback: bool, spot: i32) -> Option<Canvas> {
+    // a rolling span: the first of Average FPS and the lows that's on names it
+    {
+        let first = if st0.low_span == 0 { 0 } else {
+            ["avg", "low1", "low01"].iter().position(|k| st0.on[settings::metric(k)]).map_or(0, |n| n as u8 + 1)
+        };
+        SPAN_FIRST.store(first, Ordering::Relaxed);
+        SPAN_NOW.store(st0.low_span, Ordering::Relaxed);
+    }
     // vertical: the frame figures sit on the side away from the screen's edge
     // (left spots: to the FPS's left; right and centre spots: to its right)
     let mut st_v = st0.clone();
@@ -2070,6 +2548,20 @@ fn compose_sel_at(st0: &Settings, s: &Snap, graph: Option<&Graph>, hist: &HashMa
                 .unwrap_or(0);
             let edge = parts.iter().map(|b| b.edge).find(|&e| e != 0).unwrap_or(if panel == 1 { st.accent() } else { 0 });
             let gap_in = c.px(3.0);
+            // SECTIONS: SEPARATE: each part its own card in the style's panel,
+            // all as wide as the widest, with the usual gap between panels
+            if st.sep_panels {
+                for (i, mut b) in parts.into_iter().enumerate() {
+                    if fb == Some(i) {
+                        frame_block = Some(blocks.len());
+                    }
+                    b.w = w;
+                    if b.panel == 0 {
+                        b.panel = panel;
+                    }
+                    blocks.push(b);
+                }
+            } else {
             let mut ops = Vec::new();
             let mut y = 0;
             for (i, b) in parts.into_iter().enumerate() {
@@ -2088,6 +2580,7 @@ fn compose_sel_at(st0: &Settings, s: &Snap, graph: Option<&Graph>, hist: &HashMa
                 frame_block = Some(blocks.len());
             }
             blocks.push(Block { w, h: y - gap_in, ops, panel, edge, lvl, aux: (0, 0) });
+            }
         }
     }
     if blocks.is_empty() && !fallback && !(extras && !s.pops.is_empty()) {
@@ -2198,7 +2691,9 @@ fn compose_sel_at(st0: &Settings, s: &Snap, graph: Option<&Graph>, hist: &HashMa
         let cx = 0;
         let cy = 0;
         SHAPES.with(|sh| sh.borrow_mut().push((x, y, bw, bh)));
-        if b.panel != 0 && bw > 0 && bh > 0 {
+        // BACKGROUND NONE: no panel behind a style that reads without one
+        let bare = bare_panel(st, b.panel);
+        if b.panel != 0 && !bare && bw > 0 && bh > 0 {
             // where its glass pane goes: the panel's own shape, inside its box
             let shapes: Vec<(i32, i32, i32, i32, i32)> = match (b.panel, theme_of_panel(b.panel)) {
                 (2, _) => vec![(0, 0, bw, bh, b.h.min(c.px(34.0)) / 2)],
@@ -2207,10 +2702,10 @@ fn compose_sel_at(st0: &Settings, s: &Snap, graph: Option<&Graph>, hist: &HashMa
             GLASS_AT.with(|g| g.borrow_mut().push(((x, y, bw, bh), shapes)));
         }
         let r = (6.0 * k) as f32;
-        if let Some((t, g)) = theme_of_panel(b.panel) {
+        if let Some((t, g)) = theme_of_panel(b.panel).filter(|_| !bare) {
             theme_panel_paint(&mut cv, t, g, x, y, bw, bh, k, alpha, b.lvl, b.aux);
         }
-        match b.panel {
+        match if bare { 0 } else { b.panel } {
             1 => cv.round_rect(x, y, bw, bh, r, PANEL, alpha),
             2 => cv.round_rect(x + cx, y + cy, if horiz { b.w } else { b.w.min(w) }, b.h, b.h.min(c.px(34.0)) as f32 / 2.0,
                                0xFFFFFF, (alpha * 0.32).max(0.12)),
@@ -2227,16 +2722,18 @@ fn compose_sel_at(st0: &Settings, s: &Snap, graph: Option<&Graph>, hist: &HashMa
             _ => {}
         }
         // accent lines: on the left, on both sides, or none
-        if b.edge != 0 && b.panel != 0 && b.panel != 2 && b.panel < 6 && st.edge_lines != 2 {
+        if b.edge != 0 && b.panel != 0 && !bare && b.panel != 2 && b.panel < 6 && st.edge_lines != 2 {
             let lw = c.px(3.0).max(2);
             cv.fill(x, y + c.px(2.0), lw, bh - c.px(4.0), b.edge, 1.0);
             if st.edge_lines == 1 {
                 cv.fill(x + bw - lw, y + c.px(2.0), lw, bh - c.px(4.0), b.edge, 1.0);
             }
         }
-        let shadow = b.panel == 0;
+        let shadow = b.panel == 0 || bare;
+        BARE_NOW.with(|v| v.set(bare && b.panel >= 20));
         let (ox0, oy0) = (x + cx, y + cy);
-        paint_ops(&mut cv, &b.ops, ox0, oy0, b.panel, shadow);
+        paint_ops(&mut cv, &b.ops, ox0, oy0, if bare && b.panel == 1 { 0 } else { b.panel }, shadow);
+        BARE_NOW.with(|v| v.set(false));
         // a stutter just happened: the frame section flashes
         if Some(bi) == frame_block {
             // where the frame section is, for the likely cause note beside it
@@ -2299,6 +2796,24 @@ fn gs_name(l: &str) -> String {
 /// heading, then each setting's name and value (vertical: name left, value
 /// right, as wide as the panel; horizontal: one line).
 fn gs_section(c: &Ctx, lines: &[(String, String)], horizontal: bool, min_w: i32) -> Block {
+    // its own style when mixing by section (MIX BY SECTION's GAME SETTINGS row)
+    let gs_st;
+    let c2;
+    let c = if c.st.gs_style_now() != c.st.style_all {
+        let mut st = c.st.clone();
+        st.style_all = c.st.gs_style_now();
+        gs_st = st;
+        c2 = Ctx { k: c.k, st: &gs_st, s: c.s, graph: c.graph, hist: c.hist };
+        &c2
+    } else {
+        c
+    };
+    // measured in the style's own lettering wherever it's built (the vertical
+    // panel, the slim line, Split), so nothing is cut short with "..."
+    measuring_as(theme_of_style(c.st.style_all), c.k, || gs_section_at(c, lines, horizontal, min_w))
+}
+
+fn gs_section_at(c: &Ctx, lines: &[(String, String)], horizontal: bool, min_w: i32) -> Block {
     // the slim line: the same sizes as its other sections (figures 14, names
     // in bold at 11, or 9.5 over the figure), and no padding top and bottom
     let slim = horizontal && (0..GROUPS.len()).all(|g| compact_of(c.st, g));
@@ -2315,6 +2830,7 @@ fn gs_section(c: &Ctx, lines: &[(String, String)], horizontal: bool, min_w: i32)
     };
     let value = |ops: &mut Vec<Op>, x: i32, y: i32, h: i32, v: &str| {
         let mut cx = x;
+        let n_parts = v.split('\u{2192}').count();
         for (k, part) in v.split('\u{2192}').map(|p| p.trim()).enumerate() {
             if k > 0 {
                 let mid = (y + h / 2) as f32;
@@ -2326,7 +2842,10 @@ fn gs_section(c: &Ctx, lines: &[(String, String)], horizontal: bool, min_w: i32)
                 cx += c.px(20.0);
             }
             let pw = mw(part, Face::OMono, val_px);
-            ops.push(text_op(cx, y, pw, h, part, Face::OMono, val_px, 0xFFFFFF, LEFT));
+            // (the part before the arrow hugs it, in a style whose lettering
+            // draws narrower than it's measured)
+            let al = if k + 1 < n_parts { RIGHT } else { LEFT };
+            ops.push(text_op(cx, y, pw, h, part, Face::OMono, val_px, 0xFFFFFF, al));
             cx += pw;
         }
     };
@@ -2341,7 +2860,7 @@ fn gs_section(c: &Ctx, lines: &[(String, String)], horizontal: bool, min_w: i32)
         // names: 0 off, 1 where needed, 2 above, 3 before
         let cmode = if style == 0 && !compact { if c.st.names { 1 } else { 0 } }
                     else if pill { c.st.cnames } else if c.st.names { 3 } else { 0 };
-        let above = cmode == 2;
+        let above = cmode == 2 || cmode == 4;
         let (line_h, pad) = if pill { (c.px(if above { 42.0 } else { 34.0 }), 0) } else { (c.px(if above { 38.0 } else { 28.0 }), pad) };
         let side = c.px(10.0);
         let (name_face, name_px, name_col) = if pill { (Face::OBold, head_px, HEAD) } else { (Face::OSemi, lab_px, DIM) };
@@ -2371,14 +2890,15 @@ fn gs_section(c: &Ctx, lines: &[(String, String)], horizontal: bool, min_w: i32)
                     value(&mut ops, x, pad, line_h, &shown);
                     x += vwid(&shown);
                 }
-                2 => {
-                    // a small name over the value
+                2 | 4 => {
+                    // a small name over (or under) the value
                     let up = name.to_uppercase();
                     let nw = mw(&up, Face::OBold, small_px) + c.px(2.0);
-                    let ny = if pill { c.px(5.0) } else { pad + c.px(1.0) };
+                    let under = cmode == 4;
+                    let ny = match (pill, under) { (true, false) => c.px(5.0), (false, false) => pad + c.px(1.0), (_, true) => pad + line_h - c.px(15.0) };
                     ops.push(text_op(x, ny, nw, c.px(12.0), &up, Face::OBold, small_px, if pill { HEAD } else { DIM }, LEFT));
-                    let vy = if pill { c.px(16.0) } else { pad + c.px(13.0) };
-                    value(&mut ops, x, vy, line_h - (vy - pad), v);
+                    let vy = match (pill, under) { (true, false) => c.px(16.0), (false, false) => pad + c.px(13.0), (true, true) => c.px(3.0), (false, true) => pad };
+                    value(&mut ops, x, vy, line_h - c.px(if pill { 19.0 } else { 13.0 }), v);
                     x += nw.max(vwid(v));
                 }
                 _ => {
@@ -2426,7 +2946,13 @@ fn gs_section(c: &Ctx, lines: &[(String, String)], horizontal: bool, min_w: i32)
     }
     let h = 2 * pad + head_h + lines.len() as i32 * row_h;
     shift_ops(&mut ops, tp, tp);
-    Block { w: w + 2 * tp, h: h + 2 * tp, ops, panel: panel_of(c.st.style_all), edge, lvl: 0, aux: (0, 0) }
+    // the style's own panel, as every other section has (so it matches on its
+    // own card with SECTIONS: SEPARATE, and in Split)
+    let (panel, edge) = match theme_of_style(c.st.style_all) {
+        Some(t) => (theme_panel(t, 0), 0),
+        None => (panel_of(c.st.style_all), edge),
+    };
+    Block { w: w + 2 * tp, h: h + 2 * tp, ops, panel, edge, lvl: 0, aux: (0, 0) }
 }
 
 /// The thin room a style keeps round each section on the slim line (its
@@ -2772,6 +3298,10 @@ fn paint_ops(cv: &mut Canvas, ops: &[Op], ox0: i32, oy0: i32, panel: u8, shadow:
                         let w0 = draw::measure(s, Face::Lcd, p2).0;
                         if w0 > *ow && w0 > 0 {
                             p2 = ((p2 as f32) * (*ow as f32 / w0 as f32)).floor().max(6.0) as i32;
+                            // (glyphs don't scale exactly: step down until it truly fits, never cut short)
+                            while p2 > 5 && draw::measure(s, Face::Lcd, p2).0 > *ow {
+                                p2 -= 1;
+                            }
                         }
                         (Face::Lcd, p2,
                          if alert { darken(cb(*rgb), 0.55) } else if dim { 0x4A5638 } else { 0x1C2214 })
@@ -3230,8 +3760,8 @@ fn draw_cause(st: &Settings) {
     let cause = crate::clues::latest().filter(|c| c.at.elapsed().as_secs_f32() < 4.0 && st.stutter_mode > 0 && st.stutter_why && shown);
     // the card's lines: heading, its right-hand note, the big line, the small one, colour, key
     let c: Option<(String, String, String, String, u32, i64)> = match cause {
-        Some(c) => Some((format!("STUTTER {:.0} ms", c.ms), "likely cause".into(), crate::clues::CAUSES[c.cause as usize].into(),
-                         c.evidence.clone(), crate::clues::CAUSE_RGB[c.cause as usize], c.unix_ms)),
+        Some(c) => Some((format!("STUTTER {:.0} ms", c.ms), "likely cause".into(), crate::clues::CAUSES[crate::clues::cause_ix(c.cause)].into(),
+                         c.evidence.clone(), crate::clues::CAUSE_RGB[crate::clues::cause_ix(c.cause)], c.unix_ms)),
         None => crate::screen::tip_now(st).filter(|_| shown).map(|t| (format!("FPS ABOVE {} HZ", crate::screen::hz()), "tip".into(),
                          t, "Above the refresh rate: tearing or extra lag".into(), 0x4FC3F7, -1)),
     };
@@ -3664,7 +4194,7 @@ fn refresh_here(force: bool) {
     }
     // the frame time graph panel moves every redraw too
     let ftg_on = st.ftg_on && st.on[settings::metric("ft")] && game_on;
-    crate::draw::OUTLINE.store(st.outline && st.style_all == 5, Ordering::Relaxed);
+    crate::draw::OUTLINE.store(st.outline && (st.style_all == 5 || st.background == 3), Ordering::Relaxed);
     let live_on = ftg_on;
     // the thread bars glide too: let every check reach them, graph or not
     let bars_on = st.cpu_threads && st.on[settings::metric("cpu")];
@@ -3750,6 +4280,17 @@ fn refresh_here(force: bool) {
             Some(compose(&st, &state.snap, g_for, &state.hist))
         };
         let Some(mut cv) = cv else { continue };
+        // testing only: each spot's picture as a file
+        #[cfg(feature = "testhooks")]
+        if crate::testenv("FLFPS_DUMP").is_ok() && st.split {
+            let mut out = format!("P6\n{} {}\n255\n", cv.w, cv.h).into_bytes();
+            for &p in &cv.px {
+                let a = ((p >> 24) & 255) as u32;
+                let bl = |ch: u32| ((ch * a + 0x5B * (255 - a)) / 255) as u8;
+                out.extend_from_slice(&[bl((p >> 16) & 255), bl((p >> 8) & 255), bl(p & 255)]);
+            }
+            let _ = std::fs::write(format!("C:\\spot{spot}.ppm"), out);
+        }
         if spot == frame_spot {
             *FRAME_IN_WIN.lock().unwrap() = FRAME_SPOT.with(|f| f.get());
         }
@@ -4683,3 +5224,22 @@ mod sections;
 use sections::*;
 mod quiet;
 use quiet::*;
+
+#[cfg(test)]
+mod detail_tests {
+    #[test]
+    fn uneven_runs_mark_uneven_stretches() {
+        // 48 even frames, 48 uneven (every 6th frame 9 ms slower), 48 even
+        let mut v = vec![7.0f32; 48];
+        v.extend((0..48).map(|i| if i % 6 == 0 { 16.0 } else { 7.0 }));
+        v.extend(vec![7.0f32; 48]);
+        let runs = super::uneven_runs(&v, 30.0);
+        assert!(!runs.is_empty());
+        assert!(runs.iter().all(|(a, b)| *a >= 36 && *b <= 107), "{runs:?}");
+        // all even: nothing marked; a lone stutter is left to the red
+        let mut w = vec![7.0f32; 96];
+        assert!(super::uneven_runs(&w, 30.0).is_empty());
+        w[50] = 60.0;
+        assert!(super::uneven_runs(&w, 30.0).is_empty());
+    }
+}

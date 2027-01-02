@@ -65,7 +65,7 @@ pub(super) fn tab_bench(p: &mut P, st: &Settings, ed: &Editing) {
         let fps_sub = if r.fg && r.real.is_finite() { format!("real {} \u{b7} frame gen", num_or(r.real, 0)) } else { "average".into() };
         let figs: [(&str, String, String, u32); 4] = [
             ("FPS", num_or(r.avg, 0), fps_sub, C_SHOWN),
-            ("1% LOW", num_or(r.low1, 0), if r.v2 { "on screen".into() } else { "older count".into() }, C_LOW),
+            ("1% LOW", num_or(r.lo1(), 0), match r.low_other() { Some(m) => format!("only {m} saved"), None if crate::frames::low_avg() => "avg of slowest".into(), None => "percentile".into() }, C_LOW),
             ("STUTTERS", num_or(r.stut, 0), format!("in {:.0} s", r.secs), TEXT),
             ("GPU TEMP", if r.gpu_t.is_finite() { format!("{:.0}\u{b0}", settings::temp32(r.gpu_t)) } else { "\u{2013}".into() }, "average".into(), TEXT),
         ];
@@ -361,6 +361,8 @@ pub(super) fn tab_bench(p: &mut P, st: &Settings, ed: &Editing) {
         let (xx, ww) = if al == RIGHT { (tx + x - 100.0, 100.0) } else { (tx + x, 150.0) };
         p.text(xx, ty, ww, 28.0, l, Face::Semi, 10.5, FAINT, al);
     }
+    // how the lows are counted, beside their heading
+    super::low_switch(p, tx + tw - 14.0, ty, 28.0);
     let full = BENCH_FULL.lock().unwrap().map_or(false, |t| t.elapsed().as_secs_f64() < 4.0);
     let hint = if full { "6 runs at most: untick one first".to_string() }
         else { format!("tick up to {BENCH_MAX} runs to compare \u{b7} {} ticked", picks.len()) };
@@ -386,7 +388,12 @@ pub(super) fn tab_bench(p: &mut P, st: &Settings, ed: &Editing) {
         p.text(tx + 230.0, ry, tw - 600.0, 32.0, if r.label.is_empty() { "\u{2013}" } else { &r.label }, Face::Medium, 12.5,
                if r.label.is_empty() { FAINT } else { TEXT }, LEFT);
         p.text(tx + tw - 330.0, ry, 100.0, 32.0, &num_or(r.avg, 0), Face::Mono, 12.5, 0x7EE787, RIGHT);
-        p.text(tx + tw - 210.0, ry, 100.0, 32.0, &num_or(r.low1, 0), Face::Mono, 12.5, if r.v2 { TEXT } else { FAINT }, RIGHT);
+        // (an older run with only the other method's figure: dimmed and marked)
+        let other = r.low_other();
+        p.text(tx + tw - 210.0, ry, 100.0, 32.0, &num_or(r.lo1(), 0), Face::Mono, 12.5, if other.is_none() { TEXT } else { FAINT }, RIGHT);
+        if let Some(m) = other {
+            p.text(tx + tw - 110.0, ry, 40.0, 32.0, m, Face::Semi, 9.0, FAINT, LEFT);
+        }
         // the run's own menu: delete
         let open = popup_is(POP_ROW) && *BENCH_ROW.lock().unwrap() == Some(r.start);
         for k in 0..3 {
@@ -525,7 +532,7 @@ fn bench_tuning(p: &mut P, runs: &[crate::bench::Run], base: Option<&crate::benc
     type Get = fn(&crate::bench::Run) -> f32;
     let cols: [(&str, Get, usize, Option<bool>, bool); 7] = [
         ("AVG FPS", |r| r.avg, 1, Some(true), false),
-        ("1% LOW", |r| r.low1, 1, Some(true), false),
+        ("1% LOW", |r| r.lo1(), 1, Some(true), false),
         ("GPU POWER", |r| r.power, 0, Some(false), false),
         ("GPU TEMP", |r| crate::settings::temp32(r.gpu_t), 0, Some(false), true),
         ("FPS/W", |r| if r.power.is_finite() && r.power > 0.0 { r.avg / r.power } else { f32::NAN }, 3, Some(true), false),

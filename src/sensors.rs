@@ -1164,44 +1164,52 @@ pub fn thread_loads() -> Vec<f64> {
     v
 }
 
-/// Each logical processor's (idle, total) time so far.
+/// Each logical processor's (idle, total) time so far. PCs with more than
+/// 64 threads split them into processor groups, so each group is asked for
+/// in turn (NtQuerySystemInformationEx); one group, the plain way.
 fn cpu_times() -> Option<Vec<(i64, i64)>> {
     type Query = unsafe extern "system" fn(u32, *mut c_void, u32, *mut u32) -> i32;
-    static Q: std::sync::OnceLock<Option<usize>> = std::sync::OnceLock::new();
-    let q = (*Q.get_or_init(|| unsafe {
+    type QueryEx = unsafe extern "system" fn(u32, *mut c_void, u32, *mut c_void, u32, *mut u32) -> i32;
+    static Q: std::sync::OnceLock<(Option<usize>, Option<usize>)> = std::sync::OnceLock::new();
+    let (q, qx) = *Q.get_or_init(|| unsafe {
         let lib = LoadLibraryW(wide("ntdll.dll").as_ptr());
-        GetProcAddress(lib, b"NtQuerySystemInformation\0".as_ptr()).map(|p| p as usize)
-    }))?;
-    let q: Query = unsafe { std::mem::transmute(q) };
+        (GetProcAddress(lib, b"NtQuerySystemInformation\0".as_ptr()).map(|p| p as usize),
+         GetProcAddress(lib, b"NtQuerySystemInformationEx\0".as_ptr()).map(|p| p as usize))
+    });
+    let groups = unsafe { windows_sys::Win32::System::Threading::GetActiveProcessorGroupCount() }.max(1);
     let mut buf = vec![0u8; 48 * 256];
+    let rd = |b: &[u8], o: usize| i64::from_le_bytes(b[o..o + 8].try_into().unwrap());
+    let mut out = Vec::new();
+    if groups > 1 {
+        if let Some(qx) = qx {
+            let qx: QueryEx = unsafe { std::mem::transmute(qx) };
+            for g in 0..groups {
+                let mut grp: u16 = g;
+                let mut got = 0u32;
+                if unsafe { qx(8, &mut grp as *mut u16 as *mut c_void, 2, buf.as_mut_ptr() as *mut c_void, buf.len() as u32, &mut got) } != 0 {
+                    return None;
+                }
+                let n = (got as usize).min(buf.len()) / 48;
+                out.extend((0..n).map(|i| (rd(&buf, i * 48), rd(&buf, i * 48 + 8) + rd(&buf, i * 48 + 16))));
+            }
+            return Some(out);
+        }
+    }
+    let q: Query = unsafe { std::mem::transmute(q?) };
     let mut got = 0u32;
     if unsafe { q(8, buf.as_mut_ptr() as *mut c_void, buf.len() as u32, &mut got) } != 0 {
         return None;
     }
     let n = (got as usize).min(buf.len()) / 48;
-    let rd = |o: usize| i64::from_le_bytes(buf[o..o + 8].try_into().unwrap());
-    Some((0..n).map(|i| (rd(i * 48), rd(i * 48 + 8) + rd(i * 48 + 16))).collect())
+    out.extend((0..n).map(|i| (rd(&buf, i * 48), rd(&buf, i * 48 + 8) + rd(&buf, i * 48 + 16))));
+    Some(out)
 }
 
 impl Sampler {
     /// The busiest single core since the last reading, from Windows' own
     /// per-processor times (NtQuerySystemInformation, class 8).
     fn busiest_core(&mut self) -> Option<f64> {
-        type Query = unsafe extern "system" fn(u32, *mut c_void, u32, *mut u32) -> i32;
-        static Q: std::sync::OnceLock<Option<usize>> = std::sync::OnceLock::new();
-        let q = (*Q.get_or_init(|| unsafe {
-            let lib = LoadLibraryW(wide("ntdll.dll").as_ptr());
-            GetProcAddress(lib, b"NtQuerySystemInformation\0".as_ptr()).map(|p| p as usize)
-        }))?;
-        let q: Query = unsafe { std::mem::transmute(q) };
-        let mut buf = vec![0u8; 48 * 256];
-        let mut got = 0u32;
-        if unsafe { q(8, buf.as_mut_ptr() as *mut c_void, buf.len() as u32, &mut got) } != 0 {
-            return None;
-        }
-        let n = got as usize / 48;
-        let rd = |o: usize| i64::from_le_bytes(buf[o..o + 8].try_into().unwrap());
-        let now: Vec<(i64, i64)> = (0..n).map(|i| (rd(i * 48), rd(i * 48 + 8) + rd(i * 48 + 16))).collect();
+        let now = cpu_times()?;
         let mut best: Option<f64> = None;
         self.threads_now.clear();
         if self.cores_prev.len() == now.len() {

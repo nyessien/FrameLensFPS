@@ -38,8 +38,11 @@ pub fn limits(i: usize, st: &Settings, hw: &Hardware) -> (f64, f64) {
     let a = &ALERTS[i];
     match a.key {
         "gpu_pwr" => {
-            let lim = hw.gpu_power_limit.unwrap_or(360.0);
-            (if l.warn > 0.0 { l.warn } else { (lim * 0.95).round() }, if l.crit > 0.0 { l.crit } else { lim.round() })
+            // the card's own power limit when the driver gives it; a card whose
+            // limit isn't read (AMD, Intel, or no NVML) is off until you type
+            // one, rather than a guess a 450 W card would pass every game
+            let (aw, ac) = hw.gpu_power_limit.map_or((0.0, 0.0), |lim| ((lim * 0.95).round(), lim.round()));
+            (if l.warn > 0.0 { l.warn } else { aw }, if l.crit > 0.0 { l.crit } else { ac })
         }
         "pin16w" => {
             // the card's own cables: 16-pin 550 / 600 W; 8-pin and 6-pin plugs
@@ -103,6 +106,42 @@ fn auto_limits(key: &str, hw: &Hardware) -> Option<(f64, f64)> {
     }
 }
 
+/// The main graphics' name.
+fn gpu_name(hw: &Hardware) -> String {
+    if hw.gpu_full.is_empty() {
+        crate::winsens::main_adapter().map(|a| a.name).unwrap_or_default()
+    } else {
+        hw.gpu_full.clone()
+    }
+}
+
+/// Built into the processor, not a card: AMD's Radeon Graphics and its
+/// 600M to 800M and 8000S parts, Intel's UHD, Iris and Arc 100V / 200V.
+pub fn integrated_gpu(name: &str) -> bool {
+    let n = name.to_lowercase();
+    if n.contains("uhd graphics") || n.contains("iris") || n.contains("hd graphics") {
+        return true;
+    }
+    if n.contains("intel") && n.contains("arc") {
+        // Arc A and B cards are cards; Arc 130V / 140V and "Arc Graphics" are built in
+        return !n.split(|c: char| !c.is_ascii_alphanumeric()).any(|w| {
+            let mut c = w.chars();
+            matches!(c.next(), Some('a') | Some('b')) && w.len() >= 3 && c.all(|d| d.is_ascii_digit())
+        });
+    }
+    if n.contains("radeon") {
+        if n.contains(" rx ") || n.contains(" pro ") {
+            return false;
+        }
+        // "Radeon(TM) Graphics", "Radeon 890M", "Radeon 8060S"
+        return n.contains("radeon graphics") || n.contains("radeon(tm) graphics") || n.split_whitespace().any(|w| {
+            let Some(stem) = w.strip_suffix('m').or_else(|| w.strip_suffix('s')) else { return false };
+            (3..=4).contains(&stem.len()) && stem.chars().all(|c| c.is_ascii_digit())
+        });
+    }
+    false
+}
+
 /// The model word in a CPU name: the first word that starts with three or
 /// more digits ("ryzen 7 9800x3d 8-core processor" -> "9800x3d",
 /// "13th gen intel core i9-13900k" -> "13900k"; the first, so "radeon 780m"
@@ -132,14 +171,31 @@ pub fn test_cpu(name: &str) -> String {
 fn cpu_power_limit(cpu: &str) -> Option<f64> {
     let sfx = suffix(cpu);
     let laptop = matches!(sfx.as_str(), "h" | "hs" | "hx" | "hx3d" | "u" | "p" | "h45" | "v") || cpu.contains("mobile") || cpu.contains(" ai ");
-    // handhelds (ROG Ally, Legion Go): about 30 W
-    if cpu.contains("ryzen z1") || cpu.contains("ryzen z2") {
-        return Some(30.0);
+    // handhelds (ROG Ally and Xbox Ally, Legion Go): the Z2 A runs to about
+    // 20 W; Z1, Z2 Go and the Extremes to 35 W in their turbo modes
+    if cpu.contains("ryzen z1") || cpu.contains("ryzen z2") || cpu.contains("ryzen ai z2") {
+        return Some(if cpu.contains("z2 a") { 25.0 } else { 40.0 });
+    }
+    // server and workstation chips: their limits vary too much to guess, so
+    // the alert stays off until a limit is typed
+    if cpu.contains("xeon") || cpu.contains("epyc") {
+        return None;
+    }
+    // Ryzen AI laptop chips: Strix Halo (AI MAX) about 120 W, HX about 54 W
+    if cpu.contains("ryzen ai") {
+        // (AI MAX mini PCs run it up to about 160 W)
+        return Some(if cpu.contains(" max") { 160.0 } else if cpu.contains(" hx ") { 54.0 } else { 30.0 });
     }
     let n = model_no(cpu)?;
+    if cpu.contains("threadripper") {
+        // PPT is the TDP on Threadripper: 350 W from the 7000s on, 280 W before
+        return Some(if n >= 7000 { 350.0 } else { 280.0 });
+    }
     if cpu.contains("ryzen") {
         if laptop {
-            return Some(match sfx.as_str() { "hx" | "hx3d" => 75.0, "h" | "hs" => 54.0, _ => 30.0 });
+            // HX chips go in big laptops and mini PCs that run them up to
+            // about 100 W (Minisforum G1 Pro), so 120 W
+            return Some(match sfx.as_str() { "hx" | "hx3d" => 120.0, "h" | "hs" => 54.0, _ => 30.0 });
         }
         // AMD desktop: PPT = TDP x 1.35
         let tdp = match (n, sfx.as_str()) {
@@ -170,6 +226,9 @@ fn cpu_power_limit(cpu: &str) -> Option<f64> {
             (true, 9, _) | (true, 7, _) => if n >= 12000 { 253.0 } else { 200.0 },
             (true, 5, true) => 159.0,
             (true, 5, false) => if n >= 13000 { 181.0 } else { 150.0 },
+            // Core Ultra 200S without K: 182 W (Ultra 5, 121 W)
+            (false, 9, true) | (false, 7, true) => 182.0,
+            (false, 5, true) => 121.0,
             (false, 9, _) => 219.0,
             (false, 7, _) => 219.0,
             (false, 5, _) => if n >= 13000 { 148.0 } else { 117.0 },
@@ -183,6 +242,14 @@ fn cpu_power_limit(cpu: &str) -> Option<f64> {
 fn cpu_temp_limits(cpu: &str) -> (f64, f64) {
     let n = model_no(cpu).unwrap_or(0);
     let sfx = suffix(cpu);
+    // laptop and handheld Ryzen chips run to 100°C by design
+    let laptop = matches!(sfx.as_str(), "h" | "hs" | "hx" | "hx3d" | "u") || cpu.contains("ryzen ai") || cpu.contains("ryzen z");
+    if cpu.contains("ryzen") && laptop {
+        return (95.0, 100.0);
+    }
+    if cpu.contains("threadripper") {
+        return (90.0, 95.0);
+    }
     if cpu.contains("ryzen") {
         return match (n, sfx.as_str()) {
             (7000..=7999, "x3d") => (84.0, 89.0),   // Ryzen 7000 X3D: 89°C maximum
@@ -291,11 +358,16 @@ pub fn check(st: &Settings, r: &Readings, fs: Option<&Stats>, hw: &Hardware, gam
         let before_lv = s.level.get(a.key).copied().unwrap_or(0);
         if lv < before_lv && a.key != "spike" && a.key != "ssd_act" {
             let (w, c) = limits(i, st, hw);
-            let lim = if before_lv == 2 { c } else { w };
-            let margin = (lim.abs() * 0.03).max(if a.key == "pin16" { 0.05 } else { 1.0 });
-            let still = if a.low_is_bad { v < lim + margin } else { v > lim - margin };
-            if lim > 0.0 && still {
-                lv = before_lv;
+            // near a limit it was over: held at that level (critical first,
+            // then the warning, so it steps down through amber, not past it)
+            let near = |lim: f64| {
+                let margin = (lim.abs() * 0.03).max(if a.key == "pin16" { 0.05 } else { 1.0 });
+                lim > 0.0 && if a.low_is_bad { v < lim + margin } else { v > lim - margin }
+            };
+            if before_lv == 2 && near(c) {
+                lv = 2;
+            } else if lv == 0 && near(w) {
+                lv = 1;
             }
         }
         if a.key == "ssd_act" {
@@ -310,6 +382,11 @@ pub fn check(st: &Settings, r: &Readings, fs: Option<&Stats>, hw: &Hardware, gam
             }
         }
         if a.key == "fps" && fs.is_none() {
+            lv = 0;
+        }
+        // built-in graphics (handhelds, most mini PCs) keep a small slice of
+        // RAM and borrow more while a game runs, so a full slice is normal
+        if a.key == "vram" && lv > 0 && integrated_gpu(&gpu_name(hw)) {
             lv = 0;
         }
         // the stutter warning (Alerts tab) covers the same moment with its own
@@ -361,4 +438,146 @@ pub fn check(st: &Settings, r: &Readings, fs: Option<&Stats>, hw: &Hardware, gam
     let mut pops: Vec<Popup> = s.popup.values().map(|(p, _)| p.clone()).collect();
     pops.sort_by(|a, b| b.level.cmp(&a.level).then(a.title.cmp(&b.title)));
     (pops, colours)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn idx(key: &str) -> usize {
+        ALERTS.iter().position(|a| a.key == key).unwrap()
+    }
+
+    fn quiet() -> Settings {
+        let mut st = Settings::default();
+        st.notify_windows = false;
+        st.notify_sound = false;
+        st.notify_popup = true;
+        st
+    }
+
+    fn fps(v: f64) -> Stats {
+        Stats { fps: v, ft: 1000.0 / v, ..Default::default() }
+    }
+
+    fn lv_of(key: &str) -> u8 {
+        *state().lock().unwrap().level.get(key).unwrap_or(&0)
+    }
+
+    #[test]
+    fn cpu_limits_for_many_chips() {
+        let pw = |n: &str| cpu_power_limit(&n.to_lowercase()).map(|v| v.round());
+        let tp = |n: &str| cpu_temp_limits(&n.to_lowercase());
+        assert_eq!(pw("AMD Ryzen 7 9800X3D 8-Core Processor"), Some(162.0));
+        assert_eq!(pw("AMD Ryzen 9 9950X3D 16-Core Processor"), Some(230.0));
+        assert_eq!(pw("AMD Ryzen 5 7600X 6-Core Processor"), Some(142.0));
+        assert_eq!(pw("AMD Ryzen 7 5800X3D 8-Core Processor"), Some(142.0));
+        assert_eq!(pw("AMD Ryzen 7 7840HS w/ Radeon 780M Graphics"), Some(54.0));
+        assert_eq!(pw("AMD Ryzen AI 9 HX 370 w/ Radeon 890M"), Some(54.0));
+        assert_eq!(pw("AMD RYZEN AI MAX+ 395 w/ Radeon 8060S"), Some(160.0));
+        assert_eq!(pw("AMD Ryzen Z1 Extreme"), Some(40.0));
+        assert_eq!(pw("AMD Ryzen AI Z2 Extreme"), Some(40.0));
+        assert_eq!(pw("AMD Ryzen Z2 A"), Some(25.0));
+        assert_eq!(pw("AMD Ryzen Z2 Go"), Some(40.0));
+        assert_eq!(pw("AMD Ryzen 9 8945HX with Radeon Graphics"), Some(120.0));
+        assert_eq!(tp("AMD Ryzen AI Z2 Extreme"), (95.0, 100.0));
+        assert_eq!(tp("AMD Ryzen Z2 A"), (95.0, 100.0));
+        assert_eq!(tp("AMD Ryzen 9 8945HX with Radeon Graphics"), (95.0, 100.0));
+        assert!(integrated_gpu("AMD Radeon(TM) Graphics"));
+        assert!(integrated_gpu("AMD Radeon 890M Graphics"));
+        assert!(integrated_gpu("AMD Radeon 8060S Graphics"));
+        assert!(integrated_gpu("Intel(R) Arc(TM) 140V GPU (16GB)"));
+        assert!(integrated_gpu("Intel(R) Iris(R) Xe Graphics"));
+        assert!(integrated_gpu("Intel(R) UHD Graphics 770"));
+        assert!(!integrated_gpu("NVIDIA GeForce RTX 5060"));
+        assert!(!integrated_gpu("AMD Radeon RX 9070 XT"));
+        assert!(!integrated_gpu("Intel(R) Arc(TM) B580 Graphics"));
+        assert_eq!(pw("AMD Ryzen Threadripper 7980X 64-Cores"), Some(350.0));
+        assert_eq!(pw("AMD EPYC 9654 96-Core Processor"), None);
+        assert_eq!(pw("Intel(R) Xeon(R) w9-3495X"), None);
+        assert_eq!(pw("13th Gen Intel(R) Core(TM) i9-13900K"), Some(253.0));
+        assert_eq!(pw("Intel(R) Core(TM) Ultra 9 285K"), Some(250.0));
+        assert_eq!(pw("Intel(R) Core(TM) Ultra 7 265"), Some(182.0));
+        assert_eq!(pw("Intel(R) Core(TM) Ultra 7 155H"), Some(115.0));
+        assert_eq!(pw("Intel(R) Core(TM) Ultra 7 258V"), Some(37.0));
+        assert_eq!(pw("12th Gen Intel(R) Core(TM) i5-12400F"), Some(117.0));
+        assert_eq!(tp("AMD Ryzen 7 7800X3D 8-Core Processor"), (84.0, 89.0));
+        assert_eq!(tp("AMD Ryzen 7 9800X3D 8-Core Processor"), (90.0, 95.0));
+        assert_eq!(tp("AMD Ryzen AI 9 HX 370 w/ Radeon 890M"), (95.0, 100.0));
+        assert_eq!(tp("AMD Ryzen 7 7840HS w/ Radeon 780M Graphics"), (95.0, 100.0));
+        assert_eq!(tp("AMD Ryzen 7 5800X 8-Core Processor"), (85.0, 90.0));
+        assert_eq!(tp("13th Gen Intel(R) Core(TM) i9-13900K"), (95.0, 100.0));
+    }
+
+    #[test]
+    fn alerts_rise_hold_and_clear() {
+        let st = quiet();
+        let r = Readings::default();
+        let hw = Hardware::default();
+        // FPS: 60 warn, 30 critical (low is bad)
+        check(&st, &r, Some(&fps(100.0)), &hw, "");
+        assert_eq!(lv_of("fps"), 0);
+        let (pops, cols) = check(&st, &r, Some(&fps(50.0)), &hw, "Game");
+        assert_eq!(lv_of("fps"), 1);
+        assert!(pops.iter().any(|p| p.level == 1 && p.title.starts_with("FPS drops below")));
+        assert_eq!(cols.get("fps"), Some(&1));
+        check(&st, &r, Some(&fps(25.0)), &hw, "Game");
+        assert_eq!(lv_of("fps"), 2);
+        // back just over the critical limit: held there (no flicker), then clear
+        check(&st, &r, Some(&fps(30.5)), &hw, "Game");
+        assert_eq!(lv_of("fps"), 2);
+        check(&st, &r, Some(&fps(61.0)), &hw, "Game");
+        assert_eq!(lv_of("fps"), 1, "just over 60 stays a warning");
+        check(&st, &r, Some(&fps(70.0)), &hw, "Game");
+        assert_eq!(lv_of("fps"), 0);
+        // no game: the FPS alert is quiet
+        check(&st, &r, None, &hw, "");
+        assert_eq!(lv_of("fps"), 0);
+
+        // a typed GPU limit, high is bad; the reading isn't on the overlay
+        let mut st2 = quiet();
+        let g = idx("gpu_t");
+        st2.limits[g] = crate::settings::Limit { on: true, warn: 80.0, crit: 90.0 };
+        let mut r2 = Readings::default();
+        r2.gpu_temp = Some(85.0);
+        let (pops, _) = check(&st2, &r2, None, &hw, "");
+        assert_eq!(lv_of("gpu_t"), 1);
+        let p = pops.iter().find(|p| p.title.to_lowercase().contains("core temp")).expect("a GPU pop-up");
+        let gm = crate::settings::METRICS.iter().position(|m| m.key == "gpu_t").unwrap();
+        assert_eq!(p.hidden, !st2.on[gm]);
+        r2.gpu_temp = Some(95.0);
+        check(&st2, &r2, None, &hw, "");
+        assert_eq!(lv_of("gpu_t"), 2);
+        // switched off: no level at all
+        st2.limits[g].on = false;
+        check(&st2, &r2, None, &hw, "");
+        assert_eq!(lv_of("gpu_t"), 0);
+
+        // VRAM as a percentage of the card's memory
+        let mut r3 = Readings::default();
+        r3.vram_used = Some(15.0);
+        r3.vram_total = Some(16.0);
+        check(&st, &r3, None, &hw, "");
+        assert_eq!(lv_of("vram"), 1, "15 of 16 GB is 94%: a warning");
+
+        // the old stutter spike alert stays quiet while Stutter warning is on
+        let mut s = fps(100.0);
+        s.spike = 80.0;
+        let mut st4 = quiet();
+        st4.stutter_mode = 2;
+        check(&st4, &r, Some(&s), &hw, "");
+        assert_eq!(lv_of("spike"), 0);
+        st4.stutter_mode = 0;
+        check(&st4, &r, Some(&s), &hw, "");
+        assert_eq!(lv_of("spike"), 2, "80 ms is over the 50 ms critical limit");
+
+        // pop-ups off: levels (and amber / red) still work, no pop-up
+        let mut st5 = quiet();
+        st5.notify_popup = false;
+        state().lock().unwrap().popup.clear();
+        check(&st5, &r, Some(&fps(100.0)), &hw, "");
+        let (pops, cols) = check(&st5, &r, Some(&fps(20.0)), &hw, "");
+        assert!(pops.is_empty());
+        assert_eq!(cols.get("fps"), Some(&2));
+    }
 }

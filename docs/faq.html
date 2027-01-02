@@ -154,6 +154,12 @@ dialog img{display:block;max-width:96vw;max-height:94vh;border-radius:10px;curso
 .faqtop label{display:flex;flex-direction:column;gap:6px;font-size:14px;color:var(--mute)}
 .faqtop select{font:inherit;font-size:16px;padding:10px 14px;border:1.5px solid var(--ink);border-radius:10px;background:var(--card);color:var(--ink);min-width:220px}
 .auto{font-size:14px;color:var(--mute);margin:0 0 24px}
+.score{margin-top:48px;padding:28px;border:1px solid var(--line);border-radius:16px;background:var(--card)}
+.score p{color:var(--soft);max-width:860px;margin-top:10px}
+.score dl{margin:14px 0 0;display:grid;grid-template-columns:90px 1fr;gap:8px 14px;max-width:860px}
+.score dt{font-weight:600;color:var(--green)}.score dd{margin:0;color:var(--soft)}
+.score ol{margin:12px 0 0;padding-left:22px;color:var(--soft);max-width:860px}.score li{margin:4px 0}
+.score .note{font-size:15px;color:var(--mute)}
 .report{margin-top:48px;padding:28px;border:1px solid var(--line);border-radius:16px;background:var(--card);display:flex;flex-wrap:wrap;gap:18px;align-items:center;justify-content:space-between}
 .report p{margin:0;color:var(--soft);max-width:640px}
 [dir=rtl] summary::after{margin-right:auto}
@@ -179,6 +185,29 @@ details p a{color:var(--green)}
 </div>
 <p class="auto" id="auto"></p>
 <div id="faqs"></div>
+<section class="score" id="pacing-score" lang="en" dir="ltr">
+<h3>How is the pacing score worked out?</h3>
+<p>The pacing score is one of the frame time box's views: VIEW goes from the graph to DETAIL, then SCORE. It has two parts and a warning, and the big word is the worse of PACE and SPEED. DETAIL draws the frames with the score's rule on them: uneven stretches turn amber, with a dashed line at your screen's refresh.</p>
+<dl>
+<dt>PACE</dt><dd>How smooth it looks, not how well you'll play. FrameLens compares the slowest 5% of frames on screen with the average. Within 4 ms counts as even; further apart is uneven, then choppy. A big hitch makes it CHOPPY straight away.</dd>
+<dt>SPEED</dt><dd>Frames on screen per second: under 60 slow, 60 to 90 OK, 90 to 144 good, 144 and up fluid.</dd>
+<dt>INPUT</dt><dd>With frame generation, you see more frames but control the game at its own frame rate. A warning shows when the measured PC latency passes about 60 ms, or, when latency isn't measured, when the game's own FPS falls under 40.</dd>
+</dl>
+<p>The rules follow these studies and sources:</p>
+<ol>
+<li><a href="https://web.cs.wpi.edu/~claypool/papers/frame-variation-chi-23/" target="_blank" rel="noopener">The Effects of Frame Rate Variation on Game Player Quality of Experience</a> (Liu, Claypool, Kuwahara and Scovell, CHI 2023): the slowest 5% predicts experience better than the average.</li>
+<li><a href="https://research.nvidia.com/publication/2024-08_variable-frame-timing-affects-perception-smoothness-first-person-gaming" target="_blank" rel="noopener">Variable Frame Timing Affects Perception of Smoothness in First-Person Gaming</a> (Klein, Spjut, Boudaoud and Kim, IEEE CoG 2024): 12 ms swings hurt smoothness, 4 ms swings much less.</li>
+<li><a href="https://research.nvidia.com/publication/2024-07_smoothly-varying-frame-timing-first-person-gaming" target="_blank" rel="noopener">On Smoothly Varying Frame Timing in First-Person Gaming</a> (Klein et al., ACM SIGGRAPH Talks 2024): slow drifts in frame time also lower smoothness.</li>
+<li><a href="https://web.cs.wpi.edu/~claypool/papers/frame-stutter-graphics-i3d-26/" target="_blank" rel="noopener">Impact of Graphical Fidelity and Frame-Time Stutter in a First-Person Shooter Game</a> (WPI and NVIDIA, 2026): the size of a spike matters most for smoothness.</li>
+<li><a href="https://web.cs.wpi.edu/~claypool/papers/fps-500-25/paper.pdf" target="_blank" rel="noopener">Pushing the Limits? Frame Rate Benefits to Players for up to 500 Hz in First Person Shooter Games</a> (Tokey, Boudaoud, Kim, Spjut and Claypool, NOSSDAV 2025): performance levels off past about 90 FPS, smoothness keeps improving.</li>
+<li><a href="https://doi.org/10.1016/j.ssaho.2026.102774" target="_blank" rel="noopener">Monitor refresh rate impacts FPS video gamers' perceptions of display smoothness and target acquisition performance</a> (Toth et al., Social Sciences and Humanities Open, 2026): 60 Hz and 360 Hz are easy to tell apart, 144 Hz and 360 Hz are not.</li>
+<li><a href="https://research.nvidia.com/sites/default/files/pubs/2019-11_Latency-of-30/FPS_Tasks_sa2019_AuthorVersion.pdf" target="_blank" rel="noopener">Latency of 30 ms Benefits First Person Targeting Tasks More Than Refresh Rate Above 60 Hz</a> (Spjut et al., NVIDIA, 2019): lower latency helps more than a higher refresh rate on its own.</li>
+<li><a href="https://research.nvidia.com/index.php/publication/2019-09_esports-arms-race-latency-and-refresh-rate-competitive-gaming-tasks.md" target="_blank" rel="noopener">Esports Arms Race: Latency and Refresh Rate for Competitive Gaming Tasks</a> (Kim et al., NVIDIA, 2019): for some tasks refresh rate matters more, so both count.</li>
+<li><a href="https://www.tomshardware.com/pc-components/gpus/input-latency-is-the-all-too-frequently-missing-piece-of-framegen-enhanced-gaming-performance-analysis" target="_blank" rel="noopener">Input latency is the all-too-frequently missing piece of framegen-enhanced gaming performance analysis</a> (Tom's Hardware, journalism): frame generation looks smoother but responds at the game's own rate; 60 ms is their reference point.</li>
+<li><a href="https://www.itu.int/rec/T-REC-G.1072" target="_blank" rel="noopener">ITU-T G.1072: Opinion model predicting gaming quality of experience for cloud gaming services</a> (ITU, 2020): treats how a game looks and how it responds as separate parts. Built for cloud gaming, so FrameLens doesn't use its formulas.</li>
+</ol>
+<p class="note">The cut-offs are FrameLens's own, set from these findings; no study tested this exact score. Research on how frame generation feels is still thin.</p>
+</section>
 <div class="report"><p id="note"></p><a class="btn dark" id="report" href="https://docs.google.com/forms/d/e/1FAIpQLSd3lvsl8_toFToMR9cJ_uJhUn8JCZzhT57xHeXQfsajP9XPvw/viewform" target="_blank" rel="noopener">Report a bug</a></div>
 </section>
 </main>

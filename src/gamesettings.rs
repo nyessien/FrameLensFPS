@@ -277,7 +277,7 @@ pub fn step_mode(key: &str, exe: &str, d: i32) -> Option<String> {
     set(key, exe, |p| p.mode = next);
     let now = now();
     Some(match now.render {
-        Some((w, h)) => format!("{} {} \u{b7} {w} \u{d7} {h}", MAKERS[p.maker as usize], modes(p.maker)[next as usize].0),
+        Some((w, h)) => format!("{} {} \u{b7} ~{w} \u{d7} {h}", MAKERS[p.maker as usize], modes(p.maker)[next as usize].0),
         None => format!("{} {}", MAKERS[p.maker as usize], modes(p.maker)[next as usize].0),
     })
 }
@@ -491,8 +491,9 @@ pub fn lines(n: &Now, on: &[bool; 7], res: i32) -> Vec<(String, String)> {
     }
     if on[0] {
         let line = match (res, n.render, n.out) {
-            (1, Some(r), _) => Some(("RENDER".to_string(), sz(r))),
-            (2, Some(r), Some(o)) if r != o => Some(("RES".to_string(), format!("{} \u{2192} {}", sz(r), sz(o)))),
+            // (the render size is worked out from the mode's scale, not measured: "≈")
+            (1, Some(r), _) => Some(("RENDER".to_string(), format!("~{}", sz(r)))),
+            (2, Some(r), Some(o)) if r != o => Some(("RES".to_string(), format!("~{} \u{2192} {}", sz(r), sz(o)))),
             (_, _, Some(o)) => Some(("RES".to_string(), sz(o))),
             _ => None,
         };
@@ -585,8 +586,8 @@ mod tests {
         let l = lines(&n, &all, 2);
         assert_eq!(l[0], ("PRESET".into(), "ULTRA".into()));
         assert_eq!(l[1], ("DLSS".into(), "QUALITY".into()));
-        assert_eq!(l[2], ("RES".into(), "2293 \u{d7} 960 \u{2192} 3440 \u{d7} 1440".into()));
-        assert_eq!(lines(&n, &all, 1)[2], ("RENDER".into(), "2293 \u{d7} 960".into()));
+        assert_eq!(l[2], ("RES".into(), "~2293 \u{d7} 960 \u{2192} 3440 \u{d7} 1440".into()));
+        assert_eq!(lines(&n, &all, 1)[2], ("RENDER".into(), "~2293 \u{d7} 960".into()));
         assert_eq!(lines(&n, &all, 0)[2], ("RES".into(), "3440 \u{d7} 1440".into()));
         assert!(lines(&n, &[false; 7], 2).is_empty());
         let mut n2 = n.clone();

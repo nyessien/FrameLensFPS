@@ -73,6 +73,25 @@ pub(super) fn theme_panel_paint(cv: &mut Canvas, t: u8, g: usize, x: i32, y: i32
             // mono: dark glass
             cv.round_rect(x, y, w, h, px(6.0) as f32, 0x000000, a.max(0.72));
         }
+        T_COLUMNS => {
+            // columns: a dark slate with a faint top edge
+            let r = px(6.0) as f32;
+            cv.round_rect(x, y, w, h, r, 0x0C0F13, a.max(0.82));
+            cv.fill(x + px(4.0), y, w - px(8.0), 1, 0xFFFFFF, 0.07);
+            if lvl > 0 {
+                cv.round_frame(x, y, w, h, r, (1.5 * k as f32).max(1.0), if lvl == 2 { 0xFF6B6B } else { 0xFFB74D }, 0.9);
+            }
+        }
+        T_PAPER => {
+            // paper: a soft shadow, then the warm off-white card
+            let r = px(8.0) as f32;
+            let o = px(2.0);
+            cv.round_rect(x + o / 2, y + o, w, h, r, 0x000000, 0.28);
+            cv.round_rect(x, y, w, h, r, 0xF4EFE6, a.max(0.97));
+            if lvl > 0 {
+                cv.round_frame(x, y, w, h, r, (1.5 * k as f32).max(1.0), if lvl == 2 { 0xB3261E } else { 0xB35C00 }, 0.9);
+            }
+        }
         T_SECTOR => {
             // live timing: a dark slate with a red bar down the left
             let r = px(4.0) as f32;
@@ -285,6 +304,6 @@ pub(super) fn theme_text(cv: &mut Canvas, t: u8, x: i32, y: i32, w: i32, h: i32,
             cv.text_a(x + dx, y + dy, w, h, s, f, p2, 0xB48CFF, align, 0.30, false);
         }
     }
-    cv.text_a(x, y, w, h, s, f, p2, colour, align, 1.0, th.shadow && !is_tag && !chip);
+    cv.text_a(x, y, w, h, s, f, p2, colour, align, 1.0, (th.shadow || super::BARE_NOW.with(|v| v.get())) && !is_tag && !chip);
 }
 

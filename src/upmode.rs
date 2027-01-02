@@ -10,7 +10,8 @@
 //
 // How the upscaler mode is named, most sure first:
 //  - recipes: built in (Silent Hill f, Gears of War: E-Day, Oblivion
-//    Remastered, Remedy's games) and any in recipes.txt beside FrameLens's exe
+//    Remastered, The Witcher 3, Capcom's RE Engine games, Remedy's games)
+//    and any in recipes.txt beside FrameLens's exe
 //  - words the game writes ("UpscaleQuality=Quality", "DLSS_Balanced")
 //  - the upscaler's own scale (0.667 is Quality) or render size against output
 // A bare number with no recipe is never named: the same number means
@@ -186,6 +187,13 @@ fn parse(file: &str, text: &str, v: &mut Vec<Entry>) {
     });
     let mut braces: Vec<String> = Vec::new();
     let mut pending_name: Option<String> = None; // JSON "name" waiting for its "value"
+    // sections never read at all: the monitor's and graphics card's details,
+    // age checks, accounts and tokens, DLC, telemetry, controls, accessibility
+    const NEVER_SECTIONS: [&str; 13] = ["render/display", "render/adapter", "agegate", "galaxy", "dlc", "marketing", "input",
+                                        "accessibility", "pccontrol", "pccamera", "appspecial", "contentmanager", "startupflow"];
+    const NEVER_KEYS: [&str; 8] = ["token", "telemetry", "consent", "targetdisplay", "crashreport", "serialnumber", "displayname",
+                                   "deviceinstancename"];
+    let mut skip_section = false;
     for raw in text.lines() {
         let line = raw.trim();
         if line.is_empty() || line.starts_with(';') || line.starts_with("//") {
@@ -193,7 +201,18 @@ fn parse(file: &str, text: &str, v: &mut Vec<Entry>) {
         }
         if line.starts_with('[') && line.ends_with(']') {
             section = line.to_string();
+            let sl = line.trim_matches(|c| c == '[' || c == ']').to_lowercase();
+            skip_section = NEVER_SECTIONS.iter().any(|n| sl == *n || sl.starts_with(&format!("{n}/")));
             continue;
+        }
+        if skip_section {
+            continue;
+        }
+        if let Some((k, _)) = line.split_once('=') {
+            let kl = k.trim().to_lowercase();
+            if NEVER_KEYS.iter().any(|n| kl.contains(n)) || kl.starts_with("age_") {
+                continue;
+            }
         }
         let group = format!("{file}{section}");
         if braces_style {
@@ -489,11 +508,53 @@ fn read_text(p: &Path) -> Option<String> {
         return None;
     }
     let b = fs::read(p).ok()?;
+    if p.file_name().map_or(false, |n| n.to_string_lossy().eq_ignore_ascii_case("save_settings.sav")) {
+        return Some(altar_pairs(&b));
+    }
     if b.len() >= 2 && b[0] == 0xFF && b[1] == 0xFE {
         let u: Vec<u16> = b[2..].chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
         return Some(String::from_utf16_lossy(&u));
     }
     Some(String::from_utf8_lossy(&b).into_owned())
+}
+
+/// Oblivion Remastered's Save_Settings.sav: its menu settings are kept as
+/// plain text pairs (a name, then its value, each as a length and the text).
+/// Only the graphics names on this list are taken; everything else in the
+/// file (controls, audio, subtitles, difficulty) is passed over unread.
+const ALTAR_KEYS: [&str; 13] = [
+    "Altar.UpscalingMethod", "Altar.DLSS.Quality", "Altar.DLSS.FG.Enabled", "Altar.FSR3.Quality", "Altar.FSR3.FI.Enabled",
+    "Altar.XeSS.Quality", "Altar.Reflex.Mode", "Altar.GraphicsOptions.EnableHardwareRaytracing",
+    "Altar.GraphicsOptions.HardwareRaytracingMode", "Altar.GraphicsOptions.VSync", "Altar.GraphicsOptions.FrameRateLimit",
+    "Altar.GraphicsOptions.WindowMode", "Altar.GraphicsOptions.ScreenPercentage",
+];
+
+fn altar_pairs(b: &[u8]) -> String {
+    // the text pieces in order: a 4 byte length (with its ending zero), then the text
+    let mut strs: Vec<String> = Vec::new();
+    let mut i = 0usize;
+    while i + 4 < b.len() {
+        let n = i32::from_le_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]);
+        if (1..200).contains(&n) {
+            let n = n as usize;
+            if i + 4 + n <= b.len() && b[i + 4 + n - 1] == 0 {
+                let t = &b[i + 4..i + 4 + n - 1];
+                if t.iter().all(|c| (32..127).contains(c)) {
+                    strs.push(String::from_utf8_lossy(t).into_owned());
+                    i += 4 + n;
+                    continue;
+                }
+            }
+        }
+        i += 1;
+    }
+    let mut out = String::from("[SaveSettings]\n");
+    for w in strs.windows(2) {
+        if ALTAR_KEYS.contains(&w[0].as_str()) && !w[1].starts_with("Altar.") && w[1].len() <= 16 {
+            out.push_str(&format!("{}={}\n", w[0], w[1]));
+        }
+    }
+    out
 }
 
 // ---------------------------------------------------------------- naming
@@ -803,6 +864,102 @@ fn apply_recipe(r: &Recipe, e: &[Entry], m: &mut UpMode) -> bool {
 
 // ---------------------------------------------------------------- interpreting
 
+/// Capcom's RE Engine settings (Onimusha, Dragon's Dogma 2, Resident Evil
+/// Village and Requiem): each game names the same things its own way, so the
+/// lines are looked for by name, the game's own section first.
+fn re_engine(e: &[Entry], m: &mut UpMode) {
+    let own = |x: &&Entry| !x.group.to_lowercase().ends_with("[renderconfig]");
+    let get = |keys: &[&str]| -> Option<&Entry> {
+        keys.iter().find_map(|k| e.iter().filter(own).find(|x| x.key == *k))
+            .or_else(|| keys.iter().find_map(|k| e.iter().find(|x| x.key == *k)))
+    };
+    let on = |v: &str| truthy(v).or_else(|| num(v).map(|n| n > 0.0));
+    // NVIDIA's internal names for the modes, as the menu shows them
+    let mode_of = |v: &str, up: &str| -> Option<String> {
+        let n = norm(v);
+        let n = match n.as_str() { "maxquality" => "quality", "maxperformance" => "performance", "ultraperformance" | "ultraperf" => "ultraperformance", o => o };
+        mode_word(n, up)
+    };
+    // the upscaler: named (UpscaleTypeOption, UpscalingAlgorithm), or
+    // Village's single line holding only FSR 1's mode
+    if let Some(u) = get(&["upscaletypeoption", "upscalingalgorithm", "upscalealgorithm"]) {
+        m.up = up_word(&u.val).unwrap_or("").to_string();
+        if !m.up.is_empty() && m.up != "OFF" {
+            // one mode line per upscaler (Requiem): the one for the upscaler in use
+            let own_line = e.iter().find(|x| {
+                let k = &x.key;
+                k.starts_with("upscalingquality") && k.len() > "upscalingquality".len() && norm(k).contains(&norm(&m.up))
+            });
+            let line = own_line.or_else(|| get(&["upscalemodeoption", "upscalingquality"]));
+            m.mode = line.and_then(|l| mode_of(&l.val, &m.up));
+        }
+    } else if let Some(u) = e.iter().find(|x| x.key == "upscale" && x.group.to_lowercase().ends_with("[apprenderconfig]")) {
+        if truthy(&u.val) == Some(false) {
+            m.up = "OFF".into();
+        } else if let Some(md) = mode_of(&u.val, "FSR") {
+            m.up = "FSR".into();
+            m.mode = Some(md);
+        }
+    }
+    // ray tracing and path tracing
+    m.rt = None;
+    m.pt = None;
+    if let Some(r) = get(&["raytracingsetting"]) {
+        let n = norm(&r.val);
+        if n.starts_with("pathtracing") {
+            m.pt = Some(true);
+            m.rt = Some(true);
+        } else {
+            m.pt = Some(false);
+            m.rt = Some(!matches!(n.as_str(), "off" | "none" | "disable" | "disabled" | "false" | "0" | ""));
+        }
+    } else if let Some(r) = get(&["raytracingenable", "raytracing"]).filter(|x| own(x)) {
+        m.rt = on(&r.val);
+    } else if let Some(r) = get(&["raytracequality"]).filter(|x| own(x)) {
+        m.rt = Some(!matches!(norm(&r.val).as_str(), "none" | "off" | "disable" | "disabled" | ""));
+    }
+    // V-Sync, window, frame cap
+    if let Some(v) = get(&["vsync"]) {
+        m.vsync = on(&v.val);
+    }
+    if let Some(w) = get(&["windowmode"]) {
+        let n = norm(&w.val);
+        m.window = if n.contains("borderless") { Some("Borderless") } else if n.contains("fullscreen") { Some("Exclusive fullscreen") }
+                   else if n.contains("window") { Some("Windowed") } else { m.window };
+    }
+    let unlimited = get(&["framerateunlimited"]).and_then(|x| truthy(&x.val)) == Some(true);
+    m.limit = if unlimited {
+        Some(None)
+    } else if let Some(f) = get(&["fps", "framerate"]) {
+        let digits: String = f.val.chars().filter(|c| c.is_ascii_digit()).collect();
+        match digits.parse::<f64>().ok().filter(|v| *v > 0.0) {
+            Some(v) => Some(Some(v)),
+            None => Some(None),
+        }
+    } else {
+        get(&["maxfps"]).and_then(|x| num(&x.val)).map(|v| (v > 0.0).then_some(v))
+    };
+    // low latency: Reflex's own line, or [Graphics/Reflex] LatencyMode
+    if let Some(r) = get(&["dlss_reflexlowlatency", "dlss_reflex"])
+        .or_else(|| e.iter().find(|x| x.key == "latencymode" && x.group.to_lowercase().ends_with("[graphics/reflex]")))
+    {
+        let n = norm(&r.val);
+        m.reflex = if n.contains("boost") { Some("On + Boost") } else { truthy(&r.val).map(|o| if o { "On" } else { "Off" }) };
+    }
+    // the size it's shown at: "3440x1440" or "(3440,1440)"
+    if m.out.is_none() {
+        if let Some(r) = get(&["resolution", "normalwindowresolution"]) {
+            let p: Vec<f64> = r.val.split(|c: char| !(c.is_ascii_digit() || c == '.')).filter_map(|t| t.parse().ok()).collect();
+            if p.len() >= 2 && p[0] > 0.0 && p[1] > 0.0 {
+                m.out = Some((p[0] as u32, p[1] as u32));
+            }
+        }
+    }
+    if let Some(h) = get(&["hdrmode"]) {
+        m.hdr = truthy(&h.val);
+    }
+}
+
 fn interpret(e: &[Entry], who: &str) -> Option<UpMode> {
     let any = |k: &str| e.iter().find(|x| x.key == k);
     let full = |k: &str| e.iter().find(|x| x.full == k);
@@ -851,18 +1008,81 @@ fn interpret(e: &[Entry], who: &str) -> Option<UpMode> {
             return Some(m);
         }
     }
-    // Oblivion Remastered (Engine.ini): NVIDIA's own numbers, published
+    // Oblivion Remastered (Save_Settings.sav, or Engine.ini lines added by
+    // hand): NVIDIA's own numbers, published
     if let Some(q) = full("altar.dlss.quality") {
+        if let Some(r) = full("altar.reflex.mode").and_then(|r| num(&r.val)) {
+            m.reflex = match r as i32 { 0 => Some("Off"), 1 => Some("On"), 3 => Some("On + Boost"), _ => None };
+        }
+        // Lumen with hardware ray tracing: the menu's on/off (its level isn't named there)
+        if let Some(h) = full("altar.graphicsoptions.enablehardwareraytracing").and_then(|x| num(&x.val)) {
+            m.rt = Some(h > 0.0);
+            m.pt = Some(false);
+        }
+        if let Some(v) = full("altar.graphicsoptions.vsync").and_then(|x| num(&x.val)) {
+            m.vsync = Some(v > 0.0);
+        }
+        if let Some(l) = full("altar.graphicsoptions.frameratelimit").and_then(|x| num(&x.val)) {
+            m.limit = Some((l > 0.0).then_some(l));
+        }
         if full("altar.upscalingmethod").and_then(|x| num(&x.val)) == Some(1.0) {
             m.up = "DLSS".into();
             m.mode = num(&q.val).and_then(|q| match q as i32 {
                 4 => Some("Q"), 5 => Some("B"), 6 => Some("P"), 7 => Some("UP"), _ => None }).map(|s| s.to_string());
-            if let Some(r) = full("altar.reflex.mode").and_then(|r| num(&r.val)) {
-                m.reflex = match r as i32 { 0 => Some("Off"), 1 => Some("On"), 3 => Some("On + Boost"), _ => None };
-            }
             m.how = "recipe";
             return Some(m);
         }
+        // another upscaler: its numbers aren't known yet, so it isn't named
+        if full("altar.upscalingmethod").is_some() {
+            m.how = "recipe";
+            return Some(m);
+        }
+    }
+    // The Witcher 3 (dx12user.settings): numbers checked against the menu
+    if let (Some(aa), true) = (any("aamode"), any("dlssgmode").is_some() && any("dlssquality").is_some()) {
+        m.up = match num(&aa.val).map(|x| x as i32) { Some(6) => "DLSS", _ => "" }.to_string();
+        if m.up == "DLSS" {
+            m.mode = any("dlssquality").and_then(|q| num(&q.val)).and_then(|q| match q as i32 {
+                1 => Some("Q"), 2 => Some("B"), 3 => Some("P"), 4 => Some("UP"), 5 => Some("DLAA"), _ => None }).map(|s| s.to_string());
+        }
+        let pt = any("ptenable").and_then(|x| truthy(&x.val));
+        let rt = e.iter().find(|x| x.key == "enablert" && x.group.to_lowercase().ends_with("[rendering/rt]")).and_then(|x| truthy(&x.val));
+        m.pt = pt;
+        m.rt = match (rt, pt) { (_, Some(true)) => Some(true), (r, _) => r };
+        m.rr = any("enabledlssrr").and_then(|x| truthy(&x.val));
+        if let Some(r) = any("reflexmode").and_then(|x| num(&x.val)) {
+            m.reflex = match r as i32 { 0 => Some("Off"), 1 => Some("On"), _ => None };
+        }
+        if let Some(l) = any("limitfps").and_then(|x| num(&x.val)) {
+            m.limit = Some((l > 0.0).then_some(l));
+        }
+        m.how = "recipe";
+        return Some(m);
+    }
+    // Capcom's RE Engine (config.ini beside the game): the menu's lines sit
+    // in the game's own section ([Graphics], [AppOption], [AppRenderConfig],
+    // [GameOption]), which wins over [RenderConfig]
+    if e.iter().any(|x| { let g = x.group.to_lowercase(); g.starts_with("config.ini[") || g.contains("_config.ini[") })
+        && e.iter().any(|x| x.group.to_lowercase().ends_with("[renderconfig]") || x.group.to_lowercase().ends_with("[apprenderconfig]")
+                            || x.group.to_lowercase().ends_with("[renderdevicedirectx12]"))
+    {
+        re_engine(e, &mut m);
+        m.how = "recipe";
+        return Some(m);
+    }
+    // Hellraiser: Revival (its own settings section): the upscaler is a
+    // number not yet matched to the menu, so only the rendered share is shown
+    if e.iter().any(|x| x.group.to_lowercase().contains("infernousersettings")) {
+        if let (Some(dw), Some((ox, _))) = (any("desiredscreenwidth").and_then(|x| num(&x.val)), m.out) {
+            if dw > 0.0 && ox > 0 && dw < ox as f64 {
+                m.scale = Some(dw / ox as f64);
+            }
+        }
+        if let Some(l) = any("framelimit").and_then(|x| num(&x.val)) {
+            m.limit = Some((l > 0.0).then_some(l));
+        }
+        m.how = "recipe";
+        return Some(m);
     }
     // Remedy's games (Alan Wake 2, Control Resonant: renderer.ini): the
     // upscaler as a number, and both sizes
@@ -1131,7 +1351,7 @@ fn settings_files(dir: &Path, depth: usize, out: &mut Vec<PathBuf>, budget: &mut
             .iter().any(|w| n.contains(w));
         // (and files with no extension named for what they are: ENGINESETTINGS)
         let small = || f.metadata().map_or(false, |m| m.len() < 256 * 1024);
-        let ext_ok = ["ini", "cfg", "json", "xml", "txt"].contains(&ext.as_str()) || (ext.is_empty() && !n.contains('.') && small());
+        let ext_ok = ["ini", "cfg", "json", "xml", "txt", "settings"].contains(&ext.as_str()) || (ext.is_empty() && !n.contains('.') && small());
         if ext_ok && named && !n.contains("save") && out.len() < 40 {
             out.push(p);
         }
@@ -1167,6 +1387,17 @@ fn find(exe: &str, hint: Option<&str>, title: &str, running: bool) -> Vec<PathBu
             }
         }
         roots.push(crate::tech::root_of(p));
+        // Capcom's RE Engine games keep config.ini beside the game
+        // (Steam, and C:\XboxGames\<game>\Content); never its config_default.ini
+        if let Some(dir) = p.parent() {
+            let c = dir.join("config.ini");
+            if fs::read(&c).ok().filter(|b| b.len() < 2_000_000).map_or(false, |b| {
+                let t = String::from_utf8_lossy(&b);
+                t.contains("[RenderDeviceDirectX12]") || t.contains("[Render/Adapter]") || t.contains("[AppRenderConfig]")
+            }) {
+                files.push(c);
+            }
+        }
     }
     for r in &roots {
         if let Ok(rd) = fs::read_dir(r) {
@@ -1228,6 +1459,9 @@ fn find(exe: &str, hint: Option<&str>, title: &str, running: bool) -> Vec<PathBu
         for d in rd.flatten().take(400) {
             if d.file_type().map_or(false, |t| t.is_dir()) && same_name(&d.file_name().to_string_lossy(), &matchers) {
                 settings_files(&d.path(), 4, &mut files, &mut budget);
+                // Oblivion Remastered keeps its menu settings in a file of
+                // their own beside the saves (the saves themselves are never opened)
+                files.push(d.path().join("Saved").join("SaveGames").join("Save_Settings.sav"));
             }
         }
     }
@@ -1655,6 +1889,49 @@ mod tests {
         let mut e = Vec::new();
         parse(name, t, &mut e);
         interpret(&e, "")
+    }
+    #[test]
+    fn re_engine_and_more() {
+        // Onimusha: [Graphics] wins over the stale [RenderConfig]
+        let m = run("config.ini", include_str!("../testdata/oni.txt")).unwrap();
+        assert_eq!((m.up.as_str(), m.mode.as_deref()), ("DLSS", Some("Q")));
+        assert_eq!((m.rt, m.vsync, m.limit, m.window, m.reflex), (Some(true), Some(false), Some(None), Some("Borderless"), Some("On")));
+        assert_eq!(m.out, Some((3440, 1440)));
+        // Dragon's Dogma 2: [AppOption], NVIDIA's own mode names
+        let m = run("config.ini", include_str!("../testdata/dd2.txt")).unwrap();
+        assert_eq!((m.up.as_str(), m.mode.as_deref()), ("DLSS", Some("Q")));
+        assert_eq!((m.rt, m.vsync, m.limit, m.reflex), (Some(true), Some(false), Some(None), Some("Off")));
+        // Village: FSR 1 named by its mode alone, RT's quality ignored while it's off
+        let m = run("config.ini", include_str!("../testdata/vil.txt")).unwrap();
+        assert_eq!((m.up.as_str(), m.mode.as_deref()), ("FSR", Some("UQ")));
+        assert_eq!((m.rt, m.vsync, m.limit, m.window), (Some(false), Some(false), Some(None), Some("Borderless")));
+        // Requiem: the mode line for the upscaler in use; path tracing, then RT alone
+        let m = run("config.ini", include_str!("../testdata/req.txt")).unwrap();
+        assert_eq!((m.up.as_str(), m.mode.as_deref()), ("DLSS", Some("B")));
+        assert_eq!((m.rt, m.pt, m.reflex, m.limit), (Some(true), Some(true), Some("On"), Some(None)));
+        let m = run("config.ini", include_str!("../testdata/req2.txt")).unwrap();
+        assert_eq!((m.rt, m.pt), (Some(true), Some(false)));
+        let t = include_str!("../testdata/req2.txt").replace("RayTracingSetting=High", "RayTracingSetting=Off");
+        assert_eq!(run("config.ini", &t).unwrap().rt, Some(false));
+        // The Witcher 3: DLSS 2 Balanced, path tracing; then 4 Ultra Performance, RT alone
+        let m = run("dx12user.settings", include_str!("../testdata/w3.txt")).unwrap();
+        assert_eq!((m.up.as_str(), m.mode.as_deref()), ("DLSS", Some("B")));
+        assert_eq!((m.rt, m.pt, m.reflex, m.vsync, m.limit, m.window), (Some(true), Some(true), Some("On"), Some(false), Some(None), Some("Borderless")));
+        let m = run("dx12user.settings", include_str!("../testdata/w3b.txt")).unwrap();
+        assert_eq!((m.mode.as_deref(), m.rt, m.pt), (Some("UP"), Some(true), Some(false)));
+        // Hellraiser: Revival: no upscaler name, the rendered share only
+        let m = run("GameUserSettings.ini", include_str!("../testdata/hr.txt")).unwrap();
+        assert_eq!(m.up, "");
+        assert!((m.scale.unwrap() - 0.67).abs() < 0.01);
+        // Oblivion Remastered: the named pairs from Save_Settings.sav only
+        let t = altar_pairs(include_bytes!("../testdata/oblivion.sav"));
+        assert!(!t.contains("Mouse") && !t.contains("Audio") && !t.contains("Difficulty"));
+        let m = run("Save_Settings.sav", &t).unwrap();
+        assert_eq!((m.up.as_str(), m.mode.as_deref(), m.reflex, m.rt, m.vsync), ("DLSS", Some("P"), Some("On + Boost"), Some(true), Some(false)));
+        // never read: the monitor's and card's sections, age checks, tokens
+        let mut e = Vec::new();
+        parse("config.ini", "[Render/Display]\nDisplayName=R34w-30\n[Render/Adapter]\nDeviceId=11266\n[AgeGate]\nage_1=45\n[Galaxy]\ntokenRefA=x\n[AppOption]\nTargetDisplay=0:R34w-30\nVSync=OFF\n", &mut e);
+        assert_eq!(e.iter().map(|x| x.key.as_str()).collect::<Vec<_>>(), vec!["vsync"]);
     }
     #[test]
     fn antilag2() {

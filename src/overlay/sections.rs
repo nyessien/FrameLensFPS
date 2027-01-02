@@ -8,6 +8,13 @@ pub(super) fn section(c: &Ctx, g: usize, items: &[usize], horizontal: bool) -> B
     MINE_NOW.with(|v| v.set(c.st.font_figures));
     let style = c.st.style_of(g);
     let compact = compact_of(c.st, g);
+    METER_NOW.with(|v| v.set(style == STYLE_METER));
+    let b = section_in(c, g, items, horizontal, style, compact);
+    METER_NOW.with(|v| v.set(false));
+    b
+}
+
+fn section_in(c: &Ctx, g: usize, items: &[usize], horizontal: bool, style: i32, compact: bool) -> Block {
     let Some(t) = theme_of_style(style) else {
         if !compact {
             return section_base(c, g, items, horizontal);
@@ -119,11 +126,13 @@ pub(super) fn section_base_at(c: &Ctx, g: usize, items: &[usize], horizontal: bo
     if style == 0 {
         // ---- A: a pill of values only (also the slim line every style goes
         // into across the top, named as the Look tab says) ----
-        // names: -1 the Glass pill itself, 0 off, 1 where needed, 2 above, 3 before
+        // names: -1 the Glass pill itself, 0 off, 1 where needed, 2 above, 3 before, 4 below
         let cmode = if COMPACT_NOW.with(|v| v.get()) { st.cnames } else { -1 };
         let above = cmode == 2;
+        let below = cmode == 4;
+        let stacked = above || below;
         let mut x = c.px(14.0);
-        let h = c.px(if above { 42.0 } else { 34.0 });
+        let h = c.px(if stacked { 42.0 } else { 34.0 });
         let show_head = if cmode >= 0 { cmode != 0 } else { names };
         if !heading.is_empty() && show_head {
             let (w, _) = draw::measure(&heading, Face::OBold, head_px);
@@ -134,8 +143,9 @@ pub(super) fn section_base_at(c: &Ctx, g: usize, items: &[usize], horizontal: bo
         let units: Vec<String> = items.iter().map(|&i| unit_of(&val(i))).collect();
         let shared = |n: usize| !units[n].is_empty() && units.iter().filter(|u| **u == units[n]).count() > 1;
         let small_px = c.px(9.5);
-        let (ny, nh) = (c.px(5.0), c.px(12.0));
-        let (vy, vh) = if above { (c.px(16.0), h - c.px(19.0)) } else { (0, h) };
+        // a small name over (or under) each figure
+        let (ny, nh) = if below { (h - c.px(16.0), c.px(12.0)) } else { (c.px(5.0), c.px(12.0)) };
+        let (vy, vh) = if above { (c.px(16.0), h - c.px(19.0)) } else if below { (c.px(3.0), h - c.px(19.0)) } else { (0, h) };
         for (n, &i) in items.iter().enumerate() {
             if n > 0 {
                 x += c.px(12.0);
@@ -143,19 +153,27 @@ pub(super) fn section_base_at(c: &Ctx, g: usize, items: &[usize], horizontal: bo
             let big = key(i) == "fps";
             let px = if big { c.px(20.0 * st.fps_size as f64 / 100.0) } else { c.px(14.0) };
             let nm: Option<String> = match cmode {
+                // the Glass pill: the frame figures have no heading to go by,
+                // so each is named (FPS stays big and plain)
+                // (and the FPS says FPS before it, as every other style does)
+                -1 if frame && names => compact_name(key(i)).map(|v| v.to_string()).or_else(|| Some(if big { "FPS".to_string() } else { tiny_name(i) })),
                 -1 => compact_name(key(i)).map(|v| v.to_string()),
                 0 => None,
                 1 => compact_name(key(i)).map(|v| v.to_string()).or_else(|| (shared(n) && !big).then(|| tiny_name(i))),
                 _ => Some(if big { "FPS".to_string() } else { tiny_name(i) }),
             };
             let w = slot_w(i, &val(i), Face::OMono, px, st);
-            if above && !big {
-                // a small name over the figure
+            if stacked && !big {
+                // a small name over (or under) the figure
                 let nm = nm.unwrap_or_default();
                 let nw = draw::measure(&nm, Face::OBold, small_px).0 + c.px(2.0);
                 let cw = nw.max(w);
                 ops.push(text_op(x, ny, nw, nh, &nm, Face::OBold, small_px, HEAD, LEFT));
                 ops.push(text_op(x, vy, w, vh, &val(i), Face::OMono, px, col(i), LEFT));
+                if METER_NOW.with(|v| v.get()) {
+                    let by = if below { vy + vh - c.px(1.0) } else { h - c.px(5.0) };
+                    meter_ops(&mut ops, key(i), s, x, by, w, c.px(2.0).max(1), col(i));
+                }
                 x += cw;
             } else {
                 if let Some(nm) = nm.as_ref() {
@@ -167,6 +185,10 @@ pub(super) fn section_base_at(c: &Ctx, g: usize, items: &[usize], horizontal: bo
                 // the figure straight after its name; the room kept for longer
                 // figures goes after it, not between the name and the figure
                 ops.push(text_op(x, 0, w, h, &val(i), Face::OMono, px, col(i), LEFT));
+                // Meter: its bar along the bottom of the figure
+                if METER_NOW.with(|v| v.get()) {
+                    meter_ops(&mut ops, key(i), s, x, h - c.px(6.0), w, c.px(2.0).max(1), col(i));
+                }
                 x += w;
             }
             // with frame generation and REAL ticked: the game's own frame rate,
@@ -183,7 +205,7 @@ pub(super) fn section_base_at(c: &Ctx, g: usize, items: &[usize], horizontal: bo
                     x += c.px(12.0);
                     let rpx = c.px(14.0);
                     let rw = draw::measure(&digit_shape(rv), Face::OMono, rpx).0;
-                    if above {
+                    if stacked {
                         let nw = draw::measure("REAL", Face::OBold, small_px).0;
                         ops.push(text_op(x, ny, nw, nh, "REAL", Face::OBold, small_px, HEAD, LEFT));
                         ops.push(text_op(x, vy, rw, vh, rv, Face::OMono, rpx, 0x4FC3F7, LEFT));
@@ -213,8 +235,9 @@ pub(super) fn section_base_at(c: &Ctx, g: usize, items: &[usize], horizontal: bo
         // the slim line: names as the Look tab says
         let cmode = if COMPACT_NOW.with(|v| v.get()) { st.cnames } else { -1 };
         let above = cmode == 2;
+        let below = cmode == 4;
         let line_h = if frame && has_fps { c.px(40.0 * (st.fps_size as f64 / 100.0).max(1.0)) } else { c.px(28.0) };
-        let line_h = if above { line_h.max(c.px(38.0)) } else { line_h };
+        let line_h = if above || below { line_h.max(c.px(38.0)) } else { line_h };
         let units: Vec<String> = items.iter().map(|&i| unit_of(&val(i))).collect();
         let shared = |n: usize| !units[n].is_empty() && units.iter().filter(|u| **u == units[n]).count() > 1;
         let mut x = pad + c.px(4.0);
@@ -232,14 +255,15 @@ pub(super) fn section_base_at(c: &Ctx, g: usize, items: &[usize], horizontal: bo
                 -1 => names,
                 0 => false,
                 1 => compact_name(key(i)).is_some() || (shared(n) && !big),
-                2 => big,
+                2 | 4 => big,
                 _ => true,
             };
-            // above: a small name over the figure (its column as wide as the wider)
-            let top_name = (above && !big).then(|| tiny_name(i));
+            // above or below: a small name over or under the figure (its column as wide as the wider)
+            let top_name = ((above || below) && !big).then(|| tiny_name(i));
             let top_w = top_name.as_ref().map_or(0, |t| draw::measure(t, Face::OBold, c.px(9.5)).0);
             if let Some(t) = top_name.as_ref() {
-                ops.push(text_op(x, pad + c.px(1.0), top_w, c.px(11.0), t, Face::OBold, c.px(9.5), HEAD, LEFT));
+                let ty = if below { pad + line_h - c.px(12.0) } else { pad + c.px(1.0) };
+                ops.push(text_op(x, ty, top_w, c.px(11.0), t, Face::OBold, c.px(9.5), HEAD, LEFT));
             }
             let x_col = x;
             if shadow_names {
@@ -252,7 +276,8 @@ pub(super) fn section_base_at(c: &Ctx, g: usize, items: &[usize], horizontal: bo
                     let px = if big { ((big_px as f64) * st.fps_size as f64 / 100.0) as i32 } else { val_px };
                     let vw = slot_w(i, &val(i), Face::OMono, px, st);
                     if top_name.is_some() {
-                        ops.push(text_op(x, pad + c.px(12.0), vw.max(top_w), line_h - c.px(12.0), &val(i), Face::OMono, px, col(i), LEFT));
+                        let vy = if below { pad } else { pad + c.px(12.0) };
+                        ops.push(text_op(x, vy, vw.max(top_w), line_h - c.px(12.0), &val(i), Face::OMono, px, col(i), LEFT));
                         x += vw.max(top_w);
                     } else {
                         // straight after its name (room for longer figures after it)
@@ -545,8 +570,9 @@ pub(super) fn section_base_at(c: &Ctx, g: usize, items: &[usize], horizontal: bo
         };
         {
             {
-                // B list / F no panel
-                let lh = c.px(22.0);
+                // B list / F no panel (Meter: a little taller, for its bar)
+                let meter = METER_NOW.with(|v| v.get()) && i != usize::MAX && meter_frac(key(i), s).is_some();
+                let lh = c.px(if meter { 26.0 } else { 22.0 });
                 let vw = if i == usize::MAX { draw::measure("000", Face::OMono, val_px).0 } else { slot_w(i, &v, Face::OMono, val_px, st) };
                 let mut lw = 0;
                 if names {
@@ -555,7 +581,11 @@ pub(super) fn section_base_at(c: &Ctx, g: usize, items: &[usize], horizontal: bo
                 }
                 w = w.max(inner_x + lw + c.px(18.0) + vw + pad);
                 let row_w = inner_w(w);
-                ops.push(text_op(inner_x + row_w - vw, y, vw, lh, &v, Face::OMono, val_px, cl, RIGHT));
+                ops.push(text_op(inner_x + row_w - vw, y, vw, c.px(22.0), &v, Face::OMono, val_px, cl, RIGHT));
+                if meter {
+                    // the bar runs the row's width, under its name and figure
+                    meter_ops(&mut ops, key(i), s, inner_x, y + c.px(21.0), row_w, c.px(2.0).max(1), cl);
+                }
                 y += lh;
             }
         }
@@ -604,7 +634,22 @@ pub(super) fn section_base_at(c: &Ctx, g: usize, items: &[usize], horizontal: bo
 }
 
 
+/// In the vertical panel the frame time graph's part is drawn at 80% of the
+/// overlay's size: its height, text and room shrink together (the panel still
+/// gives it the full width, so it lines up). Horizontal stays as it is.
+pub(super) const FTG_SCALE: f64 = 0.8;
+
 pub(super) fn ftg_block(c: &Ctx, inner_w: Option<i32>) -> Block {
+    let (style, g) = ftg_style(c.st);
+    let compact = compact_of(c.st, g) || style == 0;
+    if compact || !c.st.combined_now() {
+        return ftg_block_at(c, inner_w);
+    }
+    let c2 = Ctx { k: c.k * FTG_SCALE, st: c.st, s: c.s, graph: c.graph, hist: c.hist };
+    ftg_block_at(&c2, inner_w)
+}
+
+fn ftg_block_at(c: &Ctx, inner_w: Option<i32>) -> Block {
     FIG_G.with(|v| v.set(101));
     let st = c.st;
     let (style, g) = ftg_style(st);
@@ -619,6 +664,8 @@ pub(super) fn ftg_block(c: &Ctx, inner_w: Option<i32>) -> Block {
             _ => 1,
         },
     };
+    let names_on = st.names;
+    let ft_under = false;
     // Glass pill's graph is a glass pill too; Mini cards' graph is one of
     // its tiles (no panel; the tile is drawn below)
     let panel = if style == 0 { 2 } else { panel };
@@ -633,7 +680,7 @@ pub(super) fn ftg_block(c: &Ctx, inner_w: Option<i32>) -> Block {
     // (never so short the graph can't be read)
     let want = FTG_H.with(|v| v.get());
     // the slim line with names above is a little taller: the graph matches it
-    let tall = compact && style != 0 && st.cnames == 2;
+    let tall = compact && style != 0 && (st.cnames == 2 || st.cnames == 4);
     let h = if compact { c.px(if tall { 34.0 } else { 26.0 }) } else if want > 0 { (want - 2 * pad_y).max(c.px(56.0)) } else { c.px(84.0) };
     let mut ops = Vec::new();
     // the still part: the name (when names show) and the graph's box, in the
@@ -660,7 +707,7 @@ pub(super) fn ftg_block(c: &Ctx, inner_w: Option<i32>) -> Block {
         let fpx = c.px(11.5);
         let gap = c.px(8.0);
         let rgb = ft_rgb(st);
-        t0 = if st.names { c.px(24.0) } else { 0 };
+        t0 = if names_on { c.px(24.0) } else { 0 };
         if let Some(t) = &left {
             let lw = held_w(9001, draw::measure(t, Face::OMono, fpx).0);
             figs.push(text_op(t0, 0, lw + c.px(2.0), h, t, Face::OMono, fpx, rgb, LEFT));
@@ -698,9 +745,11 @@ pub(super) fn ftg_block(c: &Ctx, inner_w: Option<i32>) -> Block {
     }
     // the graph has no box: only its line (and a faint dotted guide) shows
     let (tx, tw) = if compact { (t0, t1 - t0) } else { (0, w - c.px(TALL_SCALE)) };
-    if st.names {
+    if names_on {
         if compact {
             ops.push(text_op(0, 0, c.px(24.0), h, "FT", Face::OBold, c.px(10.5), HEAD, LEFT));
+        } else if ft_under {
+            ops.push(text_op(0, h + c.px(2.0), c.px(40.0), c.px(14.0), "FT", Face::OBold, c.px(11.0), HEAD, LEFT));
         } else {
             ops.push(text_op(0, 0, c.px(40.0), c.px(18.0), "FT", Face::OBold, c.px(11.0), HEAD, LEFT));
         }
@@ -716,5 +765,6 @@ pub(super) fn ftg_block(c: &Ctx, inner_w: Option<i32>) -> Block {
     }
     shift_ops(&mut ops, pad_x, pad_y);
     let edge = if panel == 1 { st.accent() } else { 0 };
-    Block { w: w + 2 * pad_x, h: h + 2 * pad_y, ops, panel, edge, lvl: 0, aux: (0, 0) }
+    let extra = if ft_under { c.px(16.0) } else { 0 };
+    Block { w: w + 2 * pad_x, h: h + 2 * pad_y + extra, ops, panel, edge, lvl: 0, aux: (0, 0) }
 }

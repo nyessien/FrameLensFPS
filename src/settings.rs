@@ -104,7 +104,7 @@ pub fn metric(key: &str) -> usize {
 }
 
 /// The overlay styles: A glass pill, B list, C rings, D bars, E graph, F no panel.
-pub const STYLES: [&str; 44] = ["Glass pill", "List", "Rings", "Bars", "Graph", "No panel",
+pub const STYLES: [&str; 49] = ["Glass pill", "List", "Rings", "Bars", "Graph", "No panel",
                                 "Retro LCD", "Light", "Underline",
                                 "Sci-fi", "Horror", "Cartoon", "Arcade", "Military",
                                 "Glass compact", "Glass bubble", "Starship", "Galaxy",
@@ -113,7 +113,8 @@ pub const STYLES: [&str; 44] = ["Glass pill", "List", "Rings", "Bars", "Graph", 
                                 "Slate card", "Accent line", "Moonbase", "Comic", "Rally", "Night endurance",
                                 "Lens", "Stained glass", "Rain",
                                 "Forgeplate", "Kente", "Adire", "B\u{f2}g\u{f2}lan",
-                                "Duotone", "Hero", "Tabs", "Mono"];
+                                "Duotone", "Hero", "Tabs", "Mono", "Columns", "Paper",
+                                "Meter", "Big type", "Cards"];
 
 /// Removed styles keep their numbers, so saved numbers keep meaning the same
 /// styles; a removed one is swapped for its nearest kept style.
@@ -139,13 +140,15 @@ pub fn replace_gone(style: i32) -> i32 {
         15 | 33 | 34 => 0, // Glass bubble, Lens and Stained glass become Glass pill
         36..=39 => 1,     // Forgeplate and the textiles become List
         40..=42 => 1,     // Duotone, Hero and Tabs (1.0.4 tests) become List
+        44 => 1,          // Columns (1.0.5 tests) becomes List
+        47 => 1,          // Big type (1.0.5 tests) becomes List
         v => v,
     }
 }
 
 /// The Look tab's groups of styles, in the order their tiles show.
 pub const STYLE_GROUPS: [(&str, &[i32]); 4] = [
-    ("CLEAN", &[1, 5, 28, 43]),
+    ("CLEAN", &[1, 28, 43, 45, 46]),
     ("GLASS", &[0, 35]),
     ("SPACE", &[9, 16, 17]),
     ("FUN", &[6, 13, 30, 20, 31]),
@@ -175,7 +178,7 @@ pub fn style_letter(style: i32) -> String {
 /// The styles that go into one slim line across the top (all but Glass pill,
 /// which is a slim pill of its own).
 pub fn compactable(style: i32) -> bool {
-    matches!(style, 1 | 5..=13 | 15 | 16 | 17 | 19 | 20 | 21 | 26..=43)
+    matches!(style, 1 | 5..=13 | 15 | 16 | 17 | 19 | 20 | 21 | 26..=48)
 }
 
 /// Style numbers saved before 1.31, when Drama (12) and Medieval (13) were
@@ -265,6 +268,12 @@ pub struct Settings {
     /// group of the style in use)
     pub style_group: i32,   // animation error: the average over the last second
     pub ftg_on: bool,   // the frame time graph, its own panel
+    pub ft_view: i32,   // the panel shows: 0 the line, 2 the detailed line, 1 the pacing score
+    pub ft_cap: i32,    // the graph's top in ms: 0 fits the frames, else 20, 33, 50 or 100
+    pub gs_style: i32,    // the Game settings part's style when mixing by section (-1: the one style)
+    pub sep_panels: bool, // the vertical panel as one card per section (SECTIONS: SEPARATE)
+    pub low_span: u32,  // Average FPS and the lows: 0 the whole session, else the last so many seconds (rolling)
+    pub low_avg: bool,  // the lows as the average of the slowest frames (AVG), else the percentile (PCTL)
     pub outline: bool,  // No panel: a thin dark outline round the text, not a soft shadow
     pub ftg_slot: i32,  // where its panel sits: 0 first, then after Frame, GPU, CPU, System, Cooling, SSD
     pub fg_tag: bool,       // the FG 3× tag beside the FPS
@@ -293,7 +302,7 @@ pub struct Settings {
     pub mix: bool,          // a style per section (else one style for all)
     pub style_all: i32,     // 0..5
     pub style_sec: [i32; 6],
-    pub background: i32,    // 0 glass (blurred), 1 clear glass, 2 solid
+    pub background: i32,    // 0 glass (blurred), 1 clear glass, 2 solid, 3 none (styles that read without a panel)
     pub tint: i32,          // percent
     pub hud_colours: bool,  // numbers in HUD lime (else each sensor's colour)
     pub scale: i32,         // percent, 60 to 250
@@ -353,6 +362,10 @@ pub struct Settings {
     pub dash: bool,           // the dashboard (a big view for a second screen)
     pub online_look: bool,
     pub read_settings: bool,  // read games' settings files (beta)
+    pub games_grid: bool,     // Games tab: picture cards (else the list)
+    pub games_sort: i32,      // Games tab: 0 last played, 1 most played, 2 A to Z
+    pub games_filter: i32,    // Games tab: 0 all, 1 played, 2 with a profile
+    pub games_feat: i32,      // Games tab: 0 any feature, 1 DLSS, 2 FSR, 3 XeSS, 4 frame generation
     pub nv_vsync: bool,       // read NVIDIA Control Panel's V-Sync choice (read only)
     pub update_check: bool,   // look for a newer FrameLens once a day
     pub update_skip: String,  // a version the user said LATER to    // look up missing pictures and requirements online (Epic, Xbox, GOG games)
@@ -463,12 +476,12 @@ impl Default for Settings {
             && (m.key != "battery" || crate::sensors::has_battery())).collect();
         let limits = ALERTS.iter().map(|a| Limit { on: a.on, warn: a.warn, crit: a.crit }).collect();
         Settings {
-            on, ft_number: true, lat_from: 0, cb_safe: false, anim_real: true, anim_avg: false, style_group: -1, ftg_on: true, outline: false, ftg_slot: 1, stutter_mode: 2, stutter_sens: 1, stutter_flash: 0, stutter_sound: false, stutter_why: true, cpu_threads: false, thr_panel: false, thr_spot: 3, thr_across: false, game_art: 2, bench_len: 60, bench_view: 0, bench_metric: -1, fg_tag: true, real_fps: true, edge_lines: 0, horizontal: false, names: true, compact: false, cnames: 2, fg_added: false, lat_tag: false, mix: true,
+            on, ft_number: true, lat_from: 0, cb_safe: false, anim_real: true, anim_avg: false, style_group: -1, ftg_on: true, ft_view: 0, ft_cap: 33, gs_style: -1, sep_panels: false, low_span: 0, low_avg: false, outline: false, ftg_slot: 1, stutter_mode: 2, stutter_sens: 1, stutter_flash: 0, stutter_sound: false, stutter_why: true, cpu_threads: false, thr_panel: false, thr_spot: 3, thr_across: false, game_art: 2, bench_len: 60, bench_view: 0, bench_metric: -1, fg_tag: true, real_fps: true, edge_lines: 0, horizontal: false, names: true, compact: false, cnames: 2, fg_added: false, lat_tag: false, mix: true,
             style_all: 1, style_sec: [4, 3, 2, 1, 1, 1], background: 0, tint: 55, hud_colours: false, scale: 130,
             game_name: true, hw_names: 1, place: 0, patch_notes: true, split: false, split_at: [1, 0, 0, 2, 2, 5], sec_order: [0, 1, 2, 3, 4, 5], gs_slot: 7, place_fine: true, gap: 20, nudge_x: 0, nudge_y: 0, only_in_game: false,
             game_mode: 0, quiet_alerts: 2, quiet_drops: true, quiet_hold: true, desk_mode: 0, strip_parts: 7,
             desk_summary: false, summary_secs: 60, summary_skip: true, peek_key: (0x0002 | 0x0001, 0x51), reset_key: (0, 0), gs_on: [false; 7], gs_show: true, gs_spot: 6, gs_res: 2, gs_keys: [(0, 0); 4], units_sup: false, temp_f: false, font_figures: false,
-            clk_why: true, ping_to: 0, ping_online: true, vrr_tip: true, credit_mark: true, hide_na: true, win_size: 1, hist_keep: 0, pace_on: false, pace_mins: 2, pace_spot: 6, pace_size: 1, vrr_min: 0, dash: true, set_log: false, set_seen: false, online_look: true, read_settings: true, nv_vsync: true, update_check: true, update_skip: String::new(),
+            clk_why: true, ping_to: 0, ping_online: true, vrr_tip: true, credit_mark: true, hide_na: true, win_size: 1, hist_keep: 0, pace_on: false, pace_mins: 2, pace_spot: 6, pace_size: 1, vrr_min: 0, dash: true, set_log: false, set_seen: false, online_look: true, read_settings: true, games_grid: true, games_sort: 0, games_filter: 0, games_feat: 0, nv_vsync: true, update_check: true, update_skip: String::new(),
             dash_on: METRICS.iter().map(|m| matches!(m.key, "fps" | "ft" | "low1" | "lat" | "gpu" | "gpu_t" | "gpu_hot" | "vram" | "gpu_pwr"
                 | "cpu" | "cpu_t" | "cpu_pwr" | "ram" | "sys_pwr" | "ping")).collect(),
             dash_col: vec![0; METRICS.len()], dash_oled_ok: false, pc_idle_w: 0, pc_idle_cg: 0.0, stock: [0; 6], tune_tag: false, tile_order: Vec::new(), moved_tile: false,
@@ -494,6 +507,11 @@ impl Settings {
     /// The style a section uses.
     pub fn style_of(&self, group: usize) -> i32 {
         if self.mix && !self.combined_now() { self.style_sec[group.min(5)] } else { self.style_all }
+    }
+
+    /// The Game settings part's style: its own when mixing by section (horizontal), else the one style.
+    pub fn gs_style_now(&self) -> i32 {
+        if self.mix && !self.combined_now() && self.gs_style >= 0 { self.gs_style } else { self.style_all }
     }
 
     /// The vertical layout is always one combined panel, in one style.
@@ -539,6 +557,12 @@ impl Settings {
                 "fg_tag" => s.fg_tag = b,
                 "game_art" => s.game_art = n.unwrap_or(2).clamp(0, 2),
                 "stutter_mode" => s.stutter_mode = n.unwrap_or(2).clamp(0, 2),
+                "ft_mode" => s.ft_view = n.filter(|v| (0..=2).contains(v)).unwrap_or(0),
+                "ft_cap" => s.ft_cap = n.filter(|v| [0, 20, 33, 50, 100].contains(v)).unwrap_or(33),
+                "low_avg" => s.low_avg = b,
+                "sep_panels" => s.sep_panels = b,
+                "gs_style" => s.gs_style = n.unwrap_or(-1).clamp(-1, STYLES.len() as i32 - 1),
+                "low_span" => s.low_span = n.map(|v| v as u32).filter(|v| crate::frames::SPANS.contains(v)).unwrap_or(0),
                 "stutter_sens" => s.stutter_sens = n.unwrap_or(1).clamp(0, 2),
                 "stutter_flash" => s.stutter_flash = n.unwrap_or(0).clamp(0, 2),
                 "stutter_sound" => s.stutter_sound = b,
@@ -552,7 +576,7 @@ impl Settings {
                 "horizontal" => s.horizontal = b,
                 "names" => s.names = b,
                 "compact" => s.compact = b,
-                "cnames" => s.cnames = n.unwrap_or(2).clamp(0, 3),
+                "cnames" => s.cnames = n.unwrap_or(2).clamp(0, 4),
                 "fg_added" => s.fg_added = b,
                 "lat_tag" => s.lat_tag = b,
                 "mix" => s.mix = b,
@@ -563,7 +587,7 @@ impl Settings {
                     }
                 }
                 "style_ver" => style_ver = n.unwrap_or(1),
-                "background" => s.background = n.unwrap_or(0).clamp(0, 2),
+                "background" => s.background = n.unwrap_or(0).clamp(0, 3),
                 "tint" => s.tint = n.unwrap_or(55).clamp(0, 100),
                 "hud_colours" => s.hud_colours = b,
                 "scale" => s.scale = n.unwrap_or(100).clamp(60, 250),
@@ -624,6 +648,10 @@ impl Settings {
                 "set_log" => s.set_log = b,
                 "online_look" => s.online_look = b,
                 "read_settings" => s.read_settings = b,
+                "games_grid" => s.games_grid = b,
+                "games_sort" => s.games_sort = n.filter(|v| (0..=2).contains(v)).unwrap_or(0),
+                "games_filter" => s.games_filter = n.filter(|v| (0..=2).contains(v)).unwrap_or(0),
+                "games_feat" => s.games_feat = n.filter(|v| (0..=4).contains(v)).unwrap_or(0),
                 "nv_vsync" => s.nv_vsync = b,
                 "update_check" => s.update_check = b,
                 "set_seen" => s.set_seen = b,
@@ -795,6 +823,19 @@ impl Settings {
         };
         s.style_all = fix(s.style_all);
         s.style_sec = s.style_sec.map(fix);
+        if s.gs_style >= 0 { s.gs_style = fix(s.gs_style); }
+        // No panel (removed in 1.0.5) is List with BACKGROUND NONE
+        if s.style_all == 5 || (s.mix && s.style_sec.contains(&5)) {
+            s.background = 3;
+        }
+        s.style_all = if s.style_all == 5 { 1 } else { s.style_all };
+        // Cards (1.0.5 tests) is List with SECTIONS: SEPARATE
+        if s.style_all == 48 || (s.mix && s.style_sec.contains(&48)) {
+            s.sep_panels = true;
+        }
+        s.style_all = if s.style_all == 48 { 1 } else { s.style_all };
+        s.style_sec = s.style_sec.map(|v| if v == 48 { 1 } else { v });
+        s.style_sec = s.style_sec.map(|v| if v == 5 { 1 } else { v });
         // before 1.74 "Only while a game is running" decided the desktop
         if !desk_seen {
             s.desk_mode = if s.only_in_game { 2 } else { 0 };
@@ -841,6 +882,12 @@ impl Settings {
         put("fg_tag", (if self.fg_tag { "1" } else { "0" }).to_string());
         put("game_art", self.game_art.to_string());
         put("stutter_mode", self.stutter_mode.to_string());
+        put("ft_mode", self.ft_view.to_string());
+        put("ft_cap", self.ft_cap.to_string());
+        put("low_avg", if self.low_avg { "1" } else { "0" }.to_string());
+        put("low_span", self.low_span.to_string());
+        put("sep_panels", if self.sep_panels { "1" } else { "0" }.to_string());
+        put("gs_style", self.gs_style.to_string());
         put("stutter_sens", self.stutter_sens.to_string());
         put("stutter_flash", self.stutter_flash.to_string());
         put("stutter_sound", (if self.stutter_sound { "1" } else { "0" }).to_string());
@@ -906,6 +953,10 @@ impl Settings {
         put("set_log", b(self.set_log).into());
         put("online_look", b(self.online_look).into());
         put("read_settings", b(self.read_settings).into());
+        put("games_grid", b(self.games_grid).into());
+        put("games_sort", self.games_sort.to_string());
+        put("games_filter", self.games_filter.to_string());
+        put("games_feat", self.games_feat.to_string());
         put("nv_vsync", b(self.nv_vsync).into());
         put("update_check", b(self.update_check).into());
         put("update_skip", self.update_skip.clone());
@@ -1038,6 +1089,8 @@ pub fn get() -> Settings {
     // for code that mustn't wait on the settings (the frames side)
     crate::upmode::READ_ON.store(s.read_settings, std::sync::atomic::Ordering::Relaxed);
     crate::nvdrs::NV_ON.store(s.nv_vsync, std::sync::atomic::Ordering::Relaxed);
+    crate::frames::LOW_AVG.store(s.low_avg, std::sync::atomic::Ordering::Relaxed);
+    crate::frames::SPAN.store(s.low_span, std::sync::atomic::Ordering::Relaxed);
     // a reading that's switched off takes what hangs off it with it (what was
     // ticked under it is kept, and comes back when it's switched on again)
     for i in 0..METRICS.len() {
@@ -1315,6 +1368,12 @@ pub fn apply(dst: &mut Settings, src: &Settings, controls: u32) {
     }
     if controls & 32 != 0 {
         dst.ftg_on = src.ftg_on;
+        dst.ft_view = src.ft_view;
+        dst.ft_cap = src.ft_cap;
+        dst.low_avg = src.low_avg;
+        dst.low_span = src.low_span;
+        dst.sep_panels = src.sep_panels;
+        dst.gs_style = src.gs_style;
         dst.outline = src.outline;
         dst.ftg_slot = src.ftg_slot;
     }

@@ -6,7 +6,7 @@
 Target amd64-unicode
 !define APPNAME "FrameLens FPS"
 !ifndef VERSION
-  !define VERSION "1.0.5"
+  !define VERSION "1.0.6"
 !endif
 ; the release folder to package: makensis -DSRC="path\to\FrameLens FPS" FrameLensFPS.nsi
 !ifndef SRC

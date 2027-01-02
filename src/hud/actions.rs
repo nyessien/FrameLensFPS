@@ -30,13 +30,22 @@ pub(super) fn run_act_on(act: Act) {
         }
         Act::GameOpen(k) => {
             *GAME_OPEN.lock().unwrap() = Some(k);
-            UI.with(|u| u.borrow_mut().scroll[7] = 0.0);
+            // the list's place, for coming back to it
+            UI.with(|u| {
+                let mut u = u.borrow_mut();
+                super::GAMES_LIST_SCROLL.with(|c| c.set(u.scroll[7]));
+                u.scroll[7] = 0.0;
+            });
         }
         Act::HwSeen => crate::hwchange::mark_seen(),
         Act::GameBack => {
             *GAME_OPEN.lock().unwrap() = None;
-            UI.with(|u| u.borrow_mut().scroll[7] = 0.0);
+            UI.with(|u| u.borrow_mut().scroll[7] = super::GAMES_LIST_SCROLL.with(|c| c.get()));
         }
+        Act::GamesGrid(on) => settings::update(|s| s.games_grid = on),
+        Act::GamesSort => settings::update(|s| s.games_sort = (s.games_sort + 1) % 3),
+        Act::GamesFilter(v) => settings::update(|s| s.games_filter = v),
+        Act::GamesFeat => settings::update(|s| s.games_feat = (s.games_feat + 1) % 5),
         Act::GameMake(k) => {
             // set it up on the Sensors tab, with this game ticked in Apply to game
             UI.with(|u| u.borrow_mut().tab = 0);
@@ -169,10 +178,23 @@ pub(super) fn run_act_on(act: Act) {
             s.mix = false;
         }),
         Act::StyleSec(g, v) => settings::update(|s| {
-            s.style_sec[g] = v;
+            // (6 is the Game settings part)
+            if g == 6 { s.gs_style = v; } else { s.style_sec[g] = v; }
             s.mix = true;
+            *DROP_OPEN.lock().unwrap() = None;
         }),
-        Act::Bg(v) => settings::update(|s| s.background = v),
+        Act::Bg(v) => settings::update(|s| {
+            // NONE clicked again: back to what it was before (glass if nothing)
+            static BEFORE: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+            if v == 3 && s.background == 3 {
+                s.background = BEFORE.load(std::sync::atomic::Ordering::Relaxed).clamp(0, 2);
+            } else {
+                if v == 3 && s.background != 3 {
+                    BEFORE.store(s.background, std::sync::atomic::Ordering::Relaxed);
+                }
+                s.background = v;
+            }
+        }),
         Act::Hud(b) => settings::update(|s| s.hud_colours = b),
         Act::GameName(b) => settings::update(|s| s.game_name = b),
         Act::HwNames(v) => settings::update(|s| s.hw_names = v),
@@ -237,7 +259,14 @@ pub(super) fn run_act_on(act: Act) {
         Act::StripPart(b) => settings::update(|s| s.strip_parts ^= b),
         Act::DeskSummary => settings::update(|s| s.desk_summary = !s.desk_summary),
         Act::SummarySkip => settings::update(|s| s.summary_skip = !s.summary_skip),
+        Act::SepPanels(b) => settings::update(|s| s.sep_panels = b),
+        Act::LowSpan(v) => {
+            settings::update(|s| s.low_span = v);
+            *DROP_OPEN.lock().unwrap() = None;
+            crate::overlay::refresh(true);
+        }
         Act::ResetFigures => {
+            *DROP_OPEN.lock().unwrap() = None;
             crate::frames::reset_figures();
             crate::overlay::refresh(true);
         }
@@ -305,8 +334,32 @@ pub(super) fn run_act_on(act: Act) {
         Act::Accent(i) => settings::update(|s| s.accent = i),
         Act::Font(i) => settings::update(|s| s.font = i),
         Act::FpsPos(i) => settings::update(|s| s.fps_pos = i),
-        Act::FtgOn => settings::update(|s| s.ftg_on = !s.ftg_on),
+        // GRAPH and VIEW take turns in the same panel: GRAPH puts the line
+        // back (or hides it when it's showing); VIEW steps through the pacing
+        // score, then off
+        Act::FtgOn => settings::update(|s| {
+            if s.ftg_on && s.ft_view == 0 {
+                s.ftg_on = false;
+            } else {
+                s.ftg_on = true;
+                s.ft_view = 0;
+            }
+        }),
+        Act::LowAvg(on) => settings::update(|s| s.low_avg = on),
+        // VIEW: the graph, DETAIL, the pacing score, then off
+        Act::FtView => settings::update(|s| {
+            if s.ftg_on && s.ft_view == 0 {
+                s.ft_view = 2;
+            } else if !s.ftg_on || s.ft_view == 2 {
+                s.ftg_on = true;
+                s.ft_view = 1;
+            } else {
+                s.ft_view = 0;
+                s.ftg_on = false;
+            }
+        }),
 
+        Act::FtCap(v) => settings::update(|s| s.ft_cap = v),
         Act::ThrPanel => settings::update(|s| s.thr_panel = !s.thr_panel),
         Act::CardScroll(c, n) => {
             let mut f = CARD_FIRST.lock().unwrap();
@@ -746,6 +799,11 @@ pub(super) fn run_act_on(act: Act) {
             *CONFIRM.lock().unwrap() = None;
             settings::save_to_games(&list);
             crate::overlay::refresh(true);
+        }
+        Act::GamesScan => {
+            crate::games::refresh();
+            let _ = crate::games::list();
+            *super::GAMES_SCANNED.lock().unwrap() = Some(std::time::Instant::now());
         }
         Act::ProfRescan => {
             // the window redraws twice a second, so the result shows by itself

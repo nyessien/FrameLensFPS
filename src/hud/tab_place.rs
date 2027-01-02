@@ -638,9 +638,11 @@ pub(super) fn tab_place(p: &mut P, st: &Settings, ed: &Editing) {
             p.cv.fill_poly(&t, TEXT, 1.0);
             p.hit(bx, byy, 28.0, 28.0, Act::Nudge(dx, dy));
         }
-        if st.nudge_x != 0 || st.nudge_y != 0 {
-            p.button(nx + 340.0, by + 9.0, 70.0, 28.0, "RESET", false, 10.5, Act::Nudge(-st.nudge_x, -st.nudge_y));
+        if st.nudge_x == 0 && st.nudge_y == 0 {
+            p.off = Some("Nothing to reset: the overlay isn't nudged".into());
         }
+        p.button(nx + 340.0, by + 9.0, 70.0, 28.0, "RESET", false, 10.5, Act::Nudge(-st.nudge_x, -st.nudge_y));
+        p.off = None;
         by += 58.0;
     }
     if cur > 0 {
@@ -675,12 +677,17 @@ pub(super) fn tab_place(p: &mut P, st: &Settings, ed: &Editing) {
         p.hit(x, y, cwid, h, Act::Layout(i as u8));
     }
     let mut y = 248.0;
-    if st.split {
-        // Split: each section's own panel, down or across
-        p.text(rx, y, 120.0, 28.0, "EACH SECTION", Face::Semi, 11.0, MUTED, LEFT);
+    {
+        // Split: each section's own panel, down or across (always in place,
+        // greyed for the other layouts, so nothing under it moves)
+        if !st.split {
+            p.off = Some("Down or across is for SPLIT, where each section has its own panel".into());
+        }
+        p.text(rx, y, 120.0, 28.0, "EACH SECTION", Face::Semi, 11.0, if st.split { MUTED } else { FAINT }, LEFT);
         let hw = (rw - 120.0 - 6.0) / 2.0;
-        p.button(rx + 120.0, y, hw, 28.0, "DOWN", !st.horizontal, 11.0, Act::Horizontal(false));
-        p.button(rx + 126.0 + hw, y, hw, 28.0, "ACROSS", st.horizontal, 11.0, Act::Horizontal(true));
+        p.button(rx + 120.0, y, hw, 28.0, "DOWN", st.split && !st.horizontal, 11.0, Act::Horizontal(false));
+        p.button(rx + 126.0 + hw, y, hw, 28.0, "ACROSS", st.split && st.horizontal, 11.0, Act::Horizontal(true));
+        p.off = None;
         y += 40.0;
     }
 
@@ -690,9 +697,11 @@ pub(super) fn tab_place(p: &mut P, st: &Settings, ed: &Editing) {
            Face::Medium, 12.0, MUTED, LEFT);
     let list = sec_list(st);
     let changed = list != sec_list(&Settings::default());
-    if changed {
-        p.button(rx + rw - 64.0, y - 4.0, 64.0, 22.0, "RESET", false, 10.0, Act::ResetSecOrder);
+    if !changed {
+        p.off = Some("The sections are already in their usual order".into());
     }
+    p.button(rx + rw - 64.0, y - 4.0, 64.0, 22.0, "RESET", false, 10.0, Act::ResetSecOrder);
+    p.off = None;
     y += 24.0;
     let rh = 30.0;
     let ftg_on = st.ftg_on && st.on[settings::metric("ft")];
@@ -749,12 +758,17 @@ pub(super) fn tab_place(p: &mut P, st: &Settings, ed: &Editing) {
     }
     y += list.len() as f64 * (rh + 4.0) + 8.0;
     // horizontal: where the FPS sits among the frame figures
-    if !st.combined_now() {
-        p.text(rx, y, 150.0, 28.0, "FPS BESIDE FIGURES", Face::Semi, 11.0, MUTED, LEFT);
+    {
+        let horiz = !st.combined_now();
+        if !horiz {
+            p.off = Some("Vertical keeps the FPS at the top of its part: this is for the horizontal line".into());
+        }
+        p.text(rx, y, 150.0, 28.0, "FPS BESIDE FIGURES", Face::Semi, 11.0, if horiz { MUTED } else { FAINT }, LEFT);
         let w3 = (rw - 150.0 - 12.0) / 3.0;
         for (i, l) in ["LEFT", "MIDDLE", "RIGHT"].iter().enumerate() {
             p.button(rx + 150.0 + i as f64 * (w3 + 6.0), y, w3, 28.0, l, st.fps_pos == i as i32, 11.0, Act::FpsPos(i as i32));
         }
+        p.off = None;
         y += 40.0;
     }
 
@@ -810,15 +824,16 @@ mod tests {
         s.ftg_slot = 3; // after CPU
         s.gs_slot = 7;
         let l = sec_list(&s);
-        assert_eq!(l, vec![Sec::G(0), Sec::G(1), Sec::G(2), Sec::Graph, Sec::G(3), Sec::G(4), Sec::G(5), Sec::Game]);
-        // Game settings dragged to after GPU, Cooling to first
+        // (Cooling, group 4, is part of System now and has no place of its own)
+        assert_eq!(l, vec![Sec::G(0), Sec::G(1), Sec::G(2), Sec::Graph, Sec::G(3), Sec::G(5), Sec::Game]);
+        // Game settings dragged to after GPU, SSD to first
         let mut l2 = l.clone();
-        let g = l2.remove(7);
+        let g = l2.remove(6);
         l2.insert(2, g);
         let c = l2.remove(6);
         l2.insert(0, c);
         apply_list(&mut s, &l2);
-        assert_eq!(s.sec_order, [4, 0, 1, 2, 3, 5]);
+        assert_eq!(s.sec_order[0], 5);
         assert_eq!(s.gs_slot, 2);
         assert_eq!(s.ftg_slot, 3);
         assert_eq!(sec_list(&s), l2);

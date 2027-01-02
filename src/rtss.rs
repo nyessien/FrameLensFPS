@@ -49,6 +49,21 @@ static RD: Mutex<Rd> = Mutex::new(Rd { shm: None, tried: None, pid: 0, last_fram
 
 /// The newest `n` frame times (ms, oldest first) RTSS has for the game `pid`.
 pub fn frame_times(pid: u32, n: usize) -> (Status, Vec<f32>) {
+    // testing only: made up frame times (FLFPS_DEMO_FT=1 even, 2 frame generation)
+    #[cfg(feature = "testhooks")]
+    if let Ok(k) = crate::testenv("FLFPS_DEMO_FT") {
+        let mut v = Vec::with_capacity(n);
+        let mut seed = 7u32;
+        for i in 0..n {
+            seed = seed.wrapping_mul(1103515245).wrapping_add(12345);
+            let r = (seed >> 16) as f32 / 65536.0;
+            let ms = if k == "2" || (k == "3" && i >= n / 2) { if i % 2 == 0 { 1.0 + r * 1.5 } else { 15.5 + r * 5.0 } }
+                     else if k == "3" { 15.0 + r * 1.2 } else { 8.4 + r * 1.2 };
+            v.push(match n - i { 40 => 34.0, 120 => 19.0, _ => ms });
+        }
+        let _ = pid;
+        return (Status::Ok, v);
+    }
     let mut rd = RD.lock().unwrap();
     // open the block (again) when needed, at most every two seconds
     let alive = rd.shm.as_ref().map_or(false, |m| m.u32(0) == SIGNATURE);

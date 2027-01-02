@@ -97,13 +97,37 @@ pub fn low_k(n: usize, pct: f64) -> usize {
     ((n as f64 * pct / 100.0).round() as usize).clamp(1, n.max(1))
 }
 
-// The 1% and 0.1% lows (1.0.3 on) are the average of the slowest 1% / 0.1%
-// of frames, as FPS: the same as FrameView and CapFrameX call "1% low"
-// (their P1, the percentile, was used before and reads a little higher).
+// The 1% and 0.1% lows, two ways (the LOWS box's PCTL / AVG switch):
+//  - PCTL (the default): the percentile, the frame only 1% / 0.1% of frames
+//    were slower than, as FPS (FrameLens 1.0.1's way, and PresentMon's)
+//  - AVG: the average of the slowest 1% / 0.1% of frames, as FPS (what
+//    FrameView and CapFrameX call "1% low"; FrameLens 1.0.3 to 1.0.5)
+// Benchmark and History save both, so the switch changes them all at once.
 
-/// The pct% low (FPS) of frame times sorted fastest first: the average of the
-/// slowest k of them.
+/// The method the live figures use: true AVG, false PCTL (set from settings).
+pub static LOW_AVG: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn low_avg() -> bool {
+    LOW_AVG.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// The pct% low (FPS) of frame times sorted fastest first, by the method picked.
 pub fn low_sorted(sorted: &[f32], pct: f64) -> f32 {
+    if low_avg() { low_sorted_avg(sorted, pct) } else { low_sorted_pctl(sorted, pct) }
+}
+
+/// The percentile: the k-th slowest frame, as FPS.
+pub fn low_sorted_pctl(sorted: &[f32], pct: f64) -> f32 {
+    if sorted.is_empty() {
+        return f32::NAN;
+    }
+    let k = low_k(sorted.len(), pct);
+    let ms = sorted[sorted.len() - k];
+    if ms > 0.0 { 1000.0 / ms } else { f32::NAN }
+}
+
+/// The average of the slowest k frames, as FPS.
+pub fn low_sorted_avg(sorted: &[f32], pct: f64) -> f32 {
     if sorted.is_empty() {
         return f32::NAN;
     }
@@ -140,6 +164,18 @@ impl Hist {
         self.bins[b.min(last)] += 1;
         self.frames += 1;
     }
+    /// Take one frame back out (a rolling span's oldest frame leaving it).
+    pub fn sub(&mut self, ms: f32) {
+        if !(ms.is_finite() && ms > 0.0) {
+            return;
+        }
+        let v = (ms as f64).clamp(HIST_MIN, HIST_MAX);
+        let b = (((v / HIST_MIN).ln() * HIST_STEP).round() as usize).min(self.bins.len() - 1);
+        if self.bins[b] > 0 && self.frames > 0 {
+            self.bins[b] -= 1;
+            self.frames -= 1;
+        }
+    }
     /// Add another count's frames to this one.
     pub fn merge(&mut self, o: &Hist) {
         for (a, b) in self.bins.iter_mut().zip(&o.bins) {
@@ -147,8 +183,28 @@ impl Hist {
         }
         self.frames += o.frames;
     }
-    /// The pct% low (FPS), once there are at least `min` frames.
+    /// The pct% low (FPS) by the method picked, once there are at least `min` frames.
     pub fn low(&self, pct: f64, min: u64) -> Option<f64> {
+        if low_avg() { self.low_mean(pct, min) } else { self.low_pctl(pct, min) }
+    }
+    /// The percentile: the step the k-th slowest frame falls in, as FPS.
+    pub fn low_pctl(&self, pct: f64, min: u64) -> Option<f64> {
+        if self.frames < min.max(1) {
+            return None;
+        }
+        let want = low_k(self.frames as usize, pct) as u64;
+        let mut n = 0u64;
+        for b in (0..self.bins.len()).rev() {
+            n += self.bins[b] as u64;
+            if n >= want {
+                let ms = HIST_MIN * (b as f64 / HIST_STEP).exp();
+                return (ms > 0.0).then(|| 1000.0 / ms);
+            }
+        }
+        None
+    }
+    /// The average of the slowest k frames, as FPS.
+    pub fn low_mean(&self, pct: f64, min: u64) -> Option<f64> {
         if self.frames < min.max(1) {
             return None;
         }
@@ -189,6 +245,106 @@ struct View {
     at: i64,  // when (Unix seconds)
 }
 
+/// How far back Average FPS and the lows reach: 0 the whole session (or
+/// since RESET FIGURES), else the last so many seconds, rolling.
+pub static SPAN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+/// The spans offered, seconds (0: the whole session).
+pub const SPANS: [u32; 6] = [0, 30, 60, 120, 300, 900];
+/// The longest span: how much is kept so a new pick shows straight away.
+const SPAN_KEEP: f64 = 900.0;
+
+pub fn span() -> u32 {
+    SPAN.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// The last 15 minutes of shown frames (our clock in seconds, frame times in
+/// ms), and a running count
+/// of the ones inside the span picked, so the figures roll without sorting.
+/// Nothing older than RESET FIGURES counts.
+struct Roll {
+    buf: VecDeque<(f64, f32)>,
+    wn: usize,      // the newest wn frames of buf are inside the span
+    total: f64,     // their total ms
+    hist: Hist,
+    span: u32,      // the span they were counted for
+    since: f64,     // RESET FIGURES (our clock), 0: never
+}
+
+impl Roll {
+    fn new() -> Roll {
+        Roll { buf: VecDeque::new(), wn: 0, total: 0.0, hist: Hist::new(), span: 0, since: 0.0 }
+    }
+    fn cutoff(&self, now: f64) -> f64 {
+        (now - self.span as f64).max(self.since)
+    }
+    /// Count again from the kept frames (a new span, or a reset).
+    fn rebuild(&mut self, span: u32, now: f64) {
+        self.span = span;
+        self.hist = Hist::new();
+        self.wn = 0;
+        self.total = 0.0;
+        if span == 0 {
+            return;
+        }
+        let cut = self.cutoff(now);
+        for &(t, ms) in self.buf.iter().rev() {
+            if t < cut {
+                break;
+            }
+            self.hist.add(ms);
+            self.total += ms as f64;
+            self.wn += 1;
+        }
+    }
+    fn add(&mut self, t: f64, ms: f32) {
+        if !(ms.is_finite() && ms > 0.0) {
+            return;
+        }
+        let want = span();
+        if want != self.span {
+            self.rebuild(want, t);
+        }
+        self.buf.push_back((t, ms));
+        if self.span > 0 {
+            self.hist.add(ms);
+            self.total += ms as f64;
+            self.wn += 1;
+        }
+        self.trim(t);
+    }
+    /// Frames older than the span leave the count; older than 15 minutes leave.
+    fn trim(&mut self, now: f64) {
+        if self.span > 0 {
+            let cut = self.cutoff(now);
+            while self.wn > 0 {
+                let (t, ms) = self.buf[self.buf.len() - self.wn];
+                if t >= cut {
+                    break;
+                }
+                self.hist.sub(ms);
+                self.total -= ms as f64;
+                self.wn -= 1;
+            }
+        }
+        while let Some(&(t, _)) = self.buf.front() {
+            if t >= now - SPAN_KEEP {
+                break;
+            }
+            if self.buf.len() == self.wn {
+                // (only when the span is the longest: still counted, so out it goes)
+                let (_, ms) = self.buf[0];
+                self.hist.sub(ms);
+                self.total -= ms as f64;
+                self.wn -= 1;
+            }
+            self.buf.pop_front();
+        }
+    }
+    fn avg(&self) -> Option<f64> {
+        (self.total > 0.0 && self.wn > 30).then(|| self.wn as f64 * 1000.0 / self.total)
+    }
+}
+
 /// When the figures were last reset (Unix seconds), for the overlay's short note.
 pub static RESET_NOTE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
@@ -201,6 +357,9 @@ pub fn reset_figures() {
     for p in s.procs.values_mut() {
         if p.last.elapsed() <= Duration::from_millis(1500) {
             p.view = Some(View { ses: Session::new(), n: 0, at: now });
+            p.roll.since = self::now();
+            let sp = p.roll.span;
+            p.roll.rebuild(sp, self::now());
             any = true;
         }
     }
@@ -215,6 +374,9 @@ pub fn clear_reset() {
     let mut s = shared().lock().unwrap();
     for p in s.procs.values_mut() {
         p.view = None;
+        p.roll.since = 0.0;
+        let sp = p.roll.span;
+        p.roll.rebuild(sp, self::now());
     }
 }
 
@@ -301,9 +463,11 @@ pub struct Proc {
     fg_kind: Option<String>, // from PresentMon's frame type, e.g. "afmf"
     session: Session,
     view: Option<View>,
+    roll: Roll,
     stut: Stutter,
     diag: Diag,
 }
+
 
 /// For the debug log only: what PresentMon sends for the game in front, by
 /// frame type (0 unlabelled, 1 the game's own, 2 generated), every 10 seconds.
@@ -344,6 +508,25 @@ struct Stutter {
     count: u32,
     last_at: Option<f64>,
     last_ms: f32,
+    busy: VecDeque<(f32, f32)>,  // the last few frames' (CPU busy, GPU busy)
+    pend: Option<(StutterEvent, u8)>, // a stutter still gathering its frames' work, frames left
+}
+
+/// The larger of two busy times, NaN only when neither is known.
+fn bmax(a: f32, b: f32) -> f32 {
+    match (a.is_finite() && a > 0.0, b.is_finite() && b > 0.0) {
+        (true, true) => a.max(b),
+        (true, false) => a,
+        (false, true) => b,
+        _ => f32::NAN,
+    }
+}
+
+fn push_event(e: StutterEvent) {
+    let mut v = events().lock().unwrap();
+    if v.len() < 500 {
+        v.push(e);
+    }
 }
 
 /// One stutter, waiting to be given a likely cause.
@@ -373,6 +556,24 @@ fn stutter_check(p: &mut Proc, pid: u32, f: &Frame, t: f64) {
     let st = &mut p.stut;
     if f.kind == 2 {
         st.gen_at = t;
+    }
+    // A stutter's CPU and GPU work is the most any frame around it took:
+    // with frame generation on, the frame after the gap is often a generated
+    // one (a millisecond of work), and the game's own late frame, which holds
+    // the real cause, comes a frame or two later.
+    if let Some((e, left)) = st.pend.as_mut() {
+        e.cpu_busy = bmax(e.cpu_busy, f.cpu_busy);
+        e.gpu_busy = bmax(e.gpu_busy, f.gpu_busy);
+        *left -= 1;
+        if *left == 0 {
+            if let Some((e, _)) = st.pend.take() {
+                push_event(e);
+            }
+        }
+    }
+    st.busy.push_back((f.cpu_busy, f.gpu_busy));
+    while st.busy.len() > 3 {
+        st.busy.pop_front();
     }
     // With frame generation on, the game's own frames can't be picked out
     // reliably (PresentMon doesn't always label generated ones), and a guess
@@ -408,10 +609,13 @@ fn stutter_check(p: &mut Proc, pid: u32, f: &Frame, t: f64) {
                 STUT_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 let unix_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
                     .map(|d| d.as_millis() as i64).unwrap_or(0);
-                let mut e = events().lock().unwrap();
-                if e.len() < 500 {
-                    e.push(StutterEvent { pid, unix_ms, ms: real, cpu_busy: f.cpu_busy, gpu_busy: f.gpu_busy });
+                if let Some((e, _)) = st.pend.take() {
+                    push_event(e);
                 }
+                // this frame and the two before it now; the next 4 as they come
+                let (cb, gb) = st.busy.iter().fold((f32::NAN, f32::NAN), |(c, g), (a, b)| (bmax(c, *a), bmax(g, *b)));
+                st.pend = Some((StutterEvent { pid, unix_ms, ms: real, cpu_busy: cb, gpu_busy: gb }, 4));
+
             }
             st.prev_hit = hit;
         }
@@ -453,6 +657,7 @@ pub fn push(pid: u32, app: &str, mut f: Frame, type_text: &str) {
         fg_kind: None,
         session: Session::new(),
         view: None,
+        roll: Roll::new(),
         stut: Stutter::default(),
         diag: Diag::default(),
     });
@@ -461,11 +666,13 @@ pub fn push(pid: u32, app: &str, mut f: Frame, type_text: &str) {
         if let Some(v) = p.view.as_mut() {
             v.ses.add(f.disp);
         }
+        p.roll.add(arrival, f.disp);
     } else if f.kind != 2 {
         p.session.add(f.ms);
         if let Some(v) = p.view.as_mut() {
             v.ses.add(f.ms);
         }
+        p.roll.add(arrival, f.ms);
     }
     if let Some(v) = p.view.as_mut() {
         v.n += 1;
@@ -648,10 +855,14 @@ fn low(frames: &[f32], pct: f64) -> Option<f64> {
     if n < 10 {
         return None;
     }
-    // the average of the slowest k (put at the front, in any order)
+    // the slowest k put at the front (in any order): the k-th of them, or their average
     let k = low_k(n, pct);
     let mut v = frames.to_vec();
     v.select_nth_unstable_by(k - 1, |a, b| b.total_cmp(a));
+    if !low_avg() {
+        let ms = v[k - 1] as f64;
+        return (ms > 0.0).then(|| 1000.0 / ms);
+    }
     let sum: f64 = v[..k].iter().map(|x| *x as f64).sum();
     (sum > 0.0).then(|| 1000.0 * k as f64 / sum)
 }
@@ -671,6 +882,15 @@ fn is_real(fr: &VecDeque<Frame>, i: usize, reflex: bool, thr: f32) -> bool {
 fn analyse(p: &mut Proc, pid: u32) -> Option<Stats> {
     if p.last.elapsed() > Duration::from_millis(1500) || p.frames.len() < 3 {
         return None;
+    }
+    // the span picked may have changed, and old frames leave it with time
+    {
+        let t = now();
+        if p.roll.span != span() {
+            let sp = span();
+            p.roll.rebuild(sp, t);
+        }
+        p.roll.trim(t);
     }
     let fr = &p.frames;
     // the last second
@@ -948,6 +1168,7 @@ fn analyse(p: &mut Proc, pid: u32) -> Option<Stats> {
     }
     let aavg = (an > 0).then(|| asum / an as f64);
     let ses = &p.session;
+    let rolling = span() > 0 && p.roll.span == span();
     Some(Stats {
         pid,
         gpu_busy,
@@ -956,9 +1177,10 @@ fn analyse(p: &mut Proc, pid: u32) -> Option<Stats> {
         session_s: ses.start.elapsed().as_secs(),
         session_avg: (ses.total_ms > 0.0 && ses.frames > 30).then(|| ses.frames as f64 * 1000.0 / ses.total_ms),
         session_low1: ses.low1(),
-        shown_avg: { let s = p.view.as_ref().map_or(ses, |v| &v.ses); (s.total_ms > 0.0 && s.frames > 30).then(|| s.frames as f64 * 1000.0 / s.total_ms) },
-        shown_low1: p.view.as_ref().map_or(ses, |v| &v.ses).low1(),
-        shown_low01: p.view.as_ref().map_or(ses, |v| &v.ses).low01(),
+        // a rolling span counts its own frames; else the whole session (or since a reset)
+        shown_avg: if rolling { p.roll.avg() } else { let s = p.view.as_ref().map_or(ses, |v| &v.ses); (s.total_ms > 0.0 && s.frames > 30).then(|| s.frames as f64 * 1000.0 / s.total_ms) },
+        shown_low1: if rolling { p.roll.hist.low(1.0, 100) } else { p.view.as_ref().map_or(ses, |v| &v.ses).low1() },
+        shown_low01: if rolling { p.roll.hist.low(0.1, 1000) } else { p.view.as_ref().map_or(ses, |v| &v.ses).low01() },
         reset_at: p.view.as_ref().map(|v| v.at),
         flat,
         held: at_refresh,
@@ -1139,26 +1361,28 @@ pub fn current(span: f64) -> (Option<Stats>, Option<Graph>, String) {
         let n = name.to_ascii_lowercase();
         ignore.iter().any(|x| *x == n)
     };
+    // (before the frames are locked: the games list has its own lock)
+    let hints = game_hints();
     let mut s = shared().lock().unwrap();
     s.procs.retain(|_, p| p.last.elapsed() < Duration::from_secs(30));
     let live = |p: &Proc| p.last.elapsed() < Duration::from_millis(1500) && !ignored(&p.name);
     let mut pick: Option<u32> = None;
     let last = LAST.load(std::sync::atomic::Ordering::Relaxed);
-    if s.procs.get(&fg_pid).map_or(false, |p| live(p)) {
-        pick = Some(fg_pid);
-    } else if s.procs.get(&last).map_or(false, |p| live(p)) {
-        pick = Some(last);
-    } else {
-        let mut best = 0.0;
-        for (pid, p) in s.procs.iter() {
-            if !live(p) {
-                continue;
-            }
-            let n = p.frames.iter().rev().take_while(|f| f.end > now() - 1.0).count() as f64;
-            if n > best {
-                best = n;
-                pick = Some(*pid);
-            }
+    // every app drawing frames is scored, and the best is the game: being in
+    // front, sending its frames straight to the screen (as fullscreen games
+    // do; browsers and launchers go through the desktop), being on a
+    // launcher's list or the game Steam says is running, a game frame rate,
+    // and having been the game a moment ago. Nothing here opens any app.
+    let mut best = (i32::MIN, 0.0f64);
+    for (pid, p) in s.procs.iter() {
+        if !live(p) {
+            continue;
+        }
+        let n = p.frames.iter().rev().take_while(|f| f.end > now() - 1.0).count() as f64;
+        let sc = game_score(p, *pid == fg_pid, *pid == last, n, &hints);
+        if (sc, n) > best {
+            best = (sc, n);
+            pick = Some(*pid);
         }
     }
     if let Some(p) = pick {
@@ -1173,26 +1397,161 @@ pub fn current(span: f64) -> (Option<Stats>, Option<Graph>, String) {
     (st, g, status)
 }
 
+/// What the game picker goes by besides the frames: the exes launchers list,
+/// the one Steam says is running, and whether Windows reports a fullscreen
+/// game. Worked out at most once a second.
+#[derive(Clone, Default)]
+struct Hints {
+    known: std::collections::HashSet<String>,
+    steam: Vec<String>,
+    fullscreen: bool,
+}
+
+fn game_hints() -> Hints {
+    static H: Mutex<Option<(Instant, Hints)>> = Mutex::new(None);
+    if let Some((at, h)) = H.lock().unwrap().as_ref() {
+        if at.elapsed() < Duration::from_secs(1) {
+            return h.clone();
+        }
+    }
+    let list = crate::games::cached();
+    let mut known = std::collections::HashSet::new();
+    for g in list.iter() {
+        // only what a launcher lists (a game FrameLens once took by mistake
+        // doesn't vouch for itself)
+        if g.launcher.is_empty() {
+            continue;
+        }
+        known.insert(g.key.clone());
+        for e in &g.exes {
+            known.insert(e.clone());
+        }
+    }
+    // the game Steam says it's running (its registry note), by its folder's exes
+    let steam = steam_running(&list);
+    // Windows' own note: a fullscreen Direct3D app, or presentation mode
+    let fullscreen = unsafe {
+        let mut q = 0;
+        windows_sys::Win32::UI::Shell::SHQueryUserNotificationState(&mut q) == 0 && (q == 3 || q == 2)
+    };
+    let h = Hints { known, steam, fullscreen };
+    *H.lock().unwrap() = Some((Instant::now(), h.clone()));
+    h
+}
+
+/// The exes in the folder of the game Steam has running now, if any.
+fn steam_running(list: &[crate::games::Game]) -> Vec<String> {
+    static C: Mutex<Option<(u32, Vec<String>)>> = Mutex::new(None);
+    let id = crate::patches::reg_dword(windows_sys::Win32::System::Registry::HKEY_CURRENT_USER, r"Software\Valve\Steam", "RunningAppID").unwrap_or(0);
+    if id == 0 {
+        return Vec::new();
+    }
+    if let Some((cid, v)) = C.lock().unwrap().as_ref() {
+        if *cid == id {
+            return v.clone();
+        }
+    }
+    let v = list.iter().find(|g| g.appid == id.to_string() && !g.folder.is_empty())
+        .map(|g| crate::games::folder_exes(std::path::Path::new(&g.folder))).unwrap_or_default();
+    *C.lock().unwrap() = Some((id, v.clone()));
+    v
+}
+
+fn game_score(p: &Proc, front: bool, was: bool, fps: f64, h: &Hints) -> i32 {
+    let key = crate::history::key_of(&p.name);
+    let recent: Vec<&Frame> = p.frames.iter().rev().take(30).collect();
+    let direct = !recent.is_empty() && recent.iter().filter(|f| f.mode == 1).count() * 2 > recent.len();
+    let mut sc = 0;
+    if front { sc += 3; }
+    if direct { sc += 3; }
+    if h.known.contains(&key) { sc += 2; }
+    if h.steam.contains(&key) { sc += 3; }
+    if front && h.fullscreen { sc += 1; }
+    if was { sc += 1; }
+    if fps >= 20.0 { sc += 1; }
+    sc
+}
+
 #[cfg(test)]
 mod low_tests {
     use super::*;
 
     #[test]
-    fn lows_are_the_average_of_the_slowest() {
-        // 990 frames at 5 ms, 10 at 20 ms: the slowest 1% (10 frames) average 20 ms
+    fn stutter_takes_the_real_frames_work() {
+        let mut p = Proc {
+            name: "t".into(), frames: VecDeque::new(), last: Instant::now(), chain: 0.0, off: None, off_at: 0.0,
+            fg: FgTracker::default(), fg_kind: None, session: Session::new(), view: None, roll: Roll::new(),
+            stut: Stutter::default(), diag: Diag::default(),
+        };
+        let fr = |kind: u8, disp: f32, cb: f32, gb: f32| {
+            let n = f32::NAN;
+            Frame { ms: disp, disp, kind, sim: n, lat: n, gpu_busy: gb, cpu_busy: cb, end: 0.0, pm: f64::NAN, anim: n, lat_src: 0, sync: 255, tear: 255, mode: 0 }
+        };
+        let mut t = 0.0;
+        // frame generation x2: the game's frames work 6 ms, generated ones under 1
+        for i in 0..60 {
+            t += 0.007;
+            let f = if i % 2 == 0 { fr(1, 7.0, 6.0, 6.0) } else { fr(2, 7.0, 0.8, 0.8) };
+            stutter_check(&mut p, 777, &f, t);
+        }
+        // a 60 ms gap shown on a generated frame; the game's late frame follows
+        t += 0.060;
+        stutter_check(&mut p, 777, &fr(2, 60.0, 0.8, 0.8), t);
+        assert!(take_stutters().iter().all(|e| e.pid != 777), "held until its frames are in");
+        for f in [fr(1, 7.0, 55.0, 3.0), fr(2, 7.0, 0.8, 0.8), fr(1, 7.0, 6.0, 6.0), fr(2, 7.0, 0.8, 0.8)] {
+            t += 0.007;
+            stutter_check(&mut p, 777, &f, t);
+        }
+        let e: Vec<StutterEvent> = take_stutters().into_iter().filter(|e| e.pid == 777).collect();
+        assert_eq!(e.len(), 1);
+        assert_eq!(e[0].cpu_busy, 55.0);
+        assert!(e[0].gpu_busy < 0.3 * e[0].ms, "GPU idle: {}", e[0].gpu_busy);
+    }
+
+    #[test]
+    fn rolling_span() {
+        SPAN.store(60, std::sync::atomic::Ordering::Relaxed);
+        let mut r = Roll::new();
+        // 120 s at 10 ms, then 60 s at 20 ms: the last minute is all 20 ms
+        let mut t = 0.0;
+        while t < 120.0 { r.add(t, 10.0); t += 0.01; }
+        while t < 180.0 { r.add(t, 20.0); t += 0.02; }
+        let avg = r.avg().unwrap();
+        assert!((avg - 50.0).abs() < 0.5, "last minute average {avg}");
+        assert!((r.hist.low(1.0, 100).unwrap() - 50.0).abs() < 0.5);
+        // a reset keeps only what comes after it
+        r.since = t;
+        r.rebuild(60, t);
+        assert_eq!(r.wn, 0);
+        // a longer span reaches back into the 10 ms frames straight away
+        r.since = 0.0;
+        r.rebuild(120, t);
+        let avg2 = r.avg().unwrap();
+        assert!(avg2 > 50.0 && avg2 < 100.0, "two minutes mix {avg2}");
+        // the running count matches a fresh one
+        let (wn, tot) = (r.wn, r.total);
+        r.rebuild(120, t);
+        assert_eq!(wn, r.wn);
+        assert!((tot - r.total).abs() < 1e-3);
+        SPAN.store(0, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    #[test]
+    fn lows_both_ways() {
+        // 990 frames at 5 ms, 10 at 20 ms: the slowest 1% (10 frames) are 20 ms either way
         let mut v: Vec<f32> = vec![5.0; 990];
         v.extend(vec![20.0; 10]);
-        assert!((low(&v, 1.0).unwrap() - 50.0).abs() < 1e-6);
-        // the slowest 0.1% is one frame: 20 ms
-        assert!((low(&v, 0.1).unwrap() - 50.0).abs() < 1e-6);
-        let mut s = v.clone();
-        s.sort_by(|a, b| a.total_cmp(b));
-        assert!((low_sorted(&s, 1.0) - 50.0).abs() < 1e-4);
-        // 1980 at 5 ms and 20 slow ones of 10 and 30 ms: the slowest 1% average 20 ms
+        v.sort_by(|a, b| a.total_cmp(b));
+        assert!((low_sorted_avg(&v, 1.0) - 50.0).abs() < 1e-4);
+        assert!((low_sorted_pctl(&v, 1.0) - 50.0).abs() < 1e-4);
+        // 1980 at 5 ms and 20 slow ones of 10 and 30 ms: the slowest 1% average
+        // 20 ms (AVG 50), and the 20th slowest is 10 ms (PCTL 100)
         let mut w: Vec<f32> = vec![5.0; 1980];
         w.extend(vec![10.0; 10]);
         w.extend(vec![30.0; 10]);
-        assert!((low(&w, 1.0).unwrap() - 50.0).abs() < 1e-6);
+        w.sort_by(|a, b| a.total_cmp(b));
+        assert!((low_sorted_avg(&w, 1.0) - 50.0).abs() < 1e-4);
+        assert!((low_sorted_pctl(&w, 1.0) - 100.0).abs() < 1e-4);
     }
 
     #[test]
@@ -1207,13 +1566,16 @@ mod low_tests {
         }
         h.add(600.0);
         v.push(600.0);
+        v.sort_by(|a, b| a.total_cmp(b));
         for pct in [1.0, 0.1] {
-            let exact = low(&v, pct).unwrap();
-            let hist = h.low(pct, 1).unwrap();
-            assert!((hist / exact - 1.0).abs() < 0.001, "{pct}: {hist} vs {exact}");
+            let (ea, ep) = (low_sorted_avg(&v, pct) as f64, low_sorted_pctl(&v, pct) as f64);
+            let (ha, hp) = (h.low_mean(pct, 1).unwrap(), h.low_pctl(pct, 1).unwrap());
+            assert!((ha / ea - 1.0).abs() < 0.001, "avg {pct}: {ha} vs {ea}");
+            assert!((hp / ep - 1.0).abs() < 0.001, "pctl {pct}: {hp} vs {ep}");
         }
         // the freeze alone is the 0.01% low: 1000 / 600
-        assert!((h.low(0.001, 1).unwrap() - 1000.0 / 600.0).abs() < 0.01);
+        assert!((h.low_mean(0.001, 1).unwrap() - 1000.0 / 600.0).abs() < 0.01);
+        assert!((h.low_pctl(0.001, 1).unwrap() - 1000.0 / 600.0).abs() < 0.01);
     }
 
     #[test]

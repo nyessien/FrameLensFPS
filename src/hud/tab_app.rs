@@ -5,7 +5,7 @@ use super::*;
 pub(super) fn tab_app(p: &mut P, st: &Settings, ed: &Editing) {
     // pages that joined others: Numbers (6) went to the Look tab, On the
     // desktop (2) joined While gaming (1), Game info (10) joined Game detection (9)
-    let page = match APP_PAGE.load(std::sync::atomic::Ordering::Relaxed) { 6 => 0, 2 => 1, 10 => 9, n => n };
+    let page = match APP_PAGE.load(std::sync::atomic::Ordering::Relaxed) { 6 => 0, 2 => 0, 1 => 0, 4 => 5, 10 => 9, n => n };
     // the column: it doesn't scroll (it's never longer than the window);
     // only the page beside it does
     let maxy_before = p.maxy;
@@ -21,22 +21,20 @@ pub(super) fn tab_app(p: &mut P, st: &Settings, ed: &Editing) {
     // the Hardware page's tag: TUNED (lit) when anything is, else STOCK
     let tune = crate::tuning::now();
     let tuned = tune.gpu.tuned() || tune.cpu.tuned() || tune.ram.tuned();
-    let items: [(u8, &str, bool, Option<(String, u8)>); 9] = [
-        (0, "Overlay", false, Some(((if st.overlay { "ON" } else { "OFF" }).into(), st.overlay as u8))),
-        (1, "When it shows", true, Some((shows_tag, (st.overlay && (gm != 0 || dm != 0)) as u8))),
-        (7, "Alerts", true, Some((format!("{alerts_on} ON"), (alerts_on > 0) as u8))),
+    let items: [(u8, &str, bool, Option<(String, u8)>); 7] = [
+        (0, "Overlay", false, Some(if st.overlay { (shows_tag, 1) } else { ("OFF".into(), 0) })),
+        (7, "Alerts", false, Some((format!("{alerts_on} ON"), (alerts_on > 0) as u8))),
+        (3, "General", false, None),
         (8, "Sources", false, Some(sources_status(st))),
         (11, "Hardware", false, Some(((if tuned { "TUNED" } else { "STOCK" }).into(), tuned as u8))),
-        (9, "Games", false, Some(((if st.read_settings { "BETA" } else { "OFF" }).into(), st.read_settings as u8))),
-        (3, "Hotkeys", false, None),
-        (4, "Backup, restore and reset", false, None),
-        (5, "About FrameLens", false, None),
+        (9, "Games", false, Some(((if st.read_settings { "ON" } else { "OFF" }).into(), st.read_settings as u8))),
+        (5, "About and backup", false, None),
     ];
     let mut y = cy + 16.0;
     p.heading(cx + 16.0, y, "OVERLAY");
     y += 24.0;
     for (n, (id, name, sub, tag)) in items.iter().enumerate() {
-        if n == 3 {
+        if n == 2 {
             y += 8.0;
             p.fill(cx + 12.0, y, cw - 24.0, 1.0, LINE);
             y += 14.0;
@@ -44,7 +42,7 @@ pub(super) fn tab_app(p: &mut P, st: &Settings, ed: &Editing) {
             y += 24.0;
         }
         let on = *id == page;
-        let dim = !st.overlay && (*id == 1 || *id == 7);
+        let dim = !st.overlay && *id == 7;
         if on {
             p.fill(cx + 8.0, y, cw - 16.0, 40.0, 0x16202B);
             p.fill(cx + 8.0, y, 3.0, 40.0, lime());
@@ -53,8 +51,8 @@ pub(super) fn tab_app(p: &mut P, st: &Settings, ed: &Editing) {
         // the name runs up to its tag, or the column's edge when it has none
         let right = match tag { Some((t, _)) => cx + cw - 20.0 - (p.width(t, Face::Bold, 10.0) + 12.0) - 8.0, None => cx + cw - 16.0 };
         p.text(ix, y, right - ix, 40.0, name, Face::Semi, 14.0, if dim { FAINT } else if on { TEXT } else { 0xC9D1D9 }, LEFT);
-        if *id == 11 {
-            // Hardware is new: a small BETA tag after its name
+        if *id == 11 || *id == 9 {
+            // Hardware and Games (its settings reader) are betas: a small tag after the name
             beta(p, ix + p.width(name, Face::Semi, 14.0) + 8.0, y + 12.0);
         }
         if let Some((t, lit)) = tag {
@@ -79,32 +77,23 @@ pub(super) fn tab_app(p: &mut P, st: &Settings, ed: &Editing) {
     // the page beside it
     let (x, w) = (cx + cw + 24.0, 1568.0 - (cx + cw + 24.0));
     let (title, desc) = match page {
-        0 => ("Overlay", "The master switch. When it's off, nothing shows in games or on the desktop."),
-        1 => ("When it shows", "What the overlay shows while a game runs, and when no game is running."),
-        7 => ("Alerts", "Warnings when a reading passes a limit, even for readings that aren't on your overlay. Click a limit to change it. \"auto\" limits suit this PC's CPU and graphics card; clear one to go back to auto."),
-        8 => ("Sources", "Where FrameLens gets its readings. It sorts this out by itself; change things here only if a reading is missing or wrong."),
-        9 => ("Games", "How FrameLens tells which app is your game, and what it reads about it. **All read only: nothing is changed, and nothing is sent except where a card says so.**"),
-        3 => ("Hotkeys", "Every key in one place. Click a key, then press the new one (Backspace clears it, Esc keeps it)."),
-        4 => ("Backup, restore and reset", "Your settings and game profiles in one file, and ways to start fresh."),
-        11 => ("Hardware", "What stock means on this PC, and how your GPU, CPU and RAM are tuned now. Stock figures fill in by themselves where FrameLens can read them (AUTO); click one to type your own (YOURS)."),
-        _ => ("About FrameLens", ""),
+        0 => ("Overlay", "The master switch, and what shows while a game runs and when none does."),
+        7 => ("Alerts", "Warnings when a reading passes a limit, on your overlay or not. Click a limit to change it; clear one to go back to auto."),
+        8 => ("Sources", "Where FrameLens gets its readings. It sorts this out by itself."),
+        9 => ("Games", "How FrameLens picks your game, and what it reads about it. Game settings is a beta: more games are still being added. **All read only.**"),
+        3 => ("General", "This window, starting with Windows, and every hotkey."),
+        11 => ("Hardware", "What stock means on this PC, and how your GPU, CPU and RAM are tuned now. Click a figure to type your own."),
+        _ => ("About and backup", "The version and updates, a backup of your settings, and ways to start fresh."),
     };
     p.text(x, 116.0, w, 32.0, title, Face::Bold, 24.0, TEXT, LEFT);
-    if page == 11 {
-        // tuning is new: marked BETA by its title
+    if page == 11 || page == 9 {
+        // tuning and the games' settings reader are betas: marked by the title
         let tw = p.width(title, Face::Bold, 24.0);
         beta(p, x + tw + 12.0, 124.0);
     }
     // the description wraps rather than running across the whole window
     let dh = if desc.is_empty() { 20.0 } else { p.para(x, 150.0, w, desc, 13.0, MUTED) };
     let mut y = (150.0 + dh + 16.0).max(186.0);
-    if !st.overlay && page == 1 {
-        p.fill(x, y, w, 40.0, 0x2A2210);
-        p.border(x, y, w, 40.0, 0x5A4614);
-        p.text(x + 14.0, y, w - 28.0, 40.0, "The overlay is switched off, so this has no effect until you switch it back on (Overlay, or the show / hide key).",
-               Face::Medium, 12.5, 0xFFD27A, LEFT);
-        y += 52.0;
-    }
     let card = |p: &mut P, y: f64, h: f64| {
         p.fill(x, y, w, h, CARD);
         p.border(x, y, w, h, LINE);
@@ -157,75 +146,21 @@ pub(super) fn tab_app(p: &mut P, st: &Settings, ed: &Editing) {
             p.cv.round_rect(p.s(kx), p.s(sy + 3.0), p.s(18.0), p.s(18.0), (9.0 * k) as f32, if st.overlay { ink() } else { TEXT }, 1.0);
             p.text(x + 76.0, y, 400.0, 64.0, "Overlay on", Face::Bold, 16.0, TEXT, LEFT);
             p.hit(x + 10.0, y + 10.0, 300.0, 44.0, Act::Overlay);
-            // the key lives on the Hotkeys page; here it's just named, with a way there
-            let link = "CHANGE IN HOTKEYS \u{203a}";
+            // the key lives on the General page; here it's just named, with a way there
+            let link = "CHANGE IN GENERAL \u{203a}";
             let lkw = p.width(link, Face::Bold, 11.5) + 8.0;
             p.text(x + w - 16.0 - lkw, y, lkw, 64.0, link, Face::Bold, 11.5, lime(), RIGHT);
             p.hit(x + w - 20.0 - lkw, y + 16.0, lkw + 8.0, 32.0, Act::AppPage(3));
             let kt = format!("Show / hide with {}", hotkey_text(st.hotkey));
             p.text(x + 330.0, y, w - 360.0 - lkw, 64.0, &kt, Face::Semi, 12.5, MUTED, RIGHT);
             y += 76.0;
-            card(p, y, 96.0);
-            p.heading(x + 16.0, y + 12.0, "RIGHT NOW");
-            if st.overlay {
-                let summ = if st.desk_summary { ", with a summary after each game" } else { "" };
-                p.text(x + 16.0, y + 36.0, w - 32.0, 22.0, &format!("In a game: {}", GAME_MODES[gm].to_lowercase()), Face::Semi, 13.5, TEXT, LEFT);
-                p.text(x + 16.0, y + 60.0, w - 32.0, 22.0, &format!("On the desktop: {}{summ}", DESK_MODES[dm].to_lowercase()), Face::Semi, 13.5, TEXT, LEFT);
-            } else {
-                p.text(x + 16.0, y + 36.0, w - 32.0, 22.0, "Nothing shows anywhere.", Face::Semi, 13.5, TEXT, LEFT);
+            if !st.overlay {
+                p.fill(x, y, w, 40.0, 0x2A2210);
+                p.border(x, y, w, 40.0, 0x5A4614);
+                p.text(x + 14.0, y, w - 28.0, 40.0, "The overlay is switched off, so the choices below wait until it's back on.",
+                       Face::Medium, 12.5, 0xFFD27A, LEFT);
+                y += 52.0;
             }
-            y += 108.0;
-            // your screen: refresh rate, VRR range and the frame cap tip
-            let sc = crate::screen::screen();
-            card(p, y, 150.0);
-            p.heading(x + 16.0, y + 12.0, "YOUR SCREEN");
-            let hz_txt = if sc.hz > 0 { format!("{} Hz", sc.hz) } else { "not found".into() };
-            p.text(x + 16.0, y + 34.0, 200.0, 28.0, "Refresh rate", Face::Semi, 14.0, TEXT, LEFT);
-            p.text(x + 200.0, y + 34.0, 400.0, 28.0, &format!("{hz_txt} \u{b7} from Windows"), Face::Medium, 13.0, MUTED, LEFT);
-            p.text(x + 16.0, y + 64.0, 200.0, 28.0, "VRR range", Face::Semi, 14.0, TEXT, LEFT);
-            let (lo, hi) = crate::screen::range(st).unwrap_or((48, sc.hz.max(60)));
-            let from = if st.vrr_min > 0 { "lowest set by you" } else if sc.vrr.is_some() { "from the monitor" } else { "not reported: assumed" };
-            let rng = if sc.hz == 0 && st.vrr_min == 0 { "not found".to_string() } else { format!("{lo} to {hi} Hz \u{b7} {from}") };
-            p.text(x + 200.0, y + 64.0, 420.0, 28.0, &rng, Face::Medium, 13.0, MUTED, LEFT);
-            // the lowest rate, if the monitor doesn't say (or says wrong)
-            let bx = x + w - 266.0;
-            p.text(bx - 70.0, y + 64.0, 64.0, 28.0, "LOWEST", Face::Semi, 11.0, FAINT, RIGHT);
-            if sc.hz == 0 {
-                p.off = Some("Windows didn't give this screen's refresh rate, so there's no range to set".into());
-            }
-            p.button(bx, y + 64.0, 28.0, 28.0, "<", false, 12.0, Act::VrrMin((lo as i32 - 1).max(1)));
-            p.fill(bx + 32.0, y + 64.0, 64.0, 28.0, BG);
-            p.border(bx + 32.0, y + 64.0, 64.0, 28.0, LINE2);
-            p.text(bx + 32.0, y + 64.0, 64.0, 28.0, &lo.to_string(), Face::Mono, 13.0, lime(), CENTRE);
-            p.button(bx + 100.0, y + 64.0, 28.0, 28.0, ">", false, 12.0, Act::VrrMin((lo as i32 + 1).min(hi as i32 - 1)));
-            p.button(bx + 136.0, y + 64.0, 114.0, 28.0, "AUTO", st.vrr_min == 0, 11.0, Act::VrrMin(0));
-            p.off = None;
-            let sub = if sc.hz > 0 { format!("When FPS stays above {} Hz: cap at {} (beside the overlay once a game, and in the summary)", sc.hz, crate::screen::cap(sc.hz)) }
-                      else { "When FPS goes above the refresh rate".into() };
-            tick_row(p, y + 104.0, st.vrr_tip, "Frame cap note", &sub, Act::VrrTip, false);
-            y += 162.0;
-            card(p, y, 70.0);
-            let auto_on = st.autostart && crate::autostart::is_on();
-            tick_row(p, y + 18.0, auto_on, "Start with Windows",
-                     "opens FrameLens in the tray when you sign in, with the overlay on; a Startup folder shortcut, nothing in the registry", Act::Autostart(!auto_on), false);
-            y += 82.0;
-            card(p, y, 70.0);
-            tick_row(p, y + 18.0, st.credit_mark, "Show the FrameLens mark on result cards",
-                     "benchmark results, the summary after a game and saved benchmark pictures; never on the overlay while a game runs", Act::CreditMark, false);
-            y += 82.0;
-            card(p, y, 70.0);
-            tick_row(p, y + 18.0, st.dash, "Dashboard",
-                     "a big view of your sensors for a second screen, opened from the DASHBOARD button; the overlay keeps running", Act::DashOn, false);
-            y += 82.0;
-            card(p, y, 70.0);
-            tick_row(p, y + 18.0, st.hide_na, "Hide readings with no data",
-                     "no sensor for it, or HWiNFO64 not running: the reading leaves the overlay and dashboard until it has data", Act::HideNa, false);
-            y += 82.0;
-            card(p, y, 84.0);
-            p.heading(x + 16.0, y + 12.0, "THIS WINDOW'S SIZE \u{b7} it scrolls when taller than the screen");
-            choices(p, y + 36.0, &["SMALL", "NORMAL", "LARGE"], st.win_size.clamp(0, 2) as usize, Act::WinSize);
-        }
-        1 => {
             // two columns: while a game runs, and when none is
             let gap = 16.0;
             let half = (w - gap) / 2.0;
@@ -309,16 +244,35 @@ pub(super) fn tab_app(p: &mut P, st: &Settings, ed: &Editing) {
             col_tick(p, rx, my + 88.0, st.summary_skip, "Skip it for sessions under 2 minutes", "launchers opening and closing", Act::SummarySkip, sd);
             p.off = None;
             y += colh + 12.0;
-            // the peek key: named here, set on the Hotkeys page
-            card(p, y, 58.0);
-            p.text(x + 16.0, y, 400.0, 58.0, "Peek at the full overlay (hold)", Face::Semi, 14.0, TEXT, LEFT);
-            let link = "CHANGE IN HOTKEYS \u{203a}";
-            let lkw = p.width(link, Face::Bold, 11.5) + 8.0;
-            p.text(x + w - 16.0 - lkw, y, lkw, 58.0, link, Face::Bold, 11.5, lime(), RIGHT);
-            p.hit(x + w - 20.0 - lkw, y + 13.0, lkw + 8.0, 32.0, Act::AppPage(3));
-            let kt = if st.peek_key.1 == 0 { "No key set".to_string() } else { hotkey_text(st.peek_key) };
-            p.text(x + 420.0, y, w - 460.0 - lkw, 58.0, &kt, Face::Mono, 13.0, MUTED, RIGHT);
-            y += 70.0;
+            // your screen: refresh rate, VRR range and the frame cap tip
+            let sc = crate::screen::screen();
+            card(p, y, 150.0);
+            p.heading(x + 16.0, y + 12.0, "YOUR SCREEN");
+            let hz_txt = if sc.hz > 0 { format!("{} Hz", sc.hz) } else { "not found".into() };
+            p.text(x + 16.0, y + 34.0, 200.0, 28.0, "Refresh rate", Face::Semi, 14.0, TEXT, LEFT);
+            p.text(x + 200.0, y + 34.0, 400.0, 28.0, &format!("{hz_txt} \u{b7} from Windows"), Face::Medium, 13.0, MUTED, LEFT);
+            p.text(x + 16.0, y + 64.0, 200.0, 28.0, "VRR range", Face::Semi, 14.0, TEXT, LEFT);
+            let (lo, hi) = crate::screen::range(st).unwrap_or((48, sc.hz.max(60)));
+            let from = if st.vrr_min > 0 { "lowest set by you" } else if sc.vrr.is_some() { "from the monitor" } else { "not reported: assumed" };
+            let rng = if sc.hz == 0 && st.vrr_min == 0 { "not found".to_string() } else { format!("{lo} to {hi} Hz \u{b7} {from}") };
+            p.text(x + 200.0, y + 64.0, 420.0, 28.0, &rng, Face::Medium, 13.0, MUTED, LEFT);
+            // the lowest rate, if the monitor doesn't say (or says wrong)
+            let bx = x + w - 266.0;
+            p.text(bx - 70.0, y + 64.0, 64.0, 28.0, "LOWEST", Face::Semi, 11.0, FAINT, RIGHT);
+            if sc.hz == 0 {
+                p.off = Some("Windows didn't give this screen's refresh rate, so there's no range to set".into());
+            }
+            p.button(bx, y + 64.0, 28.0, 28.0, "<", false, 12.0, Act::VrrMin((lo as i32 - 1).max(1)));
+            p.fill(bx + 32.0, y + 64.0, 64.0, 28.0, BG);
+            p.border(bx + 32.0, y + 64.0, 64.0, 28.0, LINE2);
+            p.text(bx + 32.0, y + 64.0, 64.0, 28.0, &lo.to_string(), Face::Mono, 13.0, lime(), CENTRE);
+            p.button(bx + 100.0, y + 64.0, 28.0, 28.0, ">", false, 12.0, Act::VrrMin((lo as i32 + 1).min(hi as i32 - 1)));
+            p.button(bx + 136.0, y + 64.0, 114.0, 28.0, "AUTO", st.vrr_min == 0, 11.0, Act::VrrMin(0));
+            p.off = None;
+            let sub = if sc.hz > 0 { format!("When FPS stays above {} Hz: cap at {} (beside the overlay once a game, and in the summary)", sc.hz, crate::screen::cap(sc.hz)) }
+                      else { "When FPS goes above the refresh rate".into() };
+            tick_row(p, y + 104.0, st.vrr_tip, "Frame cap note", &sub, Act::VrrTip, false);
+            y += 162.0;
             p.para(x, y, w, "**Benchmarks keep their own rules, so quiet mode never hides figures you're measuring.** A game counts as closed once it has quit, not when you switch away.", 12.0, FAINT);
         }
         7 => {
@@ -338,7 +292,7 @@ pub(super) fn tab_app(p: &mut P, st: &Settings, ed: &Editing) {
             }
             y += 86.0;
             // why the colours change
-            let why = "**Amber and red come from the limits below.** A reading turns amber when it reaches its warning level and red when it passes its limit. Every style does the same: the figure changes colour, and glass styles tint their panel too. Change a limit and the colours follow; untick Number turns amber / red to keep the normal colours.";
+            let why = "**Amber and red come from the limits below:** amber at the warning level, red past the limit. Untick Number turns amber / red to keep the normal colours.";
             let tw_ = w - 32.0;
             let wh = p.para_h(tw_, why, 12.0);
             card(p, y, 44.0 + wh);
@@ -472,23 +426,6 @@ pub(super) fn tab_app(p: &mut P, st: &Settings, ed: &Editing) {
                    Face::Medium, 12.0, 0x7EE787, LEFT);
             p.button(x + w - 386.0, y + 12.0, 200.0, 28.0, "SAVE MY SENSOR LIST", false, 11.0, Act::SensorList);
             p.button(x + w - 176.0, y + 12.0, 160.0, 28.0, "OPEN DEBUG LOG", false, 11.0, Act::OpenLog);
-            // hardware changes, folded to one line until asked for
-            let y = y + 66.0;
-            if HW_SHOW.load(std::sync::atomic::Ordering::Relaxed) {
-                hw_log_card(p, x, y, w);
-                p.button(x + w - 96.0, y + 10.0, 80.0, 24.0, "HIDE", false, 11.0, Act::HwShow);
-            } else {
-                let log = crate::hwchange::log();
-                card(p, y, 44.0);
-                p.text(x + 16.0, y, 200.0, 44.0, "Hardware changes", Face::Semi, 14.0, TEXT, LEFT);
-                let t = match log.first() {
-                    Some(c) => format!("{} \u{b7} last: {}, {}", log.len(), c.part.to_lowercase(), history::day_text(c.t)),
-                    None => "none yet".into(),
-                };
-                p.text(x + 190.0, y, w - 420.0, 44.0, &t, Face::Medium, 12.0, FAINT, LEFT);
-                p.text(x + w - 216.0, y, 200.0, 44.0, "show \u{203a}", Face::Medium, 12.5, MUTED, RIGHT);
-                p.hit(x, y, w, 44.0, Act::HwShow);
-            }
         }
         9 => {
             // recognising the game
@@ -497,7 +434,8 @@ pub(super) fn tab_app(p: &mut P, st: &Settings, ed: &Editing) {
             p.text(x, y, w, 22.0, &now, Face::Semi, 13.0, if np.game.is_empty() { FAINT } else { 0x7EE787 }, LEFT);
             y += 32.0;
             p.text(x, y, w, 20.0, "RECOGNISING THE GAME", Face::Bold, 11.5, lime(), LEFT);
-            y += 26.0;
+            y += 24.0;
+            y += p.para(x, y, w, "The game is the app drawing frames that's in front, sends its frames straight to the screen, is on a launcher's list (Steam, Epic, GOG, Ubisoft Connect, Battle.net, EA, Xbox and Game Pass) or is the game Steam says is running. Read only: nothing is opened.", 12.0, MUTED) + 12.0;
             game_detection_card(p, st, ed, x, y, w, 560.0);
             y += 578.0;
             p.text(x, y, 300.0, 20.0, "READING ABOUT THE GAME", Face::Bold, 11.5, lime(), LEFT);
@@ -581,6 +519,41 @@ pub(super) fn tab_app(p: &mut P, st: &Settings, ed: &Editing) {
             p.text(x + w - 236.0, y + 128.0, 220.0, 22.0, &t, Face::Medium, 11.5, FAINT, RIGHT);
                 }
         3 => {
+            card(p, y, 70.0);
+            let auto_on = st.autostart && crate::autostart::is_on();
+            tick_row(p, y + 18.0, auto_on, "Start with Windows",
+                     "opens in the tray when you sign in; a Startup folder shortcut, nothing in the registry", Act::Autostart(!auto_on), false);
+            y += 82.0;
+            card(p, y, 70.0);
+            tick_row(p, y + 18.0, st.credit_mark, "Show the FrameLens mark on result cards",
+                     "on benchmark results and the summary after a game; never on the overlay in a game", Act::CreditMark, false);
+            y += 82.0;
+            card(p, y, 70.0);
+            tick_row(p, y + 18.0, st.dash, "Dashboard",
+                     "a big view of your sensors for a second screen", Act::DashOn, false);
+            y += 82.0;
+            card(p, y, 70.0);
+            tick_row(p, y + 18.0, st.hide_na, "Hide readings with no data",
+                     "a reading with no data leaves the overlay and dashboard until it has some", Act::HideNa, false);
+            y += 82.0;
+            card(p, y, 84.0);
+            p.heading(x + 16.0, y + 12.0, "THIS WINDOW'S SIZE \u{b7} it scrolls when taller than the screen");
+            choices(p, y + 36.0, &["SMALL", "NORMAL", "LARGE"], st.win_size.clamp(0, 2) as usize, Act::WinSize);
+            y += 96.0;
+            // this window's own look (the overlay keeps its styles)
+            card(p, y, 58.0);
+            p.text(x + 16.0, y, 260.0, 58.0, "This window", Face::Bold, 15.5, TEXT, LEFT);
+            p.text(x + 150.0, y, 120.0, 58.0, "Theme", Face::Semi, 13.0, MUTED, LEFT);
+            let ui_t = settings::get_normal().ui_theme;
+            let mut bx = x + 220.0;
+            for (j, l) in ["DARK", "LIGHT", "FOLLOW WINDOWS"].iter().enumerate() {
+                let bw = p.width(l, Face::Semi, 10.5) + 34.0;
+                p.button(bx, y + 14.0, bw, 30.0, l, ui_t == j as i32, 10.5, Act::UiTheme(j as i32));
+                bx += bw + 6.0;
+            }
+            y += 70.0;
+            p.text(x, y, 300.0, 20.0, "HOTKEYS", Face::Bold, 11.5, lime(), LEFT);
+            y += 26.0;
             key_box(p, y, "Show / hide overlay", st.hotkey, *ed == Editing::Hotkey, Act::EditHotkey, "");
             y += 70.0;
             key_box(p, y, "Peek at the full overlay (hold)", st.peek_key, *ed == Editing::PeekKey, Act::EditPeek, "");
@@ -600,27 +573,25 @@ pub(super) fn tab_app(p: &mut P, st: &Settings, ed: &Editing) {
                 p.text(x + w - 736.0, y + 14.0, 488.0, 30.0, "Taken by another app: use START RUN instead", Face::Semi, 12.0, 0xFF6B6B, RIGHT);
             }
         }
-        11 => hardware_page(p, st, ed, x, y, w),
-        4 => {
-            card(p, y, 112.0);
-            match crate::polish::note_text() {
-                Some(n) => p.text(x + 16.0, y + 14.0, w - 32.0, 20.0, &n, Face::Medium, 12.5, lime(), LEFT),
-                None => p.text(x + 16.0, y + 14.0, w - 32.0, 20.0, "Save everything to one file, or restore it on this or another PC.", Face::Medium, 12.5, MUTED, LEFT),
+        11 => {
+            hardware_page(p, st, ed, x, y, w);
+            // hardware changes, folded to one line until asked for
+            let y = p.maxy + 16.0;
+            if HW_SHOW.load(std::sync::atomic::Ordering::Relaxed) {
+                hw_log_card(p, x, y, w);
+                p.button(x + w - 96.0, y + 10.0, 80.0, 24.0, "HIDE", false, 11.0, Act::HwShow);
+            } else {
+                let log = crate::hwchange::log();
+                card(p, y, 44.0);
+                p.text(x + 16.0, y, 200.0, 44.0, "Hardware changes", Face::Semi, 14.0, TEXT, LEFT);
+                let t = match log.first() {
+                    Some(c) => format!("{} \u{b7} last: {}, {}", log.len(), c.part.to_lowercase(), history::day_text(c.t)),
+                    None => "none yet".into(),
+                };
+                p.text(x + 190.0, y, w - 420.0, 44.0, &t, Face::Medium, 12.0, FAINT, LEFT);
+                p.text(x + w - 216.0, y, 200.0, 44.0, "show \u{203a}", Face::Medium, 12.5, MUTED, RIGHT);
+                p.hit(x, y, w, 44.0, Act::HwShow);
             }
-            let acts = vec![("SAVE BACKUP", Act::BackupSave), ("RESTORE", Act::BackupLoad)];
-            for (n, (lab, act)) in acts.into_iter().enumerate() {
-                p.button(x + 16.0 + n as f64 * 216.0, y + 54.0, 200.0, 36.0, lab, false, 12.5, act);
-            }
-            let y = y + 124.0;
-            const KEEP_INFO: &str = "Older sessions keep their totals and averages as one line each, so **History's weeks, months, years and day cards stay the same.**";
-            const KEEP_MORE: &str = "Only a single session's minute graph goes, and it can't be brought back: copy the history folder in %APPDATA%\\FrameLens FPS first if you want it.";
-            let kh = p.para_h(w - 32.0, KEEP_INFO, 11.5) + 4.0 + p.para_h(w - 32.0, KEEP_MORE, 11.5);
-            card(p, y, 82.0 + kh + 14.0);
-            p.heading(x + 16.0, y + 12.0, "GAME HISTORY \u{b7} KEEP MINUTE BY MINUTE DETAIL");
-            choices(p, y + 36.0, &["FOREVER", "2 YEARS", "1 YEAR", "6 MONTHS"], st.hist_keep.clamp(0, 3) as usize, Act::HistKeep);
-            let k1 = p.para(x + 16.0, y + 82.0, w - 32.0, KEEP_INFO, 11.5, MUTED);
-            p.para(x + 16.0, y + 86.0 + k1, w - 32.0, KEEP_MORE, 11.5, FAINT);
-            reset_card(p, x, y + 82.0 + kh + 14.0 + 12.0, w);
         }
         _ => {
             card(p, y, 262.0);
@@ -673,18 +644,7 @@ pub(super) fn tab_app(p: &mut P, st: &Settings, ed: &Editing) {
                    Face::Medium, 11.5, FAINT, LEFT);
             p.text(x + 16.0, y + 172.0, w - 32.0, 20.0, "FrameLens is open source under the MIT License: github.com/nyessien/FrameLensFPS",
                    Face::Medium, 11.5, FAINT, LEFT);
-            // this window's own look (the overlay keeps its styles)
-            let y = y + 276.0;
-            card(p, y, 58.0);
-            p.text(x + 16.0, y, 260.0, 58.0, "This window", Face::Bold, 15.5, TEXT, LEFT);
-            p.text(x + 150.0, y, 120.0, 58.0, "Theme", Face::Semi, 13.0, MUTED, LEFT);
-            let ui_t = settings::get_normal().ui_theme;
-            let mut bx = x + 220.0;
-            for (j, l) in ["DARK", "LIGHT", "FOLLOW WINDOWS"].iter().enumerate() {
-                let bw = p.width(l, Face::Semi, 10.5) + 34.0;
-                p.button(bx, y + 14.0, bw, 30.0, l, ui_t == j as i32, 10.5, Act::UiTheme(j as i32));
-                bx += bw + 6.0;
-            }
+            let y = y + 276.0 - 72.0;
             // the welcome tour and the getting started checklist, again
             let y = y + 72.0;
             card(p, y, 58.0);
@@ -747,6 +707,26 @@ pub(super) fn tab_app(p: &mut P, st: &Settings, ed: &Editing) {
             p.text(x + 16.0, fy + 2.0, w - 200.0, 26.0, "Measured by Windows for FrameLens and PresentMon only. FrameLens never opens the game.",
                    Face::Medium, 11.5, FAINT, LEFT);
             p.button(x + w - 146.0, fy + 4.0, 130.0, 22.0, "COPY FIGURES", false, 10.5, Act::CopyUse);
+            let y = fy + 44.0;
+            card(p, y, 112.0);
+            match crate::polish::note_text() {
+                Some(n) => p.text(x + 16.0, y + 14.0, w - 32.0, 20.0, &n, Face::Medium, 12.5, lime(), LEFT),
+                None => p.text(x + 16.0, y + 14.0, w - 32.0, 20.0, "Save everything to one file, or restore it on this or another PC.", Face::Medium, 12.5, MUTED, LEFT),
+            }
+            let acts = vec![("SAVE BACKUP", Act::BackupSave), ("RESTORE", Act::BackupLoad)];
+            for (n, (lab, act)) in acts.into_iter().enumerate() {
+                p.button(x + 16.0 + n as f64 * 216.0, y + 54.0, 200.0, 36.0, lab, false, 12.5, act);
+            }
+            let y = y + 124.0;
+            const KEEP_INFO: &str = "Older sessions keep their totals and averages as one line each, so **History's weeks, months, years and day cards stay the same.**";
+            const KEEP_MORE: &str = "Only a single session's minute graph goes, and it can't be brought back: copy the history folder in %APPDATA%\\FrameLens FPS first if you want it.";
+            let kh = p.para_h(w - 32.0, KEEP_INFO, 11.5) + 4.0 + p.para_h(w - 32.0, KEEP_MORE, 11.5);
+            card(p, y, 82.0 + kh + 14.0);
+            p.heading(x + 16.0, y + 12.0, "GAME HISTORY \u{b7} KEEP MINUTE BY MINUTE DETAIL");
+            choices(p, y + 36.0, &["FOREVER", "2 YEARS", "1 YEAR", "6 MONTHS"], st.hist_keep.clamp(0, 3) as usize, Act::HistKeep);
+            let k1 = p.para(x + 16.0, y + 82.0, w - 32.0, KEEP_INFO, 11.5, MUTED);
+            p.para(x + 16.0, y + 86.0 + k1, w - 32.0, KEEP_MORE, 11.5, FAINT);
+            reset_card(p, x, y + 82.0 + kh + 14.0 + 12.0, w);
         }
     }
 }
@@ -756,11 +736,8 @@ fn reset_card(p: &mut P, x: f64, y: f64, w: f64) {
     let done = crate::polish::reset_done();
     let armed = crate::polish::reset_armed();
     let undo = crate::polish::can_undo();
-    let rows: [(&str, &str, Act, bool, &str, &str, &str); 3] = [
-        ("Show tips again", "SHOW TIPS", Act::TipsShow, false,
-         "Tips you've already seen: the welcome tour, the getting started checklist and the \"right click\" note on boxes.",
-         "Everything else. Nothing you've set changes.",
-         "Tips are back"),
+    // (Show tips again is in Getting started above; the rows keep their numbers)
+    let rows: [(&str, &str, Act, bool, &str, &str, &str); 2] = [
         ("Clear saved lookups", "CLEAR LOOKUPS", Act::LookupsClear, false,
          "What FrameLens worked out and saved: game tags (DLSS, FSR, Anti-Lag 2 and the rest), game pictures and the list of other apps. Found again over the next few minutes.",
          "Your settings, game history, benchmarks and profiles, and Reflex or XeLL already seen in use.",
@@ -805,13 +782,13 @@ fn reset_card(p: &mut P, x: f64, y: f64, w: f64) {
         p.text(kx, ry, col, 14.0, "KEEPS", Face::Bold, 10.0, 0x7EE787, LEFT);
         p.para(kx, ry + 17.0, col, r.5, 11.5, 0xC9D1D9);
         // UNDO RESET under the reset button after a reset, then the done line
-        let line_y = if n == 2 && undo { by + 72.0 } else { by + 36.0 };
-        if done == Some(n as u8 + 1) {
+        let line_y = if n == 1 && undo { by + 72.0 } else { by + 36.0 };
+        if done == Some(n as u8 + 2) {
             p.text(bx, line_y, 240.0, 16.0, r.6, Face::Semi, 10.5, lime(), LEFT);
-        } else if n == 2 && done == Some(4) {
+        } else if n == 1 && done == Some(4) {
             p.text(bx, line_y, 240.0, 16.0, "Your old settings are back", Face::Semi, 10.5, lime(), LEFT);
         }
-        if n == 2 && undo {
+        if n == 1 && undo {
             p.button(bx, by + 38.0, bw, 30.0, "UNDO RESET", false, 11.0, Act::SettingsUndo);
         }
         ry += hs[n];

@@ -67,6 +67,17 @@ pub struct Minute {
     /// A whole session in one line (older than the minute-detail setting):
     /// its maxima for latency, GPU temp, GPU power and CPU temp.
     pub mx: Option<[f32; 4]>,
+    /// The lows as the percentile (1.0.5 on; low1 and low01 are the average
+    /// of the slowest).
+    pub p1: f32,
+    pub p01: f32,
+}
+
+impl Minute {
+    /// The 1% low by the method picked on the LOWS box, else the one it has.
+    pub fn lo1(&self) -> f32 {
+        crate::bench::pick_low(self.low1, self.p1)
+    }
 }
 
 impl Minute {
@@ -106,6 +117,8 @@ pub struct Sess {
     /// The session's own 1% and 0.1% lows (1.0.3 on). None: an older
     /// session, whose lows are the average of its minutes'.
     pub lows: Option<(f32, f32)>,
+    /// The same as the percentile (1.0.5 on).
+    pub plows: Option<(f32, f32)>,
 }
 
 /// One stutter in a session, with its likely cause.
@@ -162,6 +175,9 @@ pub struct Sum {
     pub real: f32,
     pub low1: f32,
     pub low01: f32,
+    /// the lows as the percentile (low1 and low01: the average of the slowest)
+    pub p1: f32,
+    pub p01: f32,
     pub real_ms: f32,
     pub shown_ms: f32,
     pub stut: f32, // count in play (NaN when no minute has it)
@@ -190,6 +206,8 @@ pub fn sum(ms: &[Minute]) -> Sum {
         real: wavg(ms, |m| m.real),
         low1: wavg(ms, |m| m.low1),
         low01: wavg(ms, |m| m.low01),
+        p1: wavg(ms, |m| m.p1),
+        p01: wavg(ms, |m| m.p01),
         real_ms: wavg(ms, |m| m.real_ms),
         shown_ms: wavg(ms, |m| m.shown_ms),
         stut,
@@ -207,12 +225,30 @@ pub fn sum(ms: &[Minute]) -> Sum {
     }
 }
 
+impl Sum {
+    /// The lows by the method picked on the LOWS box, else the ones it has.
+    pub fn lo1(&self) -> f32 {
+        crate::bench::pick_low(self.low1, self.p1)
+    }
+    pub fn lo01(&self) -> f32 {
+        crate::bench::pick_low(self.low01, self.p01)
+    }
+    /// "AVG" or "PCTL" when the figure shown isn't the method picked.
+    pub fn low_other(&self) -> Option<&'static str> {
+        crate::bench::other_low(self.low1, self.p1)
+    }
+}
+
 impl Sess {
     pub fn sum(&self) -> Sum {
         let mut s = sum(&self.mins);
         if let Some((a, b)) = self.lows {
             s.low1 = a;
             s.low01 = b;
+        }
+        if let Some((a, b)) = self.plows {
+            s.p1 = a;
+            s.p01 = b;
         }
         s
     }
@@ -320,9 +356,11 @@ fn write_lows(l: &Live) {
     if !l.header {
         return;
     }
-    if let Some(a) = l.hist.low(1.0, 100) {
-        let b = l.hist.low(0.1, 1000).map_or(f32::NAN, |v| v as f32);
-        append(&l.key, &format!("Q|{}|{}|{}", l.start, fmt(a as f32, 1), fmt(b, 1)));
+    if let Some(a) = l.hist.low_mean(1.0, 100) {
+        let b = l.hist.low_mean(0.1, 1000).map_or(f32::NAN, |v| v as f32);
+        let pa = l.hist.low_pctl(1.0, 100).map_or(f32::NAN, |v| v as f32);
+        let pb = l.hist.low_pctl(0.1, 1000).map_or(f32::NAN, |v| v as f32);
+        append(&l.key, &format!("Q|{}|{}|{}|{}|{}", l.start, fmt(a as f32, 1), fmt(b, 1), fmt(pa, 1), fmt(pb, 1)));
     }
 }
 
@@ -375,15 +413,17 @@ fn flush(l: &mut Live) {
     let mut ss = a.shown.clone();
     ss.sort_by(|x, y| x.total_cmp(y));
     let stut = std::mem::take(&mut l.stut_n);
-    let low1 = crate::frames::low_sorted(&ss, 1.0);
-    let low01 = crate::frames::low_sorted(&ss, 0.1);
+    let low1 = crate::frames::low_sorted_avg(&ss, 1.0);
+    let low01 = crate::frames::low_sorted_avg(&ss, 0.1);
+    let (p1, p01) = (crate::frames::low_sorted_pctl(&ss, 1.0), crate::frames::low_sorted_pctl(&ss, 0.1));
     let lat = if a.lat.is_empty() { f32::NAN } else { a.lat.iter().sum::<f32>() / a.lat.len() as f32 };
     let gpu_w = if a.gpu_w.1 > 0.0 { a.gpu_w.0 / a.gpu_w.1 } else { f32::NAN };
     let bound = if a.bound.1 > 0.0 { a.bound.0 / a.bound.1 * 100.0 } else { f32::NAN };
-    let line = format!("M|{}|{:.0}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
+    // (fields 18 and 19: the percentile lows, 1.0.5 on)
+    let line = format!("M|{}|{:.0}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
                        a.t0 + 60, a.secs, fmt(1000.0 / shown_ms, 1), fmt(1000.0 / real_ms, 1), fmt(low1, 1), fmt(low01, 1),
                        fmt(real_ms, 2), fmt(shown_ms, 2), stut, fmt(lat, 1), fmt(a.gpu_t, 0), fmt(gpu_w, 0), fmt(a.cpu_t, 0),
-                       fmt(a.vram, 1), fmt(bound, 0), clean(&a.fg), "");
+                       fmt(a.vram, 1), fmt(bound, 0), clean(&a.fg), "", fmt(p1, 1), fmt(p01, 1));
     append(&l.key, &line);
     // where this minute's latency came from, noted when it changes
     let src = (1..4).max_by_key(|&i| a.src[i]).filter(|&i| a.src[i] > 0).unwrap_or(0) as u8;
@@ -642,7 +682,7 @@ fn parse_into(text: &str, out: &mut Vec<Sess>, notes: &mut Vec<crate::patches::N
                     s.stutters.push(StutterRec {
                         t_ms: p[1].parse().unwrap_or(0),
                         ms: num(Some(p[2])),
-                        cause: p[3].parse().unwrap_or(5).min(5),
+                        cause: crate::clues::cause_ix(p[3].parse().unwrap_or(5)) as u8,
                         evidence: p[4].into(),
                     });
                 }
@@ -673,6 +713,8 @@ fn parse_into(text: &str, out: &mut Vec<Sess>, notes: &mut Vec<crate::patches::N
                         fg: p.get(16).copied().unwrap_or("").into(),
                         mx: (p.len() >= 22).then(|| [num(p.get(18).copied()), num(p.get(19).copied()),
                                                      num(p.get(20).copied()), num(p.get(21).copied())]),
+                        p1: if p.len() == 20 { num(p.get(18).copied()) } else { f32::NAN },
+                        p01: if p.len() == 20 { num(p.get(19).copied()) } else { f32::NAN },
                     });
                 }
             }
@@ -699,6 +741,10 @@ fn parse_into(text: &str, out: &mut Vec<Sess>, notes: &mut Vec<crate::patches::N
                     let a = num(Some(p[2]));
                     if a.is_finite() {
                         s.lows = Some((a, num(Some(p[3]))));
+                    }
+                    let pa = num(p.get(4).copied());
+                    if pa.is_finite() {
+                        s.plows = Some((pa, num(p.get(5).copied())));
                     }
                 }
             }
@@ -1045,6 +1091,8 @@ pub fn merge<'a>(it: impl Iterator<Item = &'a Sum>) -> Sum {
         real: avg(|s| s.real),
         low1: avg(|s| s.low1),
         low01: avg(|s| s.low01),
+        p1: avg(|s| s.p1),
+        p01: avg(|s| s.p01),
         real_ms: avg(|s| s.real_ms),
         shown_ms: avg(|s| s.shown_ms),
         stut,
@@ -1216,6 +1264,22 @@ fn local_day(t: i64) -> i64 {
     365 * y as i64 + (y / 4 - y / 100 + y / 400) as i64 + (153 * (m as i64 - 3) + 2) / 5 + d as i64
 }
 /// "14 h 44 m", "38 m"
+/// How long the stutters were counted for: the whole time, less any stretch
+/// from before they were counted (1.39), worked back from the rate.
+pub fn stut_secs(stut: f32, stut_h: f32, secs: f32) -> f32 {
+    if stut.is_finite() && stut_h.is_finite() && stut_h > 0.0 { (stut * 3600.0 / stut_h).min(secs.max(1.0)) } else { secs }
+}
+
+/// Stutters as counted for the time they were counted in: "5 in 20 m".
+pub fn stut_text(stut: f32, stut_h: f32, secs: f32) -> String {
+    if !stut.is_finite() {
+        return "\u{2013}".into();
+    }
+    let n = stut.round() as i64;
+    let t = played(stut_secs(stut, stut_h, secs));
+    if n == 0 { format!("none in {t}") } else { format!("{n} in {t}") }
+}
+
 pub fn played(secs: f32) -> String {
     let m = (secs / 60.0).round() as i64;
     if m >= 60 { format!("{} h {:02} m", m / 60, m % 60) } else { format!("{m} m") }

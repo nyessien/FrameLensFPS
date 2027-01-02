@@ -44,7 +44,7 @@ pub struct Run {
     pub hot: f32,      // % of the run it was held back by heat
     pub ping: f32,     // ms, average
     pub above: f32,    // % of the run above the screen's refresh rate
-    pub causes: [u32; 6], // stutters by likely cause (clues::CAUSES)
+    pub causes: [u32; crate::clues::N_CAUSES], // stutters by likely cause (clues::CAUSES)
     // 2.57 (empty in older runs): how the hardware was tuned, and the figures
     // that show it
     pub tune: String,  // "STOCK", "GPU OC +250", "CPU UV, RAM 6200"...
@@ -56,6 +56,41 @@ pub struct Run {
     // 1.0.3 (field 31 "2"): lows counted as everywhere else, stutters judged
     // the way the live counter judges them. Older runs' stutters can differ.
     pub v2: bool,
+    // 1.0.5 (fields 32, 33): the lows as the percentile too (low1 and low01
+    // are the average of the slowest; runs before 1.0.3 had the percentile there)
+    pub p1: f32,
+    pub p01: f32,
+}
+
+impl Run {
+    /// The 1% low by the method picked on the LOWS box, else the one the run has.
+    pub fn lo1(&self) -> f32 {
+        pick_low(self.low1, self.p1)
+    }
+    pub fn lo01(&self) -> f32 {
+        pick_low(self.low01, self.p01)
+    }
+    /// The method of the figure shown, when it isn't the one picked (an older
+    /// run that has only the other): "AVG" or "PCTL".
+    pub fn low_other(&self) -> Option<&'static str> {
+        other_low(self.low1, self.p1)
+    }
+}
+
+/// The average (a) or the percentile (p), by the method picked, else whichever there is.
+pub fn pick_low(a: f32, p: f32) -> f32 {
+    let (want, other) = if crate::frames::low_avg() { (a, p) } else { (p, a) };
+    if want.is_finite() { want } else { other }
+}
+
+/// "AVG" or "PCTL" when only the method not picked has a figure.
+pub fn other_low(a: f32, p: f32) -> Option<&'static str> {
+    let avg = crate::frames::low_avg();
+    match (avg, a.is_finite(), p.is_finite()) {
+        (true, false, true) => Some("PCTL"),
+        (false, true, false) => Some("AVG"),
+        _ => None,
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -107,7 +142,7 @@ struct Ext {
     hot: f32,
     above: f32,
     ping: (f32, f32),
-    causes: [u32; 6],
+    causes: [u32; crate::clues::N_CAUSES],
     seen: i64, // the last stutter counted (its time)
     gclk: (f32, f32),
     cpw: (f32, f32),
@@ -116,7 +151,7 @@ struct Ext {
     lsrc: [u32; 4],
 }
 
-const EXT0: Ext = Ext { n: 0.0, held: 0.0, hot: 0.0, above: 0.0, ping: (0.0, 0.0), causes: [0; 6], seen: 0,
+const EXT0: Ext = Ext { n: 0.0, held: 0.0, hot: 0.0, above: 0.0, ping: (0.0, 0.0), causes: [0; crate::clues::N_CAUSES], seen: 0,
                         gclk: (0.0, 0.0), cpw: (0.0, 0.0), cv: (0.0, 0.0), gv: (0.0, 0.0), lsrc: [0; 4] };
 
 static B: Mutex<Bench> = Mutex::new(Bench {
@@ -281,7 +316,7 @@ pub fn tick() {
                 for c in crate::clues::since(b.ext.seen) {
                     b.ext.seen = c.unix_ms;
                     if c.unix_ms / 1000 >= b.start_unix {
-                        b.ext.causes[(c.cause as usize).min(5)] += 1;
+                        b.ext.causes[crate::clues::cause_ix(c.cause)] += 1;
                     }
                 }
                 if let Some(f) = crate::frames::current(0.0).0 {
@@ -381,8 +416,10 @@ fn finish(b: &mut Bench) {
         secs,
         avg: 1000.0 / ms,
         real: real_avg,
-        low1: crate::frames::low_sorted(&s, 1.0),
-        low01: crate::frames::low_sorted(&s, 0.1),
+        low1: crate::frames::low_sorted_avg(&s, 1.0),
+        low01: crate::frames::low_sorted_avg(&s, 0.1),
+        p1: crate::frames::low_sorted_pctl(&s, 1.0),
+        p01: crate::frames::low_sorted_pctl(&s, 0.1),
         p99: s[s.len() - crate::frames::low_k(s.len(), 1.0)],
         ms,
         stut,
@@ -417,7 +454,7 @@ fn finish(b: &mut Bench) {
     // stock runs counted the same way only (1.0.3 on)
     let st: Vec<&Run> = old.iter().filter(|r| r.label == run.label && r.tune == "STOCK" && r.v2).collect();
     b.stock = (!st.is_empty()).then(|| (st.iter().map(|r| r.avg).sum::<f32>() / st.len() as f32,
-                                         st.iter().map(|r| r.low1).sum::<f32>() / st.len() as f32));
+                                         st.iter().map(|r| r.lo1()).sum::<f32>() / st.len() as f32));
     save(&run, &b.shown, &b.real);
     b.last = Some(run);
     b.phase = Phase::Results;
@@ -443,12 +480,13 @@ fn save(r: &Run, shown: &[f32], real: &[f32]) {
     let _ = fs::create_dir_all(&d);
     let clean = |s: &str| s.replace(['|', '\n', '\r'], " ");
     let causes = r.causes.iter().map(|c| c.to_string()).collect::<Vec<_>>().join(",");
-    let line = format!("R|{}|{}|{}|{}|{:.1}|{}|{}|{}|{}|{}|{}|{:.0}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
+    let line = format!("R|{}|{}|{}|{}|{:.1}|{}|{}|{}|{}|{}|{}|{:.0}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
                        r.start, clean(&r.key), clean(&r.title), clean(&r.label), r.secs, f(r.avg, 1), f(r.real, 1), f(r.low1, 1),
                        f(r.low01, 1), f(r.p99, 2), f(r.ms, 2), r.stut, f(r.lat, 1), f(r.bound, 0), f(r.power, 0), f(r.gpu_t, 0),
                        f(r.cpu_t, 0), clean(&r.driver), if r.fg { 1 } else { 0 },
                        f(r.held, 0), f(r.hot, 0), f(r.ping, 0), f(r.above, 0), causes,
-                       clean(&r.tune), f(r.gclk, 0), f(r.cpw, 0), f(r.cv, 3), f(r.gv, 3), clean(&r.lsrc), if r.v2 { "2" } else { "" });
+                       clean(&r.tune), f(r.gclk, 0), f(r.cpw, 0), f(r.cv, 3), f(r.gv, 3), clean(&r.lsrc), if r.v2 { "2" } else { "" },
+                       f(r.p1, 1), f(r.p01, 1));
     if let Ok(mut fh) = OpenOptions::new().create(true).append(true).open(d.join(format!("{}.txt", r.key))) {
         let _ = writeln!(fh, "{line}");
     }
@@ -498,8 +536,8 @@ pub fn runs(key: &str) -> Vec<Run> {
             ping: num(p.get(22)),
             above: num(p.get(23)),
             causes: {
-                let mut c = [0u32; 6];
-                for (i, v) in p.get(24).map_or("", |v| *v).split(',').enumerate().take(6) {
+                let mut c = [0u32; crate::clues::N_CAUSES];
+                for (i, v) in p.get(24).map_or("", |v| *v).split(',').enumerate().take(crate::clues::N_CAUSES) {
                     c[i] = v.trim().parse().unwrap_or(0);
                 }
                 c
@@ -511,6 +549,14 @@ pub fn runs(key: &str) -> Vec<Run> {
             gv: num(p.get(29)),
             lsrc: p.get(30).map_or(String::new(), |v| v.trim().to_string()),
             v2: p.get(31).map_or(false, |v| v.trim() == "2"),
+            p1: num(p.get(32)),
+            p01: num(p.get(33)),
+        }).map(|mut r| {
+            // before 1.0.3 the one figure saved was the percentile
+            if !r.v2 && !r.p1.is_finite() {
+                (r.p1, r.p01, r.low1, r.low01) = (r.low1, r.low01, f32::NAN, f32::NAN);
+            }
+            r
         })
     }).collect()
 }
@@ -641,7 +687,7 @@ pub fn picture(k: f64, mon: (i32, i32, i32, i32), overlay_rect: Option<(i32, i32
             let r = b.last.as_ref()?;
             let change = |a: f32, p: Option<f32>| -> Option<f32> { p.filter(|v| v.is_finite() && *v > 0.0).map(|v| (a / v - 1.0) * 100.0) };
             let ca = change(r.avg, b.prev.as_ref().map(|p| p.avg));
-            let cl = change(r.low1, b.prev.as_ref().map(|p| p.low1));
+            let cl = change(r.lo1(), b.prev.as_ref().map(|p| p.lo1()));
             let next = if b.repeat_left > 0 {
                 let left = b.until.map_or(0.0, |u| u.saturating_duration_since(Instant::now()).as_secs_f32());
                 format!("next run in {:.0} s", left.ceil())
@@ -662,7 +708,7 @@ pub fn picture(k: f64, mon: (i32, i32, i32, i32), overlay_rect: Option<(i32, i32
             if tuned {
                 let (t, c) = match b.stock {
                     Some((a, l)) if a > 0.0 && l > 0.0 => {
-                        let (ga, gl) = ((r.avg / a - 1.0) * 100.0, (r.low1 / l - 1.0) * 100.0);
+                        let (ga, gl) = ((r.avg / a - 1.0) * 100.0, (r.lo1() / l - 1.0) * 100.0);
                         (format!("{}: {ga:+.1}% avg, {gl:+.1}% 1% low vs stock", r.tune), if ga >= -0.5 { GREEN } else { AMBER })
                     }
                     _ => (format!("{}: run once at stock to see the gain", r.tune), MUTED),
@@ -672,7 +718,7 @@ pub fn picture(k: f64, mon: (i32, i32, i32, i32), overlay_rect: Option<(i32, i32
             cv.text(px(14.0), px(10.0), w, px(14.0), &format!("RUN SAVED \u{b7} {:.0} s", r.secs), Face::OBold, px(10.0), ACC, 0);
             cv.text(px(14.0), px(24.0), w - px(20.0), px(20.0), &r.label, Face::OBold, px(13.0), TEXT, 0);
             let cw = (w - px(20.0)) / 3;
-            for (i, (v, l, c)) in [(r.avg, "AVG", GREEN), (r.low1, "1% LOW", AMBER), (r.low01, "0.1% LOW", RED)].iter().enumerate() {
+            for (i, (v, l, c)) in [(r.avg, "AVG", GREEN), (r.lo1(), "1% LOW", AMBER), (r.lo01(), "0.1% LOW", RED)].iter().enumerate() {
                 let x = px(10.0) + cw * i as i32;
                 cv.text(x, px(46.0), cw, px(28.0), &format!("{:.0}", v), Face::OMono, px(21.0), *c, 1);
                 cv.text(x, px(74.0), cw, px(14.0), l, Face::OMedium, px(9.5), MUTED, 1);

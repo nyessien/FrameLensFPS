@@ -237,20 +237,23 @@ pub(super) fn draw_pace(st: &Settings, show: bool, fresh: bool) {
         if x < x0 as f32 {
             continue;
         }
+        // in the cause's own colour
+        let ci = crate::clues::cause_ix(*cause);
+        let col = crate::clues::CAUSE_RGB[ci];
         let mut yy = y1;
         while yy < y3 + l3 {
-            cv.fill(x as i32, yy, px(1.0).max(1), px(3.0), RED, 0.75);
+            cv.fill(x as i32, yy, px(1.0).max(1), px(3.0), col, 0.75);
             yy += px(6.0);
         }
-        let t = format!("{} \u{b7} {:.0} ms", crate::clues::CAUSE_TAGS[*cause as usize % crate::clues::CAUSE_TAGS.len()], ms);
+        let t = format!("{} \u{b7} {:.0} ms", crate::clues::CAUSE_TAGS[ci], ms);
         let tw = draw::measure(&t, Face::OSemi, px(9.0)).0 + px(12.0);
         let tx = if x as i32 + px(4.0) + tw < x0 + iw { x as i32 + px(4.0) } else { x as i32 - px(4.0) - tw };
         let Some(row) = (0..2).find(|r| !taken.iter().any(|(tr, l, rr)| tr == r && tx < *rr + px(4.0) && tx + tw + px(4.0) > *l)) else { continue };
         taken.push((row, tx, tx + tw));
         let ty = y1 + px(4.0) + row * px(19.0);
-        cv.round_rect(tx, ty, tw, px(15.0), px(7.0) as f32, 0x2A1014, 0.92);
-        cv.round_rect(tx, ty, tw, px(15.0), px(7.0) as f32, RED, 0.22);
-        cv.text(tx + px(6.0), ty, tw, px(15.0), &t, Face::OSemi, px(9.0), 0xFFB3B3, LEFT);
+        cv.round_rect(tx, ty, tw, px(15.0), px(7.0) as f32, 0x14181E, 0.92);
+        cv.round_rect(tx, ty, tw, px(15.0), px(7.0) as f32, col, 0.20);
+        cv.text(tx + px(6.0), ty, tw, px(15.0), &t, Face::OSemi, px(9.0), col, LEFT);
     }
     // time marks
     let marks = 4;

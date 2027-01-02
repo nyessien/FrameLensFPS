@@ -12,11 +12,23 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-pub const CAUSES: [&str; 6] = ["Loading or shader compiling", "Another app busy", "VRAM nearly full",
-                               "GPU slowing down", "CPU limited", "Unknown"];
+// Causes keep their numbers, so stutters saved in History and benchmark runs
+// keep meaning the same. 0 (loading or shader compiling, before 1.0.5) is now
+// split into 6 (shaders) and 7 (streaming); new stutters never get 0.
+pub const N_CAUSES: usize = 10;
+pub const CAUSES: [&str; N_CAUSES] = ["Loading or shader compiling", "Another app busy", "VRAM full or spilling",
+                                      "GPU slowing down", "CPU limited", "Unknown",
+                                      "Shader compiling", "Streaming the world", "Engine clean-up", "Windows or a driver"];
 /// The same, as short tags (the frame pacing panel's stutter marks).
-pub const CAUSE_TAGS: [&str; 6] = ["LOADING", "OTHER APP", "VRAM", "GPU SLOWING", "CPU", "UNKNOWN"];
-pub const CAUSE_RGB: [u32; 6] = [0xCE93D8, 0xFFB74D, 0xFF8A65, 0xFF5252, 0x4FC3F7, 0x8B98A5];
+pub const CAUSE_TAGS: [&str; N_CAUSES] = ["LOADING", "OTHER APP", "VRAM SPILL", "GPU SLOWING", "CPU", "UNKNOWN",
+                                          "SHADERS", "STREAMING", "CLEAN-UP", "SYSTEM"];
+pub const CAUSE_RGB: [u32; N_CAUSES] = [0xCE93D8, 0xFFB74D, 0xFF8A65, 0xFF5252, 0x4FC3F7, 0x8B98A5,
+                                        0xCE93D8, 0x81C784, 0xFFF176, 0xF48FB1];
+
+/// A saved cause number, made safe to look up (anything unknown is Unknown).
+pub fn cause_ix(c: u8) -> usize {
+    if (c as usize) < N_CAUSES { c as usize } else { 5 }
+}
 
 /// What a cause usually means, as a short tip.
 pub fn tip(cause: u8, evidence: &str) -> String {
@@ -29,6 +41,10 @@ pub fn tip(cause: u8, evidence: &str) -> String {
         2 => "Lower texture quality one step".into(),
         3 => "Check the case airflow or the GPU's power limit".into(),
         4 => "A busy scene: lower crowd or physics settings if it keeps happening".into(),
+        6 => "Usually fades as the game builds its shader cache: common in the first minutes or after a driver update".into(),
+        7 => "The game setting up the area ahead: it keeps happening as you move; a fast SSD helps, settings rarely do".into(),
+        8 => "The game clearing out unused objects on a timer: built into the game, nothing to change on your PC".into(),
+        9 => "Windows or a driver held the game up: if it keeps happening, check audio, network or USB drivers".into(),
         _ => String::new(),
     }
 }
@@ -41,6 +57,19 @@ struct Sample {
     limit: Option<String>,
     disk_read: Option<f64>,
     top: Option<(String, f64)>, // the busiest other program, percent of all the CPU
+    ram_used: Option<f64>,      // GB
+    shared: Option<f64>,        // the card's shared (overflow) memory in use, GB
+}
+
+/// What the clues remember about the game in front: when it started, its
+/// lowest shared memory use (its normal level) and when its recent stutters
+/// with the GPU idle came, to spot a regular rhythm.
+#[derive(Default)]
+struct GameState {
+    pid: u32,
+    since: Option<Instant>,
+    shared_base: Option<f64>,
+    idle_stutters: VecDeque<Instant>,
 }
 
 /// A stutter with its likely cause.
@@ -94,6 +123,7 @@ fn run() {
     let mut ring: VecDeque<Sample> = VecDeque::new();
     let mut procs = ProcTimes::default();
     let mut sampled = Instant::now() - Duration::from_secs(5);
+    let mut gs = GameState::default();
     loop {
         std::thread::sleep(Duration::from_millis(200));
         let st = crate::settings::get();
@@ -109,7 +139,17 @@ fn run() {
                 limit: r.limit.clone(),
                 disk_read: r.ssd_read,
                 top: procs.busiest(game),
+                ram_used: r.ram_used,
+                shared: crate::winsens::shared_gb(),
             };
+            // a new game starts its clock again; a moment with no game found
+            // (a loading screen, the window behind another) keeps it
+            if game != 0 && game != gs.pid {
+                gs = GameState { pid: game, since: Some(Instant::now()), ..Default::default() };
+            }
+            if let Some(sh) = s.shared {
+                gs.shared_base = Some(gs.shared_base.map_or(sh, |b| b.min(sh)));
+            }
             if ring.len() >= 5 {
                 ring.pop_front();
             }
@@ -125,7 +165,7 @@ fn run() {
             if e.pid != game {
                 continue;
             }
-            let (cause, evidence) = if on { decide(&e, &ring) } else { (5, String::new()) };
+            let (cause, evidence) = if on { decide(&e, &ring, &mut gs, Instant::now()) } else { (5, String::new()) };
             let c = Cause { pid: e.pid, unix_ms: e.unix_ms, ms: e.ms, cause, evidence, at: Instant::now() };
             if st.stutter_sound && st.stutter_mode > 0 {
                 unsafe { windows_sys::Win32::System::Diagnostics::Debug::MessageBeep(0) };
@@ -146,23 +186,64 @@ fn run() {
     }
 }
 
-/// The most likely cause, in order: loading or shader compiling, another app,
-/// VRAM, the GPU slowing down, the CPU, unknown.
-fn decide(e: &crate::frames::StutterEvent, ring: &VecDeque<Sample>) -> (u8, String) {
+/// How long after a game starts a stutter with the GPU idle and the disk
+/// quiet counts as shader compiling (after that, new objects being set up).
+const SHADER_WINDOW: Duration = Duration::from_secs(15 * 60);
+
+/// A regular rhythm: the last three stutters with the GPU idle came at gaps of
+/// 8 to 120 s that differ by no more than 10% (an engine's timed clean-up).
+fn rhythm(times: &VecDeque<Instant>) -> Option<f64> {
+    if times.len() < 3 {
+        return None;
+    }
+    let n = times.len();
+    let g1 = times[n - 2].duration_since(times[n - 3]).as_secs_f64();
+    let g2 = times[n - 1].duration_since(times[n - 2]).as_secs_f64();
+    let ok = |g: f64| (8.0..=120.0).contains(&g);
+    (ok(g1) && ok(g2) && (g1 - g2).abs() <= 0.10 * g1.max(g2)).then(|| (g1 + g2) / 2.0)
+}
+
+/// The most likely cause, in order: the game's own work with the GPU idle
+/// (shaders, streaming or clean-up), another app, VRAM, the GPU slowing down,
+/// Windows or a driver, the CPU, unknown.
+fn decide(e: &crate::frames::StutterEvent, ring: &VecDeque<Sample>, gs: &mut GameState, now_t: Instant) -> (u8, String) {
     let now = ring.back().cloned().unwrap_or_default();
     let ms = e.ms;
     let (cb, gb) = (e.cpu_busy, e.gpu_busy);
     // the GPU had almost nothing to do while the CPU was stuck on that frame
     let gpu_idle = gb.is_finite() && gb < 0.3 * ms;
     let cpu_stuck = cb.is_finite() && cb >= 0.7 * ms;
-    let disk = now.disk_read.unwrap_or(0.0);
+    // the disk busy now or a second ago
+    let disk = ring.iter().rev().take(2).filter_map(|s| s.disk_read).fold(0.0f64, f64::max);
     let gpu_low = now.gpu_util.map_or(false, |u| u < 50.0);
-    if gpu_idle && (cpu_stuck || disk >= 40.0 || gpu_low) {
+    // (the GPU's use only counts when PresentMon didn't give the CPU's time)
+    if gpu_idle && (cpu_stuck || disk >= 40.0 || (!cb.is_finite() && gpu_low)) {
         let mut ev = format!("GPU busy {gb:.0} of {ms:.0} ms");
-        if disk >= 40.0 {
-            ev += &format!(", disk read {disk:.0} MB/s");
+        gs.idle_stutters.push_back(now_t);
+        while gs.idle_stutters.len() > 3 {
+            gs.idle_stutters.pop_front();
         }
-        return (0, ev);
+        // streaming: the disk reading, or memory use climbing over the last seconds
+        let ram: Vec<f64> = ring.iter().filter_map(|s| s.ram_used).collect();
+        let ram_up = match (ram.first(), ram.last()) { (Some(a), Some(b)) if ram.len() >= 2 => b - a, _ => 0.0 };
+        if disk >= 40.0 || ram_up >= 0.25 {
+            if disk >= 40.0 {
+                ev += &format!(", disk read {disk:.0} MB/s");
+            }
+            if ram_up >= 0.25 {
+                ev += &format!(", RAM up {ram_up:.1} GB");
+            }
+            return (7, ev);
+        }
+        if let Some(g) = rhythm(&gs.idle_stutters) {
+            return (8, format!("every {g:.0} s (3 in a row), {ev}, disk quiet"));
+        }
+        let early = gs.since.map_or(true, |t| now_t.duration_since(t) < SHADER_WINDOW);
+        if early {
+            let mins = gs.since.map_or(0, |t| now_t.duration_since(t).as_secs() / 60);
+            return (6, format!("{ev}, disk quiet, {} into the session", if mins == 0 { "under a minute".to_string() } else { format!("{mins} min") }));
+        }
+        return (7, format!("{ev}, disk quiet, late in the session: likely new objects being set up"));
     }
     if let Some((name, pct)) = &now.top {
         if *pct >= 8.0 {
@@ -172,6 +253,13 @@ fn decide(e: &crate::frames::StutterEvent, ring: &VecDeque<Sample>) -> (u8, Stri
     if let Some((u, t)) = now.vram {
         if t > 0.0 && u / t >= 0.95 {
             return (2, format!("VRAM {u:.1} of {t:.0} GB"));
+        }
+        // spilling: nearly full, and the card borrowing system memory well
+        // past its normal level this session
+        if let (Some(sh), Some(base)) = (now.shared, gs.shared_base) {
+            if t > 0.0 && u / t >= 0.90 && sh - base >= 0.5 {
+                return (2, format!("VRAM {u:.1} of {t:.0} GB, shared memory up {:.1} GB", sh - base));
+            }
         }
     }
     if let Some(l) = &now.limit {
@@ -189,10 +277,64 @@ fn decide(e: &crate::frames::StutterEvent, ring: &VecDeque<Sample>) -> (u8, Stri
             return (3, ev);
         }
     }
+    // neither the CPU nor the GPU was working for most of that frame: the
+    // game was held up from outside
+    if cb.is_finite() && gb.is_finite() && cb < 0.3 * ms && gb < 0.3 * ms {
+        return (9, format!("CPU busy {cb:.0} ms, GPU busy {gb:.0} ms of {ms:.0} ms: the game was held up"));
+    }
     if cb.is_finite() && gb.is_finite() && cb > gb * 1.2 {
         return (4, format!("CPU busy {cb:.1} ms, GPU busy {gb:.1} ms"));
     }
     (5, "none of the clues matched".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ev(ms: f32, cb: f32, gb: f32) -> crate::frames::StutterEvent {
+        crate::frames::StutterEvent { pid: 1, unix_ms: 0, ms, cpu_busy: cb, gpu_busy: gb }
+    }
+    fn ring(disk: f64, ram: [f64; 2], vram: (f64, f64), shared: f64) -> VecDeque<Sample> {
+        let mut r = VecDeque::new();
+        for k in 0..2 {
+            r.push_back(Sample { gpu_util: Some(95.0), vram: Some(vram), disk_read: Some(disk), ram_used: Some(ram[k]), shared: Some(shared), ..Default::default() });
+        }
+        r
+    }
+
+    #[test]
+    fn causes() {
+        let t0 = Instant::now();
+        let mut gs = GameState { pid: 1, since: Some(t0), shared_base: Some(0.2), ..Default::default() };
+        let quiet = ring(2.0, [10.0, 10.0], (8.0, 16.0), 0.2);
+        // GPU idle, CPU stuck, disk quiet, early: shaders
+        assert_eq!(decide(&ev(60.0, 55.0, 3.0), &quiet, &mut gs, t0 + Duration::from_secs(30)).0, 6);
+        // the disk busy: streaming
+        assert_eq!(decide(&ev(60.0, 55.0, 3.0), &ring(180.0, [10.0, 10.0], (8.0, 16.0), 0.2), &mut gs, t0 + Duration::from_secs(300)).0, 7);
+        // RAM climbing: streaming
+        assert_eq!(decide(&ev(60.0, 55.0, 3.0), &ring(2.0, [10.0, 10.5], (8.0, 16.0), 0.2), &mut gs, t0 + Duration::from_secs(400)).0, 7);
+        // a regular rhythm: three at 30 s gaps (late, disk quiet)
+        let mut g2 = GameState { pid: 1, since: Some(t0), ..Default::default() };
+        let late = t0 + Duration::from_secs(1800);
+        decide(&ev(30.0, 28.0, 2.0), &quiet, &mut g2, late);
+        decide(&ev(30.0, 28.0, 2.0), &quiet, &mut g2, late + Duration::from_secs(30));
+        assert_eq!(decide(&ev(30.0, 28.0, 2.0), &quiet, &mut g2, late + Duration::from_secs(61)).0, 8);
+        // the same but irregular and late: streaming (objects being set up)
+        let mut g3 = GameState { pid: 1, since: Some(t0), ..Default::default() };
+        decide(&ev(30.0, 28.0, 2.0), &quiet, &mut g3, late);
+        decide(&ev(30.0, 28.0, 2.0), &quiet, &mut g3, late + Duration::from_secs(12));
+        assert_eq!(decide(&ev(30.0, 28.0, 2.0), &quiet, &mut g3, late + Duration::from_secs(61)).0, 7);
+        // both short: held up from outside
+        assert_eq!(decide(&ev(40.0, 4.0, 5.0), &ring(0.0, [10.0, 10.0], (8.0, 16.0), 0.2), &mut gs, t0).0, 9);
+        // VRAM spilling: 91% full and shared memory 0.8 GB over its normal level
+        assert_eq!(decide(&ev(40.0, 10.0, 30.0), &ring(0.0, [10.0, 10.0], (14.6, 16.0), 1.0), &mut gs, t0).0, 2);
+        // CPU limited
+        assert_eq!(decide(&ev(40.0, 30.0, 20.0), &ring(0.0, [10.0, 10.0], (8.0, 16.0), 0.2), &mut gs, t0).0, 4);
+        // GPU busy the whole frame, nothing else: unknown
+        assert_eq!(decide(&ev(40.0, 20.0, 38.0), &ring(0.0, [10.0, 10.0], (8.0, 16.0), 0.2), &mut gs, t0).0, 5);
+        assert_eq!(cause_ix(42), 5);
+    }
 }
 
 // ---- other programs' CPU use ------------------------------------------------------------

@@ -61,6 +61,17 @@ pub fn list() -> Arc<Vec<Game>> {
     s.list.clone()
 }
 
+/// The list as last read, for the game picker: read once if it never has
+/// been, but never again from here, so nothing is read from disk while a
+/// game runs just for picking it.
+pub fn cached() -> Arc<Vec<Game>> {
+    let started = { let s = scan_state().lock().unwrap(); s.at.is_some() || s.busy };
+    if !started {
+        return list();
+    }
+    scan_state().lock().unwrap().list.clone()
+}
+
 /// Read the launchers' files again on the next look (after an uninstall check).
 pub fn refresh() {
     scan_state().lock().unwrap().at = None;
@@ -73,6 +84,7 @@ pub fn scanning() -> bool {
 
 fn build_list() -> Vec<Game> {
     let mut found = scan_installed();
+    let mut known = seen_load();
     let running = crate::settings::running_game();
     // games played with FrameLens: their History key, play time and title
     let mut out: Vec<Game> = Vec::new();
@@ -101,13 +113,17 @@ fn build_list() -> Vec<Game> {
                 // its exe is still on the PC, or it's running now. Its History
                 // and Benchmark records stay either way.
                 let (gv, path) = if exe.is_empty() { Default::default() } else { crate::patches::find_fresh(&exe) };
+                // (or its folder from when a launcher last listed it)
+                let kept = known.iter().find(|s| s.0 == h.key && std::path::Path::new(&s.1).is_dir()).cloned();
                 let here = running.as_deref() == Some(h.key.as_str())
-                    || path.as_ref().map_or(false, |p| p.exists());
+                    || path.as_ref().map_or(false, |p| p.exists())
+                    || kept.is_some();
                 if !here {
                     continue;
                 }
                 Game {
-                    launcher: gv.launcher.clone(),
+                    folder: kept.as_ref().map(|s| s.1.clone()).unwrap_or_default(),
+                    launcher: if gv.launcher.is_empty() { kept.map(|s| s.2).unwrap_or_default() } else { gv.launcher.clone() },
                     appid: if appid.is_empty() { gv.appid.clone() } else { appid.clone() },
                     version: if !gv.version.is_empty() { gv.version.clone() } else { gv.exe_ver.clone() },
                     ..Default::default()
@@ -116,6 +132,11 @@ fn build_list() -> Vec<Game> {
         };
         g.key = h.key.clone();
         g.title = h.title.clone();
+        // remember where it was found, for when a launcher stops listing it
+        if !g.folder.is_empty() {
+            known.retain(|s| s.0 != g.key);
+            known.push((g.key.clone(), g.folder.clone(), g.launcher.clone()));
+        }
         g.played = h.secs;
         g.last = h.last;
         if !exe.is_empty() {
@@ -151,6 +172,7 @@ fn build_list() -> Vec<Game> {
         }
         out[j] = keep;
     }
+    seen_save(&known);
     found.sort_by(|a, b| a.title.to_lowercase().cmp(&b.title.to_lowercase()));
     out.extend(found);
     // every game in the list has its own key, so a click opens that game
@@ -309,6 +331,240 @@ pub(crate) fn scan_installed() -> Vec<Game> {
             store_id: crate::patches::reg_str(HKLM, &k, "gameID").unwrap_or_else(|| id.clone()),
             ..Default::default()
         });
+    }
+    more_launchers(&mut out);
+    out
+}
+
+/// A game folder's exes (its top two levels), as keys, the game's own first:
+/// helpers, installers and crash reporters are left out. Only the folder's
+/// listing is read; no exe is opened.
+pub(crate) fn folder_exes(dir: &std::path::Path) -> Vec<String> {
+    let mut found: Vec<(u64, String)> = Vec::new();
+    let mut walk = vec![(dir.to_path_buf(), 0)];
+    while let Some((d, depth)) = walk.pop() {
+        let Ok(rd) = fs::read_dir(&d) else { continue };
+        for e in rd.flatten() {
+            let path = e.path();
+            let Ok(md) = e.metadata() else { continue };
+            if md.is_dir() {
+                if depth < 2 {
+                    walk.push((path, depth + 1));
+                }
+                continue;
+            }
+            let n = e.file_name().to_string_lossy().to_string();
+            let l = n.to_lowercase();
+            if !l.ends_with(".exe") || is_helper(&n)
+                || ["unins", "setup", "crash", "report", "redist", "vc_", "dxsetup", "ue4prereq", "uninstall", "install", "cefprocess", "webhelper", "launcherpatcher"].iter().any(|w| l.contains(w)) {
+                continue;
+            }
+            found.push((md.len(), crate::history::key_of(&n)));
+        }
+    }
+    // the biggest first: a game's own exe is nearly always its largest
+    found.sort_by(|a, b| b.0.cmp(&a.0));
+    let mut out: Vec<String> = Vec::new();
+    for (_, k) in found {
+        if !out.contains(&k) {
+            out.push(k);
+        }
+    }
+    out
+}
+
+/// A game from a launcher that lists only its folder: named after the
+/// folder, keyed by its main exe.
+fn from_folder(launcher: &str, title: &str, folder: &str, id: &str) -> Option<Game> {
+    let dir = PathBuf::from(folder.trim_start_matches(r"\\?\").trim_end_matches(['\\', '/']));
+    if !dir.is_dir() {
+        return None;
+    }
+    let title = if title.is_empty() { dir.file_name()?.to_string_lossy().to_string() } else { title.to_string() };
+    let exes = folder_exes(&dir);
+    Some(Game {
+        key: exes.first().cloned().unwrap_or_else(|| format!("{} {}", launcher.to_lowercase(), id.to_lowercase())),
+        title,
+        launcher: launcher.into(),
+        folder: dir.to_string_lossy().to_string(),
+        exes,
+        ..Default::default()
+    })
+}
+
+/// The EA app's library folders: the install folders named in its settings
+/// files (%LOCALAPPDATA%\Electronic Arts\EA Desktop\*.ini), and its usual
+/// default. Read only.
+fn ea_library_dirs() -> Vec<PathBuf> {
+    let mut v: Vec<PathBuf> = vec![PathBuf::from(r"C:\Program Files\EA Games")];
+    if let Ok(la) = std::env::var("LOCALAPPDATA") {
+        let d = PathBuf::from(la).join("Electronic Arts").join("EA Desktop");
+        for e in fs::read_dir(&d).into_iter().flatten().flatten() {
+            let n = e.file_name().to_string_lossy().to_lowercase();
+            if !n.ends_with(".ini") {
+                continue;
+            }
+            for line in fs::read_to_string(e.path()).unwrap_or_default().lines() {
+                let Some((k, val)) = line.split_once('=') else { continue };
+                let k = k.trim().to_lowercase();
+                if k.contains("downloadinplacedir") || k.contains("installpath") || k.contains("installdir") {
+                    let p = PathBuf::from(val.trim().trim_matches('"'));
+                    if p.is_dir() && !v.iter().any(|o| o.to_string_lossy().eq_ignore_ascii_case(&p.to_string_lossy())) {
+                        v.push(p);
+                    }
+                }
+            }
+        }
+    }
+    v
+}
+
+// ---- remembered folders --------------------------------------------------------------------
+
+/// Where each played game was last found on a launcher's list: its History
+/// key, folder and launcher, one a line, in FrameLens's own app data. A game
+/// that drops off every list stays listed while that folder is still there.
+fn seen_path() -> Option<PathBuf> {
+    crate::history::dir().map(|d| d.with_file_name("games seen.txt"))
+}
+
+fn seen_load() -> Vec<(String, String, String)> {
+    let Some(p) = seen_path() else { return Vec::new() };
+    fs::read_to_string(p).unwrap_or_default().lines().filter_map(|l| {
+        let mut it = l.split('\t');
+        Some((it.next()?.to_string(), it.next()?.to_string(), it.next().unwrap_or("").to_string()))
+    }).collect()
+}
+
+fn seen_save(v: &[(String, String, String)]) {
+    if let Some(p) = seen_path() {
+        let t: String = v.iter().map(|(k, f, l)| format!("{k}\t{f}\t{l}\n")).collect();
+        if fs::read_to_string(&p).ok().as_deref() != Some(t.as_str()) {
+            let _ = fs::write(p, t);
+        }
+    }
+}
+
+/// Ubisoft Connect, Battle.net, the EA app and Game Pass games installed
+/// outside XboxGames: each from what its launcher keeps in the registry or
+/// on disk, read only. The EA app's own list is encrypted, so only the
+/// registry entries its games write are used.
+fn more_launchers(out: &mut Vec<Game>) {
+    let add = |g: Option<Game>, out: &mut Vec<Game>| {
+        if let Some(g) = g {
+            let f = g.folder.to_lowercase();
+            if !out.iter().any(|o| o.folder.to_lowercase() == f || same_title(&o.title, &g.title)) {
+                out.push(g);
+            }
+        }
+    };
+    // Ubisoft Connect: Launcher\Installs\<id>, InstallDir
+    let base = r"SOFTWARE\WOW6432Node\Ubisoft\Launcher\Installs";
+    for id in crate::patches::reg_subkeys(HKLM, base) {
+        if let Some(dir) = crate::patches::reg_str(HKLM, &format!(r"{base}\{id}"), "InstallDir") {
+            add(from_folder("Ubisoft", "", &dir, &id), out);
+        }
+    }
+    // Battle.net: its agent's product list, for the install folders it names
+    if let Ok(b) = fs::read(r"C:\ProgramData\Battle.net\Agent\product.db") {
+        for dir in battlenet_dirs(&b) {
+            add(from_folder("Battle.net", "", &dir, &dir), out);
+        }
+    }
+    // EA app (and Origin): each game's registry entry, Install Dir
+    for base in [r"SOFTWARE\WOW6432Node\Electronic Arts", r"SOFTWARE\WOW6432Node\EA Games"] {
+        for name in crate::patches::reg_subkeys(HKLM, base) {
+            let k = format!(r"{base}\{name}");
+            let dir = crate::patches::reg_str(HKLM, &k, "Install Dir").or_else(|| crate::patches::reg_str(HKLM, &k, "InstallDir"));
+            if let Some(dir) = dir {
+                if name.eq_ignore_ascii_case("EA Desktop") || name.eq_ignore_ascii_case("EA Core") {
+                    continue;
+                }
+                add(from_folder("EA", &name, &dir, &name), out);
+            }
+        }
+    }
+    // EA app: the library folders in its settings file (plain text; only its
+    // game list is encrypted). Every game it installs has an __Installer
+    // folder, whoever published it (EA Originals and partner games write
+    // their registry entries under the studio's name, not EA's)
+    for lib in ea_library_dirs() {
+        let Ok(rd) = fs::read_dir(&lib) else { continue };
+        for e in rd.flatten() {
+            let d = e.path();
+            if d.join("__Installer").is_dir() {
+                let name = e.file_name().to_string_lossy().to_string();
+                add(from_folder("EA", "", &d.to_string_lossy(), &name), out);
+            }
+        }
+    }
+    // and Windows' list of installed programs: an EA app game registers its
+    // uninstaller there with its folder (the same __Installer test)
+    for base in [r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall", r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall"] {
+        for id in crate::patches::reg_subkeys(HKLM, base) {
+            let k = format!(r"{base}\{id}");
+            let Some(loc) = crate::patches::reg_str(HKLM, &k, "InstallLocation") else { continue };
+            let dir = PathBuf::from(loc.trim_matches('"'));
+            if !loc.is_empty() && dir.join("__Installer").is_dir() {
+                let name = crate::patches::reg_str(HKLM, &k, "DisplayName").unwrap_or_default();
+                add(from_folder("EA", &name, &dir.to_string_lossy(), &id), out);
+            }
+        }
+    }
+    // Game Pass and Microsoft Store games anywhere (not only X:\XboxGames)
+    let base = r"SOFTWARE\Microsoft\GamingServices\PackageRepository\Root";
+    for g in crate::patches::reg_subkeys(HKLM, base) {
+        let gk = format!(r"{base}\{g}");
+        for pkg in crate::patches::reg_subkeys(HKLM, &gk) {
+            let Some(root) = crate::patches::reg_str(HKLM, &format!(r"{gk}\{pkg}"), "Root") else { continue };
+            let dir = PathBuf::from(root.trim_start_matches(r"\\?\"));
+            let cfg = fs::read_to_string(dir.join("MicrosoftGame.config")).unwrap_or_default();
+            if cfg.is_empty() {
+                continue;
+            }
+            let mut title = xml_attr(&cfg, "<ShellVisuals", "DefaultDisplayName").unwrap_or_default();
+            if title.is_empty() || title.starts_with("ms-resource") {
+                title = pkg.split('_').next().unwrap_or(&pkg).to_string();
+            }
+            let mut g = from_folder("Xbox", &title, &dir.to_string_lossy(), &pkg);
+            if let Some(g) = g.as_mut() {
+                let named: Vec<String> = xml_attrs(&cfg, "<Executable ", "Name").iter()
+                    .map(|e| e.replace('/', "\\").rsplit('\\').next().unwrap_or("").to_string())
+                    .filter(|e| !e.is_empty() && !is_helper(e)).map(|e| crate::history::key_of(&e)).collect();
+                if let Some(first) = named.first() {
+                    g.key = first.clone();
+                    g.exes = named;
+                }
+                g.store_id = tag_text(&cfg, "StoreId").unwrap_or_default();
+            }
+            add(g, out);
+        }
+    }
+}
+
+/// The install folders Battle.net's product list names: its paths are plain
+/// text inside the list ("C:/Program Files (x86)/Diablo IV").
+fn battlenet_dirs(b: &[u8]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut i = 0;
+    while i + 3 < b.len() {
+        // a drive path: a letter, ':' and a slash
+        if b[i].is_ascii_alphabetic() && b[i + 1] == b':' && (b[i + 2] == b'/' || b[i + 2] == b'\\') {
+            let mut j = i;
+            while j < b.len() && b[j] >= 0x20 && b[j] < 0x7F {
+                j += 1;
+            }
+            let p = String::from_utf8_lossy(&b[i..j]).replace('/', "\\");
+            let p = p.trim_end_matches('\\').to_string();
+            // the agent's own folders and the launcher itself aren't games
+            let l = p.to_lowercase();
+            if p.len() > 4 && !l.contains("battle.net") && !l.contains("programdata") && !out.iter().any(|o| o.eq_ignore_ascii_case(&p)) {
+                out.push(p);
+            }
+            i = j;
+        } else {
+            i += 1;
+        }
     }
     out
 }
@@ -787,5 +1043,20 @@ mod intel_tests {
         assert_eq!(&need[i..], "i5-4460");
         let _ = cpu_meets("AMD Ryzen 7 9800X3D", "インテルCore™i5");
         let _ = cpu_meets("Intel Core i7-12700K", "Core™i5-8400 / Ryzen 5 3600");
+    }
+}
+
+#[cfg(test)]
+mod launcher_tests {
+    #[test]
+    fn battlenet_paths() {
+        let mut b: Vec<u8> = vec![0x0a, 0x12];
+        b.extend_from_slice(b"C:/Program Files (x86)/Diablo IV");
+        b.extend_from_slice(&[0x12, 0x05, 0x01]);
+        b.extend_from_slice(b"C:/ProgramData/Battle.net/Agent");
+        b.push(0);
+        b.extend_from_slice(b"D:/Games/Overwatch/");
+        let d = super::battlenet_dirs(&b);
+        assert_eq!(d, vec!["C:\\Program Files (x86)\\Diablo IV".to_string(), "D:\\Games\\Overwatch".to_string()]);
     }
 }

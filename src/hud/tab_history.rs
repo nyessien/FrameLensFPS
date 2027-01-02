@@ -80,13 +80,24 @@ pub(super) fn hist_game(p: &mut P, key: &str, game: &history::Game, ss: &[histor
     let secs = all.secs as i64;
     let figs: [(&str, String, String, u32); 4] = [
         ("FPS", num_or(if all.shown.is_finite() { all.shown } else { all.real }, 0), real_sub, C_SHOWN),
-        ("1% LOW", num_or(all.low1, 0), "on screen".into(), C_LOW),
-        ("STUTTERS", num_or(all.stut_h, 0), "per hour".into(), TEXT),
+        ("1% LOW", num_or(all.lo1(), 0), match all.low_other() { Some(m) => format!("only {m} saved"), None if crate::frames::low_avg() => "avg of slowest".into(), None => "percentile".into() }, C_LOW),
+        // the real count, for the time it was counted in; the pace after it
+        ("STUTTERS", if all.stut.is_finite() { fmt_count(all.stut) } else { "\u{2013}".into() },
+         if all.stut.is_finite() {
+             let t = history::played(history::stut_secs(all.stut, all.stut_h, all.secs));
+             if all.stut_h.is_finite() { format!("in {t} \u{b7} about {} an hour", num_or(all.stut_h, 0)) } else { format!("in {t}") }
+         } else { "not counted".into() }, TEXT),
         ("PLAYED", format!("{}:{:02}", secs / 3600, (secs % 3600) / 60), "hours".into(), TEXT),
     ];
     let mut fx = x0;
     for (lab, val, sub, rgb) in figs.iter() {
         p.text(fx, fy, 260.0, 16.0, lab, Face::Semi, 11.0, FAINT, LEFT);
+        // how the lows are counted (the same switch as the LOWS box's)
+        if *lab == "1% LOW" {
+            let lw = p.width(lab, Face::Semi, 11.0);
+            let sw = p.width("PCTL", Face::Semi, 9.5) + p.width("AVG", Face::Semi, 9.5) + 24.0;
+            super::low_switch(p, fx + lw + 10.0 + sw, fy, 16.0);
+        }
         p.text(fx, fy + 16.0, 300.0, 52.0, val, Face::Bold, 44.0, *rgb, LEFT);
         p.text(fx, fy + 70.0, 300.0, 16.0, sub, Face::Medium, 12.0, MUTED, LEFT);
         fx += p.width(val, Face::Bold, 44.0).max(p.width(sub, Face::Medium, 12.0)).max(90.0) + 80.0;
@@ -150,8 +161,8 @@ pub(super) fn hist_game(p: &mut P, key: &str, game: &history::Game, ss: &[histor
         if f.is_finite() {
             line.push((xi(i), yv(f)));
         }
-        if s.low1.is_finite() {
-            low.push((xi(i), yv(s.low1)));
+        if s.lo1().is_finite() {
+            low.push((xi(i), yv(s.lo1())));
         }
     }
     if low.len() >= 2 {
@@ -286,8 +297,8 @@ fn day_card(p: &mut P, ss: &[history::Sess], dd: &history::Days, chg: &[Change],
     };
     let rows: [(&str, String); 4] = [
         ("FPS", fps_t),
-        ("1% low", num_or(s.low1, 0)),
-        ("Stutters", if s.stut_h.is_finite() { format!("{} / hour", num_or(s.stut_h, 0)) } else { "\u{2013}".into() }),
+        ("1% low", num_or(s.lo1(), 0)),
+        ("Stutters", history::stut_text(s.stut, s.stut_h, s.secs)),
         ("Played", format!("{} \u{b7} {ns} session{}", history::played(s.secs), if ns == 1 { "" } else { "s" })),
     ];
     let mut ly = y + 42.0;
@@ -316,6 +327,10 @@ fn day_card(p: &mut P, ss: &[history::Sess], dd: &history::Days, chg: &[Change],
         let se = &ss[si];
         p.text(x + 16.0, ly, w - 50.0, 24.0, &format!("{} \u{b7} {}", history::clock(se.start), history::played(se.sum().secs)),
                Face::Medium, 12.5, TEXT, LEFT);
+        // its stutters, as counted
+        let sm = se.sum();
+        let st_t = if sm.stut.is_finite() { let n = sm.stut.round() as i64; if n == 1 { "1 stutter".to_string() } else { format!("{n} stutters") } } else { String::new() };
+        p.text(x + w - 160.0, ly, 124.0, 24.0, &st_t, Face::Medium, 12.0, MUTED, RIGHT);
         p.text(x + w - 30.0, ly, 14.0, 24.0, "\u{203a}", Face::Medium, 14.0, MUTED, CENTRE);
         p.hit(x + 10.0, ly, w - 20.0, 24.0, Act::HistOpen(se.start));
         ly += 24.0;
@@ -351,11 +366,14 @@ pub(super) fn hist_session(p: &mut P, key: &str, game: &history::Game, s: &histo
            if ss.len() > 1 && sm.real.is_finite() && sm.real >= best - 0.05 { "best session so far" } else { "the game's own frames" }, MUTED, C_REAL);
     // counted before 1.0.3 with frame generation on: the game's own frames only
     let older = s.older_count();
-    p.stat(32.0 + 2.0 * (cw + 10.0), y, cw, "1% LOW", &num_or(sm.low1, 0), "on screen",
-           &format!("0.1% low {}{}", num_or(sm.low01, 0), if older { " \u{b7} older count" } else { "" }), if older { AMBER } else { MUTED }, C_LOW);
+    let method = match sm.low_other() { Some(m) => m, None if crate::frames::low_avg() => "avg", None => "pctl" };
+    p.stat(32.0 + 2.0 * (cw + 10.0), y, cw, "1% LOW", &num_or(sm.lo1(), 0), method,
+           &format!("0.1% low {}{}", num_or(sm.lo01(), 0), if older { " \u{b7} older count" } else { "" }), if older { AMBER } else { MUTED }, C_LOW);
+    // how the lows are counted (the same switch as the LOWS box's)
+    super::low_switch(p, 32.0 + 3.0 * (cw + 10.0) - 18.0, y + 4.0, 16.0);
     p.stat(32.0 + 3.0 * (cw + 10.0), y, cw, "REAL MS", &num_or(sm.real_ms, 1), "avg", &format!("shown {} ms", num_or(sm.shown_ms, 1)), MUTED, TEXT);
-    p.stat(32.0 + 4.0 * (cw + 10.0), y, cw, "STUTTERS", &num_or(sm.stut, 0), "in session",
-           &if sm.stut.is_finite() { format!("{} an hour", num_or(sm.stut_h, 1)) } else { "counted from 1.39".into() }, MUTED, TEXT);
+    p.stat(32.0 + 4.0 * (cw + 10.0), y, cw, "STUTTERS", &num_or(sm.stut, 0), "",
+           &if sm.stut.is_finite() { format!("in {}", history::played(history::stut_secs(sm.stut, sm.stut_h, sm.secs))) } else { "counted from 1.39".into() }, MUTED, TEXT);
     // with frame generation: about how much of the latency it added
     let fg_ms = s.mins.iter().find_map(|m| crate::overlay::fg_mult(&m.fg))
         .and_then(|m| if sm.real.is_finite() { crate::overlay::fg_cost(sm.real as f64, m) } else { None });
@@ -397,7 +415,7 @@ pub(super) fn hist_session(p: &mut P, key: &str, game: &history::Game, s: &histo
     for k in ((step - 1)..total_min).step_by(step) {
         p.text(xi(k) - 30.0, gy + gh + 8.0, 60.0, 14.0, &format!("{}:{:02}", (k + 1) / 60, (k + 1) % 60), Face::Mono, 9.5, FAINT, CENTRE);
     }
-    let lo: Vec<(f64, f64)> = s.mins.iter().enumerate().filter(|(_, m)| m.low1.is_finite()).map(|(i, m)| (xi(i), yv(m.low1))).collect();
+    let lo: Vec<(f64, f64)> = s.mins.iter().enumerate().filter(|(_, m)| m.lo1().is_finite()).map(|(i, m)| (xi(i), yv(m.lo1()))).collect();
     let re: Vec<(f64, f64)> = s.mins.iter().enumerate().filter(|(_, m)| m.real.is_finite()).map(|(i, m)| (xi(i), yv(m.real))).collect();
     p.dashed(&lo, 1.3, C_LOW);
     p.line(&re, 2.0, C_REAL, 1.0);
@@ -405,8 +423,8 @@ pub(super) fn hist_session(p: &mut P, key: &str, game: &history::Game, s: &histo
         p.fill(re[0].0 - 2.0, re[0].1 - 2.0, 4.0, 4.0, C_REAL);
     }
     for (i, m) in s.mins.iter().enumerate() {
-        if m.stut.is_finite() && m.stut > 0.0 && m.low1.is_finite() {
-            p.ring(xi(i), yv(m.low1), 4.5, 1.6, RED);
+        if m.stut.is_finite() && m.stut > 0.0 && m.lo1().is_finite() {
+            p.ring(xi(i), yv(m.lo1()), 4.5, 1.6, RED);
         }
     }
 
@@ -418,11 +436,13 @@ pub(super) fn hist_session(p: &mut P, key: &str, game: &history::Game, s: &histo
         let (mut a1, mut a01, mut n1, mut n01) = (0.0f64, 0.0f64, 0.0f64, 0.0f64);
         for x in ss {
             let m = x.sum();
-            if m.low1.is_finite() && m.secs > 0.0 { a1 += (m.low1 * m.secs) as f64; n1 += m.secs as f64; }
-            if m.low01.is_finite() && m.secs > 0.0 { a01 += (m.low01 * m.secs) as f64; n01 += m.secs as f64; }
+            if m.lo1().is_finite() && m.secs > 0.0 { a1 += (m.lo1() * m.secs) as f64; n1 += m.secs as f64; }
+            if m.lo01().is_finite() && m.secs > 0.0 { a01 += (m.lo01() * m.secs) as f64; n01 += m.secs as f64; }
         }
+        // (put in both, so the picked method reads it)
         avg.low1 = if n1 > 0.0 { (a1 / n1) as f32 } else { f32::NAN };
         avg.low01 = if n01 > 0.0 { (a01 / n01) as f32 } else { f32::NAN };
+        (avg.p1, avg.p01) = (avg.low1, avg.low01);
     }
     let (vx, vy, vw, vh) = (32.0, 642.0, 1060.0, 278.0);
     p.fill(vx, vy, vw, vh, 0x0B0F14);
@@ -431,15 +451,17 @@ pub(super) fn hist_session(p: &mut P, key: &str, game: &history::Game, s: &histo
     let rows: [(&str, f32, f32, bool, u32, &str); 6] = [
         ("Real FPS", sm.real, avg.real, true, C_REAL, ""),
         ("Shown FPS", sm.shown, avg.shown, true, C_SHOWN, ""),
-        ("1% low", sm.low1, avg.low1, true, C_LOW, ""),
-        ("Stutters an hour", sm.stut_h, avg.stut_h, false, 0xB4BCC6, ""),
+        ("1% low", sm.lo1(), avg.lo1(), true, C_LOW, ""),
+        // this session's count against the game's usual pace over the same time
+        ("Stutters", sm.stut, if avg.stut_h.is_finite() && sm.stut.is_finite() { avg.stut_h * history::stut_secs(sm.stut, sm.stut_h, sm.secs) / 3600.0 } else { f32::NAN }, false, 0xB4BCC6, ""),
         ("Latency", sm.lat, avg.lat, false, 0xB4BCC6, " ms"),
         ("GPU temperature", settings::temp32(sm.gpu_t), settings::temp32(avg.gpu_t), false, 0xB4BCC6, "\u{b0}"),
     ];
     for (i, (label, a, b, up, rgb, unit)) in rows.iter().enumerate() {
         let ry = vy + 38.0 + i as f64 * 36.0;
         p.text(vx + 14.0, ry, 170.0, 24.0, label, Face::Medium, 13.0, MUTED, LEFT);
-        p.text(vx + 190.0, ry, 140.0, 24.0, &format!("{}{unit}  vs  {}{unit}", num_or(*a, if *up { 0 } else { 1 }), num_or(*b, if *up { 0 } else { 1 })),
+        let dp = if *up || *label == "Stutters" { 0 } else { 1 };
+        p.text(vx + 190.0, ry, 140.0, 24.0, &format!("{}{unit}  vs  {}{unit}", num_or(*a, dp), num_or(*b, dp)),
                Face::Mono, 12.0, TEXT, LEFT);
         let (bx, bw) = (vx + 400.0, 520.0);
         p.fill(bx, ry + 8.0, bw, 8.0, LINE3);
@@ -455,7 +477,7 @@ pub(super) fn hist_session(p: &mut P, key: &str, game: &history::Game, s: &histo
         };
         p.text(vx + vw - 120.0, ry, 106.0, 24.0, &t, Face::Mono, 13.0, c, RIGHT);
     }
-    p.text(vx + 14.0, vy + vh - 26.0, vw - 28.0, 16.0, "The white mark is your average for this game across every session.", Face::Medium, 11.0, FAINT, LEFT);
+    p.text(vx + 14.0, vy + vh - 26.0, vw - 28.0, 16.0, "The white mark is your average for this game across every session (for stutters, your usual pace over this session's length).", Face::Medium, 11.0, FAINT, LEFT);
 
     stutter_panel(p, s, vx, vy, vw, vh);
 

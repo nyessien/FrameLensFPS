@@ -55,16 +55,14 @@ pub(super) fn tab_sensors(p: &mut P, st: &Settings, ed: &Editing) {
     let cooling: Vec<usize> = grp(3).into_iter()
         .filter(|&i| settings::fan_slot(i).map_or(false, |k| crate::sensors::fan_name(k).is_some()))
         .collect();
-    // a reading's sub-readings sit straight under it, and only while it's on
-    let st_on = |k: &str| st.on[settings::metric(k)];
+    // a reading's sub-readings sit straight under it, always there (greyed
+    // while it's off), so the boxes never move
     let with_subs = |g: usize| -> Vec<usize> {
         let base: Vec<usize> = grp(g).into_iter().filter(|&i| settings::parent_of(METRICS[i].key).is_none()).collect();
         let mut out = Vec::new();
         for i in base {
             out.push(i);
-            if st_on(METRICS[i].key) {
-                out.extend((0..METRICS.len()).filter(|&j| settings::parent_of(METRICS[j].key) == Some(METRICS[i].key)));
-            }
+            out.extend((0..METRICS.len()).filter(|&j| settings::parent_of(METRICS[j].key) == Some(METRICS[i].key)));
         }
         out
     };
@@ -207,7 +205,8 @@ pub(super) fn tab_sensors(p: &mut P, st: &Settings, ed: &Editing) {
     let mut heights = vec![0.0f64; cards.len()];
     let room = end_y - TOP_Y;
     for (j, h) in heights.iter_mut().enumerate() {
-        if wide(j) { *h = game_h.min(room); }
+        // (never shorter than its name column: tick, two name lines, RESET ORDER)
+        if wide(j) { *h = game_h.max(146.0).min(room); }
     }
     for (c, idx) in pairs.iter().enumerate() {
         let room = room - foot_of(c);
@@ -233,6 +232,7 @@ pub(super) fn tab_sensors(p: &mut P, st: &Settings, ed: &Editing) {
     let open = *DROP_OPEN.lock().unwrap();
     // where the open list hangs: under its tile, drawn last so it sits on top
     let mut drop_at: Option<(f64, f64, f64, f64, Row)> = None;
+    let mut span_at: Option<(f64, f64, f64, f64)> = None;
     let _ = (&REVEAL, KEEP_IN_VIEW.lock().unwrap().take());
     let tune = crate::tuning::now();
     for (ci_card, (col, kind, name, detail, items)) in cards.iter().enumerate() {
@@ -250,12 +250,15 @@ pub(super) fn tab_sensors(p: &mut P, st: &Settings, ed: &Editing) {
             p.fill(x + 16.0, y + 16.0, 40.0, 40.0, 0x161D26);
             p.outline(x + 16.0, y + 16.0, 40.0, 40.0, 2.0, lime());
             p.fill(x + 30.0, y + 30.0, 12.0, 12.0, lime());
-            p.text(x + 16.0, y + 66.0, GS_SIDE - 16.0, 14.0, kind, Face::Semi, 11.0, MUTED, LEFT);
-            // the name stacked, a word a line ("Game", then "Settings")
+            // Game settings is a beta: read from each game's own settings file,
+            // and not every game is covered yet
+            super::beta(p, x + 64.0, y + 28.0);
+            // the name stacked under the tick, a word a line ("Game", then
+            // "Settings"); no small label over it, which only said GAME again
             for (k, w) in name.split(' ').enumerate() {
                 let mut c = w.chars();
                 let word: String = c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default();
-                p.text(x + 16.0, y + 80.0 + k as f64 * 20.0, GS_SIDE - 16.0, 22.0, &word, Face::Bold, 16.0, TEXT, LEFT);
+                p.text(x + 16.0, y + 64.0 + k as f64 * 20.0, GS_SIDE - 16.0, 22.0, &word, Face::Bold, 16.0, TEXT, LEFT);
             }
             p.fill(x + 16.0 + GS_SIDE - 12.0, y + 12.0, 1.0, h - 24.0, LINE);
         } else if slim(ci_card) {
@@ -294,10 +297,9 @@ pub(super) fn tab_sensors(p: &mut P, st: &Settings, ed: &Editing) {
         p.text(x + 68.0, y + 12.0, cw - 80.0, 16.0, kind, Face::Semi, 11.0, MUTED, LEFT);
         // the name kept clear of the buttons at the top right (RESET ORDER,
         // RESET FIGURES, the moving note): cut short with "…" if it would reach them
-        let mut reserve = head_right_w(p, kind, &mv, st, hover, false);
-        if *kind == "FRAME" && !mv.as_ref().map_or(false, |m| m.card == *kind) {
-            reserve += p.width("RESET 00:00", Face::Bold, 9.5) + 26.0 + 10.0 + 24.0;
-        }
+        // (the Frame card's RESET FIGURES and span sit on the line below, by
+        // the description, so only RESET ORDER shares the name's line)
+        let reserve = head_right_w(p, kind, &mv, st, hover, false);
         let name_room = (cw - 80.0 - if reserve > 0.0 { reserve - 12.0 } else { 0.0 }).max(60.0);
         let shown_name = fit_to(p, name, Face::Bold, 16.0, name_room);
         p.text(x + 68.0, y + 27.0, name_room, 22.0, &shown_name, Face::Bold, 16.0, TEXT, LEFT);
@@ -324,7 +326,13 @@ pub(super) fn tab_sensors(p: &mut P, st: &Settings, ed: &Editing) {
             let w = tune_chip(p, cx, y + 48.0, part, tune.profile, 9.5);
             p.hit(cx, y + 48.0, w, 19.0, Act::OpenHardware);
         }
-        p.text(x + 68.0, y + 48.0, dw, 18.0, detail, Face::Medium, 12.0, MUTED, LEFT);
+        if *kind == "FRAME" {
+            // kept clear of RESET FIGURES and the span on the same line
+            let grp = p.width("RESET 00:00", Face::Bold, 9.5).max(p.width("RESET FIGURES", Face::Bold, 9.5)) + 26.0 + 24.0 + 4.0 + span_btn_w(p) + 4.0;
+            dw = dw.min(cw - 80.0 - grp - 10.0).max(40.0);
+        }
+        let detail_s = fit_to(p, detail, Face::Medium, 12.0, dw);
+        p.text(x + 68.0, y + 48.0, dw, 18.0, &detail_s, Face::Medium, 12.0, MUTED, LEFT);
         p.fill(x, y + 76.0, cw, 1.0, LINE);
         }
         if folded[ci_card.min(6)] {
@@ -415,8 +423,13 @@ pub(super) fn tab_sensors(p: &mut P, st: &Settings, ed: &Editing) {
             if moving.is_some() {
                 p.fill(lx, ly, lw, 22.0, lime());
                 p.text(lx, ly, lw, 22.0, "ESC TO CANCEL", Face::Bold, 10.0, ink(), CENTRE);
-            } else if has_order {
+            } else {
+                // always in place: greyed while the boxes are in their own order
+                if !has_order {
+                    p.off = Some("Nothing to reset: these boxes are in their usual order".into());
+                }
                 p.button(lx, ly, lw, 22.0, "RESET ORDER", false, 9.5, Act::ResetOrder(*kind));
+                p.off = None;
             }
         } else if moving.is_some() {
             let t = "DRAG TO MOVE \u{b7} ESC TO CANCEL";
@@ -426,32 +439,46 @@ pub(super) fn tab_sensors(p: &mut P, st: &Settings, ed: &Editing) {
         } else {
             // the Frame card: start the figures again from now
             if *kind == "FRAME" {
+                // on the description's line, at the right: the name's line keeps RESET ORDER
+                let (mut hx, ry) = (x + cw - 16.0, y + 47.0);
                 let fs = crate::frames::current(0.0).0;
                 let at = fs.as_ref().and_then(|f| f.reset_at);
                 let t = match at { Some(a) => format!("RESET {}", history::clock(a)), None => "RESET FIGURES".into() };
                 let w = p.width(&t, Face::Bold, 9.5) + 26.0;
+                // the span: how far back Average FPS and the lows reach (its list
+                // also has RESET NOW); as wide as its longest name, so it never moves
+                let sp_t = format!("{} \u{25bc}", span_short(st.low_span));
+                let spw = span_btn_w(p);
+                p.button(hx - spw, ry, spw, 20.0, &sp_t, open == Some("span") || st.low_span > 0, 9.5, Act::Drop("span"));
+                span_at = Some((hx - spw, ry, spw, 20.0));
+                hx -= spw + 4.0;
                 if fs.is_some() {
                     // after a reset: a small × beside it goes back to the whole session
                     if at.is_some() {
                         let xw = 20.0;
-                        p.button(hx - xw, y + 10.0, xw, 20.0, "\u{d7}", false, 11.0, Act::ClearReset);
-                        p.border(hx - xw, y + 10.0, xw, 20.0, lime());
+                        p.button(hx - xw, ry, xw, 20.0, "\u{d7}", false, 11.0, Act::ClearReset);
+                        p.border(hx - xw, ry, xw, 20.0, lime());
                         hx -= xw + 4.0;
                     }
-                    p.button(hx - w, y + 10.0, w, 20.0, &t, false, 9.5, Act::ResetFigures);
+                    p.button(hx - w, ry, w, 20.0, &t, false, 9.5, Act::ResetFigures);
                     if at.is_some() {
-                        p.border(hx - w, y + 10.0, w, 20.0, lime());
+                        p.border(hx - w, ry, w, 20.0, lime());
                     }
                 } else {
-                    p.border(hx - w, y + 10.0, w, 20.0, LINE);
-                    p.text(hx - w, y + 10.0, w, 20.0, &t, Face::Bold, 9.5, 0x4A5563, CENTRE);
+                    p.off = Some("Start a game first: there are no figures to reset yet".into());
+                    p.button(hx - w, ry, w, 20.0, &t, false, 9.5, Act::ResetFigures);
+                    p.off = None;
                 }
-                hx -= w + 10.0;
             }
-            if has_order {
+            {
+                // always in place: greyed while the boxes are in their own order
                 let t = "RESET ORDER";
                 let w = p.width(t, Face::Bold, 9.5) + 14.0;
+                if !has_order {
+                    p.off = Some("Nothing to reset: these boxes are in their usual order".into());
+                }
                 p.button(hx - w, y + 10.0, w, 20.0, t, false, 9.5, Act::ResetOrder(*kind));
+                p.off = None;
                 hx -= w + 10.0;
             }
             if !st.moved_tile && hover == Some(*kind) {
@@ -521,8 +548,21 @@ pub(super) fn tab_sensors(p: &mut P, st: &Settings, ed: &Editing) {
     }
     *TILE_RECTS.lock().unwrap() = rects;
     // the open list, on top of everything: a click anywhere else closes it
+    match (open, span_at) {
+        (Some("span"), Some((sx, sy, sw, sh))) => {
+            let dw = 300.0;
+            draw_entries(p, st, sx + sw - dw, sy, dw, sh, &span_entries(st));
+        }
+        _ => {}
+    }
     match drop_at {
-        Some((dx, ry, dw, rh, r)) => draw_drop(p, st, dx, ry, if matches!(r, Row::Gs(_)) { dw.max(340.0) } else { dw }, rh, &r, ed),
+        _ if open == Some("span") && span_at.is_some() => {}
+        Some((dx, ry, dw, rh, r)) => draw_drop(p, st, dx, ry, match r {
+            Row::Gs(_) => dw.max(340.0),
+            // the frame time box with the pacing score on: room for its notes
+            Row::M(i) if METRICS[i].key == "ft" && st.ftg_on && st.ft_view == 1 => dw.max(430.0),
+            _ => dw,
+        }, rh, &r, ed),
         None if open.is_some() => *DROP_OPEN.lock().unwrap() = None,
         None => {}
     }
@@ -646,7 +686,8 @@ pub(super) static FLASH: Mutex<Option<(&'static str, String, std::time::Instant)
 
 /// A box's id: its reading, or its name (GPU TEMPS, THREAD PANEL).
 fn tile_id(t: &Tile) -> String {
-    t.key.map_or(t.name.clone(), |k| k.to_string())
+    // (the LOWS box's name carries the span picked: its id never does)
+    t.key.map_or_else(|| t.name.split(" \u{b7} ").next().unwrap_or(&t.name).to_string(), |k| k.to_string())
 }
 
 /// A card's boxes in the order you moved them to; boxes not in that order
@@ -692,9 +733,9 @@ fn head_right_w(p: &mut P, kind: &str, mv: &Option<Move>, st: &Settings, hover: 
     if mv.as_ref().map_or(false, |m| m.card == kind) {
         return w + p.width("DRAG TO MOVE \u{b7} ESC TO CANCEL", Face::Bold, 10.0) + 16.0;
     }
-    if st.tile_order.iter().any(|o| o.0 == kind) {
-        w += p.width("RESET ORDER", Face::Bold, 9.5) + 14.0 + 10.0;
-    }
+    // RESET ORDER is always there (greyed when there's nothing to reset)
+    w += p.width("RESET ORDER", Face::Bold, 9.5) + 14.0 + 10.0;
+
     if !st.moved_tile && hover == Some(kind) {
         w += p.width("and hold to move", Face::Medium, 11.0) + 6.0 + p.width("RIGHT CLICK", Face::Bold, 9.5) + 10.0;
     }
@@ -895,6 +936,8 @@ pub(super) enum Entry {
     Head(&'static str),
     Line,
     Note(String),
+    /// a link: (text, what it does)
+    Link(&'static str, Act),
     /// one of a few, its name made now: (name, chosen, what it does)
     Pick(String, bool, Act),
     /// a heading made now
@@ -924,7 +967,7 @@ fn gs_entries(n: u8, ed: &Editing) -> Vec<Entry> {
                 None => "MODE".into(),
             }));
             for (i, (nm, share)) in gs::modes(p.maker).iter().enumerate() {
-                let res = now.out.map(|o| gs::render(o, *share)).map_or(String::new(), |(w, h)| format!(" \u{b7} {w} \u{d7} {h}"));
+                let res = now.out.map(|o| gs::render(o, *share)).map_or(String::new(), |(w, h)| format!(" \u{b7} ~{w} \u{d7} {h}"));
                 v.push(Pick(format!("{} \u{b7} {}{res}", gs::short(nm), gs::pct_text(*share)), p.mode == i as i32, Act::GsMode(i as i32)));
             }
             let typed = match ed { Editing::GsCustom(t) => Some(format!("{t}|")), _ => None };
@@ -937,6 +980,7 @@ fn gs_entries(n: u8, ed: &Editing) -> Vec<Entry> {
             } else {
                 v.push(Note("Custom: games with a scale slider or dynamic resolution".into()));
             }
+            v.push(Note("~ sizes: worked out from each mode's scale, not measured".into()));
         }
     } else if n == 2 {
         v.push(Head("PRESET"));
@@ -982,6 +1026,14 @@ fn gs_entries(n: u8, ed: &Editing) -> Vec<Entry> {
 }
 
 /// What's in a row's list of options (empty: it has none, so no button).
+/// The frame time box's VIEW button: the view in use, or VIEW when off.
+const FT_VIEW_LABELS: [&str; 3] = ["VIEW", "SCORE", "DETAIL"];
+fn ft_view_label(st: &Settings) -> &'static str {
+    if st.ftg_on { FT_VIEW_LABELS[st.ft_view.clamp(0, 2) as usize] } else { "VIEW" }
+}
+/// Where the pacing score's sources are listed.
+const SCORE_PAGE: &str = "https://nyessien.github.io/FrameLensFPS/faq.html#pacing-score";
+
 fn entries_of(st: &Settings, r: &Row) -> Vec<Entry> {
     entries_of_inner(st, r)
 }
@@ -995,7 +1047,37 @@ fn entries_of_inner(st: &Settings, r: &Row) -> Vec<Entry> {
             "ft" => {
                 let status = crate::overlay::ftg_status(st);
                 let note = if status.contains("not") || status.contains("start") { format!("Graph: {status}") } else { format!("Graph: {status} \u{b7} placed on the Place tab") };
-                vec![Head("SHOW AS \u{b7} PICK ONE OR BOTH"), Opt("Number", "NUMBER", st.ft_number, Act::FtNumber), Opt("Graph", "GRAPH", st.ftg_on, Act::FtgOn), Note(note)]
+                let mut v = vec![Head("SHOW AS \u{b7} NUMBER, AND GRAPH OR VIEW"), Opt("Number", "NUMBER", st.ft_number, Act::FtNumber),
+                     Opt("Graph", "GRAPH", st.ftg_on && st.ft_view == 0, Act::FtgOn),
+                     Opt("Detail, then pacing score (click again for off)", ft_view_label(st), st.ftg_on && st.ft_view > 0, Act::FtView), Note(note)];
+                if st.ftg_on && st.ft_view == 2 {
+                    v.extend([Head("WHAT DETAIL ADDS"),
+                              Note("Dashed line: your screen's refresh. Under it, a frame every refresh".into()),
+                              Note("Amber: uneven stretches (the pacing score's rule) \u{b7} red: stutters".into()),
+                              Note("Faint line, with frame generation on: the game's real frames".into())]);
+                }
+                if st.ftg_on && st.ft_view != 1 {
+                    v.extend([Head("TOP OF THE GRAPH \u{b7} PICK ONE"),
+                              Radio("Fits the frames", "AUTO", st.ft_cap == 0, Act::FtCap(0)),
+                              Radio("20 ms", "20 MS", st.ft_cap == 20, Act::FtCap(20)),
+                              Radio("33 ms (30 FPS)", "33 MS", st.ft_cap == 33, Act::FtCap(33)),
+                              Radio("50 ms", "50 MS", st.ft_cap == 50, Act::FtCap(50)),
+                              Radio("100 ms", "100 MS", st.ft_cap == 100, Act::FtCap(100)),
+                              Note("Spikes over the top are cut off with a red notch; max shows the real frame".into())]);
+                }
+                if st.ftg_on && st.ft_view == 1 {
+                    v.extend([Head("HOW THE SCORE IS JUDGED"),
+                              Note("PACE: how smooth it looks, not how well you'll play".into()),
+                              Note("Slowest 5% of frames against the average; within 4 ms is even".into()),
+                              Note("A big hitch makes it CHOPPY straight away".into()),
+                              Note("SPEED: under 60 FPS slow, 60 to 90 OK, 90 to 144 good, 144+ fluid".into()),
+                              Note("INPUT: with frame generation, a warning over 60 ms latency".into()),
+                              Note("(or under 40 real FPS when latency isn't measured)".into()),
+                              Note("Cut-offs set from published studies; not tested as a score".into())]);
+                }
+                // (always there, so the box keeps its arrow and its width)
+                v.push(Link("How the pacing score works \u{b7} the studies \u{203a}", Act::OpenUrl(SCORE_PAGE.into())));
+                v
             }
             "lat" => vec![Head("FROM \u{b7} PICK ONE"),
                           Radio("Auto (Reflex or Intel XeLL when the game has it)", "AUTO", st.lat_from == 0, Act::LatFrom(0)),
@@ -1053,6 +1135,31 @@ fn entries_of_inner(st: &Settings, r: &Row) -> Vec<Entry> {
 /// no room below), on top of the cards.
 fn draw_drop(p: &mut P, st: &Settings, dx: f64, ry: f64, dw: f64, rh: f64, r: &Row, ed: &Editing) {
     let entries = match r { Row::Gs(n) => gs_entries(*n, ed), _ => entries_of(st, r) };
+    draw_entries(p, st, dx, ry, dw, rh, &entries);
+}
+
+/// RESET FIGURES' list: reset now, and how far back Average FPS and the lows reach.
+fn span_entries(st: &Settings) -> Vec<Entry> {
+    use Entry::*;
+    let mut v = vec![Link("RESET NOW", Act::ResetFigures), Line, Head("AVERAGE FPS, 1% AND 0.1% LOWS COVER")];
+    for (sp, name) in [(0u32, "Whole session"), (30, "Last 30 s"), (60, "Last 1 min"), (120, "Last 2 min"), (300, "Last 5 min"), (900, "Last 15 min")] {
+        v.push(Radio(name, "", st.low_span == sp, Act::LowSpan(sp)));
+    }
+    v.push(Note("Rolling. Only RESET NOW wipes the figures.".into()));
+    v
+}
+
+/// The span button's width: room for its longest name, so it never moves.
+fn span_btn_w(p: &P) -> f64 {
+    crate::frames::SPANS.iter().map(|&sp| p.width(&format!("{} \u{25bc}", span_short(sp)), Face::Bold, 9.5)).fold(0.0, f64::max) + 18.0
+}
+
+/// The span's short name, for the button and the boxes.
+pub(super) fn span_short(sp: u32) -> &'static str {
+    match sp { 30 => "30 S", 60 => "1 MIN", 120 => "2 MIN", 300 => "5 MIN", 900 => "15 MIN", _ => "SESSION" }
+}
+
+pub(super) fn draw_entries(p: &mut P, st: &Settings, dx: f64, ry: f64, dw: f64, rh: f64, entries: &[Entry]) {
     let item_h = 30.0;
     let hgt: f64 = 12.0 + entries.iter().map(|e| match e {
         Entry::Head(_) | Entry::HeadS(_) => 24.0,
@@ -1071,7 +1178,7 @@ fn draw_drop(p: &mut P, st: &Settings, dx: f64, ry: f64, dw: f64, rh: f64, r: &R
     p.border(dx, dy, dw, hgt, lime());
     p.hit(dx, dy, dw, hgt, Act::Nothing);
     let mut y = dy + 6.0;
-    for e in &entries {
+    for e in entries {
         match e {
             Entry::Head(t) => {
                 p.text(dx + 12.0, y + 4.0, dw - 24.0, 18.0, t, Face::Semi, 10.0, FAINT, LEFT);
@@ -1090,6 +1197,11 @@ fn draw_drop(p: &mut P, st: &Settings, dx: f64, ry: f64, dw: f64, rh: f64, r: &R
             Entry::Line => {
                 p.fill(dx + 12.0, y + 4.0, dw - 24.0, 1.0, LINE);
                 y += 9.0;
+            }
+            Entry::Link(t, a) => {
+                p.text(dx + 12.0, y, dw - 24.0, item_h, t, Face::Semi, 12.5, lime(), LEFT);
+                p.hit(dx + 4.0, y, dw - 8.0, item_h, a.clone());
+                y += item_h;
             }
             Entry::Note(t) => {
                 p.fill(dx + 12.0, y + 2.0, dw - 24.0, 1.0, LINE);
@@ -1174,6 +1286,7 @@ fn cells_of(entries: &[Entry]) -> (Vec<(String, bool, Act)>, bool) {
                 }
                 continue;
             }
+            Entry::Link(..) => more = true,
             Entry::Opt(_, s, on, a) => {
                 if s.is_empty() {
                     more = true;
@@ -1249,7 +1362,8 @@ fn tiles_of(p: &P, st: &Settings, rows: &[Row], idle_w: i32, ed: &Editing) -> Ve
             value = parts.next().unwrap_or("").to_string();
             sub = Some(parts.next().unwrap_or("").to_string());
         }
-        Tile { name: tile_name(i), sub, key: Some(METRICS[i].key), value, colour, on: st.on[i],
+        let name = if METRICS[i].key == "avg" && st.low_span > 0 { format!("{} \u{b7} {}", tile_name(i), span_short(st.low_span)) } else { tile_name(i) };
+        Tile { name, sub, key: Some(METRICS[i].key), value, colour, on: st.on[i],
                act: Act::Metric(i), foot, more, cells: Vec::new(), w: 0.0, h: 0.0 }
     };
     for r in rows {
@@ -1279,8 +1393,15 @@ fn tiles_of(p: &P, st: &Settings, rows: &[Row], idle_w: i32, ed: &Editing) -> Ve
                     cells.push((lab, v, String::new(), METRICS[i].colour, st.on[i]));
                     foot.push((lab.to_string(), st.on[i], Act::Metric(i)));
                 }
+                // how they're counted: the percentile or the average of the
+                // slowest (lime: the one in use); no figure above either
+                cells.push(("PCTL", String::new(), String::new(), 0, !st.low_avg));
+                foot.push(("PCTL".into(), !st.low_avg, Act::LowAvg(false)));
+                cells.push(("AVG", String::new(), String::new(), 0, st.low_avg));
+                foot.push(("AVG".into(), st.low_avg, Act::LowAvg(true)));
                 let any = members("lows").iter().any(|&i| st.on[i]);
-                out.push(Tile { name: "LOWS".into(), sub: None, key: None, value: String::new(), colour: METRICS[settings::metric("low1")].colour, on: any,
+                let lname = if st.low_span > 0 { format!("LOWS \u{b7} {}", span_short(st.low_span)) } else { "LOWS".into() };
+                out.push(Tile { name: lname, sub: None, key: None, value: String::new(), colour: METRICS[settings::metric("low1")].colour, on: any,
                                 act: Act::GroupTick("lows"), foot, more: None, cells, w: 0.0, h: 0.0 });
             }
             Row::G("gtemp") => {
@@ -1333,7 +1454,8 @@ fn tiles_of(p: &P, st: &Settings, rows: &[Row], idle_w: i32, ed: &Editing) -> Ve
                 let (value, sub) = if !g.game { wait() } else {
                     match n {
                         0 => match (st.gs_res, g.render, g.out) {
-                            (1, Some(r), _) => (sz(r), String::new()),
+                            // the render size is worked out from the mode's scale: "≈"
+                            (1, Some(r), _) => (format!("~{}", sz(r)), String::new()),
                             (_, _, Some(o)) => (sz(o), String::new()),
                             _ => wait(),
                         },
@@ -1345,8 +1467,8 @@ fn tiles_of(p: &P, st: &Settings, rows: &[Row], idle_w: i32, ed: &Editing) -> Ve
                                 let custom = md.strip_prefix("Custom ");
                                 (match custom { Some(pc) => format!("{maker} {pc}"), None => format!("{maker} {}", crate::gamesettings::short(md)) },
                                  match (g.render, g.share) {
-                                     (Some(r), Some(_)) if custom.is_some() => format!("{} \u{b7} custom", sz(r)),
-                                     (Some(r), Some(s)) => format!("{} \u{b7} {}", sz(r), crate::gamesettings::pct_text(s)),
+                                     (Some(r), Some(_)) if custom.is_some() => format!("~{} \u{b7} custom", sz(r)),
+                                     (Some(r), Some(s)) => format!("~{} \u{b7} {}", sz(r), crate::gamesettings::pct_text(s)),
                                      _ => g.up_from.to_string(),
                                  })
                             }
@@ -1410,8 +1532,8 @@ fn tiles_of(p: &P, st: &Settings, rows: &[Row], idle_w: i32, ed: &Editing) -> Ve
             // room from the start for the longest each box can show, so it
             // never grows mid game (a game's own longer preset name still fits)
             let (vals, subs): (&[&str], &[&str]) = match i {
-                0 => (&["0000 \u{d7} 0000"], &[]),
-                1 => (&["XeSS Ultra Quality Plus"], &["0000 \u{d7} 0000 \u{b7} 76.9%", "file from older hardware", "NVIDIA app override"]),
+                0 => (&["~0000 \u{d7} 0000"], &[]),
+                1 => (&["XeSS Ultra Quality Plus"], &["~0000 \u{d7} 0000 \u{b7} 76.9%", "file from older hardware", "NVIDIA app override"]),
                 2 => (&["Very high"], &["file says Very high", "file from older hardware"]),
                 3 => (&["4\u{d7} DLSS", "4\u{d7} XeSS", "4\u{d7} FSR"], &[]),
                 4 => (&["Off"], &[]),
@@ -1440,7 +1562,22 @@ fn tiles_of(p: &P, st: &Settings, rows: &[Row], idle_w: i32, ed: &Editing) -> Ve
 /// every form its buttons can pick) or its strip of option buttons,
 /// whichever is widest, and no wider. It never shrinks back while
 /// the app is open, so nothing reflows when a figure gets shorter.
+/// A box's name width. Average FPS and the lows name the span picked
+/// ("LOWS · 5 MIN"), so they keep room for the longest span name at all times.
+fn name_w(p: &P, t: &Tile) -> f64 {
+    let spanned = t.key == Some("avg") || matches!(t.act, Act::GroupTick("lows"));
+    if !spanned {
+        return p.width(&t.name, Face::Semi, NAME_PX);
+    }
+    let base = t.name.split(" \u{b7} ").next().unwrap_or(&t.name);
+    crate::frames::SPANS.iter().filter(|&&sp| sp > 0)
+        .map(|&sp| p.width(&format!("{base} \u{b7} {}", span_short(sp)), Face::Semi, NAME_PX))
+        .fold(p.width(&t.name, Face::Semi, NAME_PX), f64::max)
+}
+
 fn tile_w(p: &P, t: &Tile) -> f64 {
+    // (held by the name without its span, so a new span keeps the same room)
+    let kn = t.name.split(" \u{b7} ").next().unwrap_or(&t.name).to_string();
     static WIDEST: Mutex<Option<std::collections::HashMap<String, f64>>> = Mutex::new(None);
     let held = |k: String, v: f64| -> f64 {
         let mut g = WIDEST.lock().unwrap();
@@ -1448,14 +1585,22 @@ fn tile_w(p: &P, t: &Tile) -> f64 {
         *e = e.max(v);
         *e
     };
-    let fw: f64 = t.foot.iter().map(|c| p.width(&c.0, Face::Semi, FOOT_PX) + 16.0).sum::<f64>() + if t.more.is_some() { 22.0 } else { 0.0 };
+    // (the frame time box's BAR button keeps room for its longest look)
+    let fw: f64 = t.foot.iter().map(|c| {
+        let w = if t.key == Some("ft") && FT_VIEW_LABELS.contains(&c.0.as_str()) {
+            FT_VIEW_LABELS.iter().map(|l| p.width(l, Face::Semi, FOOT_PX)).fold(0.0, f64::max)
+        } else {
+            p.width(&c.0, Face::Semi, FOOT_PX)
+        };
+        w + 16.0
+    }).sum::<f64>() + if t.more.is_some() { 22.0 } else { 0.0 };
     if !t.cells.is_empty() {
         // several readings: each column as wide as its figure (and tag) or
         // its button's label
-        let cw: f64 = t.cells.iter().map(|c| held(format!("{}|{}", t.name, c.0), cell_w(p, c)) + COL_PAD * 2.0).sum::<f64>();
-        return held(format!("{}|tile", t.name), (cw + 2.0).max(p.width(&t.name, Face::Semi, NAME_PX) + 20.0).max(fw).ceil());
+        let cw: f64 = t.cells.iter().map(|c| held(format!("{}|{}", kn, c.0), cell_w(p, c)) + COL_PAD * 2.0).sum::<f64>();
+        return held(format!("{}|tile", kn), (cw + 2.0).max(name_w(p, t) + 20.0).max(fw).ceil());
     }
-    let nw = p.width(&t.name, Face::Semi, NAME_PX);
+    let nw = name_w(p, t);
     let (fig, tag) = t.value.split_once('\x1e').unwrap_or((&t.value, ""));
     // fan speeds show without "RPM" (the Cooling card says it once)
     let fig = fig.strip_suffix(" RPM").unwrap_or(fig);
@@ -1471,11 +1616,11 @@ fn tile_w(p: &P, t: &Tile) -> f64 {
         Some("anim") => "0.0 / +00.0 ms",
         _ => "",
     };
-    let vw = held(format!("{}|fig", t.name), p.width(&shape, Face::Mono, FIG_PX).max(p.width(fig, Face::Mono, FIG_PX)).max(p.width(both, Face::Mono, FIG_PX)) + tw);
+    let vw = held(format!("{}|fig", kn), p.width(&shape, Face::Mono, FIG_PX).max(p.width(fig, Face::Mono, FIG_PX)).max(p.width(both, Face::Mono, FIG_PX)) + tw);
     // the capped reason's line, as it reads now
     let sw = t.sub.as_ref().map_or(0.0, |s| p.width(s, Face::Semi, SUB_PX));
     let w = (nw.max(vw).max(sw) + 20.0).max(fw).ceil();
-    held(format!("{}|tile", t.name), w)
+    held(format!("{}|tile", kn), w)
 }
 
 
@@ -1486,6 +1631,10 @@ const TAG_PX: f64 = 10.0;
 /// A column's width in a several-readings tile (inside its padding): its
 /// figure (digits measured as 0) and tag, or its button's label.
 fn cell_w(p: &P, c: &(&'static str, String, String, u32, bool)) -> f64 {
+    // a button with no figure over it (the lows' PCTL / AVG): its label
+    if c.1.is_empty() {
+        return p.width(c.0, Face::Semi, FOOT_PX);
+    }
     let shape: String = c.1.chars().map(|ch| if ch.is_ascii_digit() { '0' } else { ch }).collect();
     // room for three digits (100, 100°C) in every column
     let fig = p.width(&shape, Face::Mono, CELL_PX).max(p.width(&c.1, Face::Mono, CELL_PX)).max(p.width("100", Face::Mono, CELL_PX));
@@ -1522,6 +1671,22 @@ fn tile_k(t: &Tile) -> f64 {
 }
 
 fn draw_tile(p: &mut P, t: &Tile, x: f64, y: f64, h: f64, open: Option<&'static str>) -> Option<Row> {
+    // a sub-reading whose reading is off: greyed in its place, saying why
+    let own = t.key.or_else(|| match &t.act { Act::GroupTick(g) => members(g).first().map(|&i| METRICS[i].key), _ => None });
+    let parent_off = own.and_then(settings::parent_of).filter(|pk| !settings::get().on[settings::metric(pk)]);
+    let was_off = p.off.clone();
+    if let Some(pk) = parent_off {
+        p.off = Some(format!("This sits under {}: turn {} on first", tile_name(settings::metric(pk)), tile_name(settings::metric(pk))));
+    }
+    let r = draw_tile_in(p, t, x, y, h, open);
+    if parent_off.is_some() {
+        p.stripes(x, y, t.w, h);
+    }
+    p.off = was_off;
+    r
+}
+
+fn draw_tile_in(p: &mut P, t: &Tile, x: f64, y: f64, h: f64, open: Option<&'static str>) -> Option<Row> {
     let acc = lime();
     let k = tile_k(t);
     p.fill(x, y, t.w, h, if t.on { 0x0E1510 } else { 0x0A0F15 });
@@ -1557,7 +1722,7 @@ fn draw_tile(p: &mut P, t: &Tile, x: f64, y: f64, h: f64, open: Option<&'static 
         for (k, c) in t.cells.iter().enumerate() {
             let colw = if k + 1 == n { x + t.w - 1.0 - cx } else { cell_w(p, c) + COL_PAD * 2.0 };
             let lit = c.4;
-            if c.0 == "HIGH" && k > 0 {
+            if (c.0 == "HIGH" || c.0 == "PCTL") && k > 0 {
                 p.fill(cx, vy + 2.0, 1.0, fy - vy - 2.0, LINE2);
             }
             let fc = if !lit || c.1 == "NA" { 0x4A5563 } else { c.3 };
@@ -1643,8 +1808,8 @@ fn session_or_last(p: &mut P, exe: &str) {
     if sum.shown.is_finite() && sum.shown > 0.0 {
         line.push(format!("avg {:.0}", sum.shown));
     }
-    if sum.low1.is_finite() && sum.low1 > 0.0 {
-        line.push(format!("1% low {:.0}", sum.low1));
+    if sum.lo1().is_finite() && sum.lo1() > 0.0 {
+        line.push(format!("1% low {:.0}", sum.lo1()));
     }
     let title = if g.title.is_empty() { &g.key } else { &g.title };
     p.fill(x - 22.0, 128.0, 1.0, 46.0, LINE);

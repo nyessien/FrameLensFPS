@@ -302,6 +302,7 @@ struct Pdh {
     q: isize,
     engine: isize,
     memory: isize,
+    shared: isize,
 }
 
 unsafe impl Send for Pdh {}
@@ -323,8 +324,11 @@ fn pdh() -> &'static Mutex<Option<Pdh>> {
                 PdhCloseQuery(q);
                 return Mutex::new(None);
             }
+            // system memory the card is using as overflow (Task Manager's "Shared GPU memory")
+            let mut sh = 0isize;
+            let c = PdhAddEnglishCounterW(q, w(r"\GPU Adapter Memory(*)\Shared Usage").as_ptr(), 0, &mut sh);
             PdhCollectQueryData(q);
-            Mutex::new(Some(Pdh { q, engine: if a == 0 { e } else { 0 }, memory: if b == 0 { m } else { 0 } }))
+            Mutex::new(Some(Pdh { q, engine: if a == 0 { e } else { 0 }, memory: if b == 0 { m } else { 0 }, shared: if c == 0 { sh } else { 0 } }))
         }
     })
 }
@@ -411,7 +415,18 @@ fn counters(a: &Adapter) -> (Option<f64>, Option<f64>) {
     let util = engines.values().cloned().fold(None, |m: Option<f64>, v| Some(m.map_or(v, |m| m.max(v)))).map(|v| v.clamp(0.0, 100.0));
     let mem = items(p.memory).into_iter().filter(|(n, _)| n.to_lowercase().contains(&id)).map(|(_, v)| v)
         .fold(None, |m: Option<f64>, v| Some(m.map_or(v, |m| m.max(v))));
+    let shared = items(p.shared).into_iter().filter(|(n, _)| n.to_lowercase().contains(&id)).map(|(_, v)| v)
+        .fold(None, |m: Option<f64>, v| Some(m.map_or(v, |m| m.max(v))));
+    *SHARED.lock().unwrap() = shared.map(|b| b / 1073741824.0);
     (util, mem)
+}
+
+/// The main card's shared memory in use (GB): system memory it borrows when
+/// its own VRAM runs short, as Task Manager shows it. None until read.
+static SHARED: Mutex<Option<f64>> = Mutex::new(None);
+
+pub fn shared_gb() -> Option<f64> {
+    *SHARED.lock().unwrap()
 }
 
 /// Every adapter, for the sensor list.

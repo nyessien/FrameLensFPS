@@ -66,6 +66,22 @@ fn profile_colour() -> u32 {
 const INK: u32 = 0x07090C;
 
 /// Text on the accent colour: dark on light accents, light on dark ones.
+/// The lows' PCTL / AVG switch for a list header (Benchmark, History), its
+/// right edge at `right`: the same setting as the LOWS box's buttons.
+fn low_switch(p: &mut P, right: f64, y: f64, h: f64) {
+    let avg = crate::frames::low_avg();
+    let parts = [("PCTL", !avg, Act::LowAvg(false)), ("AVG", avg, Act::LowAvg(true))];
+    let ws: Vec<f64> = parts.iter().map(|(l, _, _)| p.width(l, Face::Semi, 9.5) + 12.0).collect();
+    let mut x = right - ws.iter().sum::<f64>();
+    let (yy, hh) = (y + (h - 16.0) / 2.0, 16.0);
+    for ((l, on, a), w) in parts.into_iter().zip(ws) {
+        p.fill(x, yy, w, hh, if on { lime() } else { 0x1B222A });
+        p.text(x, yy, w, hh, l, Face::Semi, 9.5, if on { ink() } else { FAINT }, CENTRE);
+        p.hit(x, yy, w, hh, a);
+        x += w;
+    }
+}
+
 fn ink() -> u32 {
     let c = lime();
     let l = ((c >> 16) & 255) * 299 + ((c >> 8) & 255) * 587 + (c & 255) * 114;
@@ -181,6 +197,9 @@ enum Act {
     Font(i32),
     FpsPos(i32),
     FtgOn,
+    FtView,
+    FtCap(i32),              // the graph's top: 0 fits the frames, else ms
+    LowAvg(bool),
 
     ThrPanel,
     CardScroll(u8, i32), // a Sensors box scrolled: which box, rows (+ down)
@@ -278,6 +297,11 @@ enum Act {
     ProfUse(String, bool),
     ProfReplace(String),
     ProfRescan,
+    GamesScan,               // Games tab: read the launchers' lists again now
+    GamesGrid(bool),         // Games tab: picture cards or the list
+    GamesSort,               // Games tab: next sort (last played, most played, A to Z)
+    GamesFilter(i32),        // Games tab: all, played, with a profile
+    GamesFeat,               // Games tab: next feature filter
     BenchGame(String),
     BenchStart(u32),
     BenchTimes(u8),    // Start run: once or three times
@@ -318,6 +342,8 @@ enum Act {
     /// a group's tick on Sensors: all of its readings on or off
     GroupTick(&'static str),
     ResetFigures,
+    SepPanels(bool),         // Look: the vertical panel as one card per section
+    LowSpan(u32),            // the Frame card: how far back Average FPS and the lows reach (0 the session)
     EditReset,
     ClearReset,              // back to the whole session after a reset               // Hotkeys: choose the reset figures key            // the Frame card: Average FPS and the lows start again from now
     ResetOrder(&'static str), // Sensors: a card's boxes back in their own order
@@ -995,6 +1021,35 @@ fn mini_style(p: &mut P, x: f64, y: f64, w: f64, h: f64, s: usize) {
                 p.fill(cx + 8.0, cy - 13.0 + i as f64 * 10.0, 12.0, 4.0, *c);
             }
         }
+        46 => {
+            // meter: rows with a hairline bar under each
+            p.fill_a(cx - 28.0, cy - 19.0, 56.0, 38.0, INK, 0.7);
+            for (i, (c, f)) in [(lime(), 0.8), (0x4FC3F7, 0.95), (0xFF8A65, 0.6)].iter().enumerate() {
+                let ry = cy - 14.0 + i as f64 * 11.0;
+                p.fill(cx - 22.0, ry, 14.0, 3.0, MUTED);
+                p.fill(cx + 10.0, ry, 12.0, 3.0, TEXT);
+                p.fill(cx - 22.0, ry + 5.0, 44.0, 1.5, 0x3A4450);
+                p.fill(cx - 22.0, ry + 5.0, 44.0 * f, 1.5, *c);
+            }
+        }
+        47 => {
+            // big type: large figures, tiny names, no panel
+            p.text(cx - 34.0, cy - 19.0, 40.0, 22.0, "144", Face::Bold, 17.0, TEXT, LEFT);
+            p.text(cx + 4.0, cy - 13.0, 30.0, 16.0, "97%", Face::Bold, 11.0, 0x4FC3F7, LEFT);
+            p.text(cx - 34.0, cy + 3.0, 30.0, 14.0, "132", Face::Bold, 11.0, 0x7FE3A0, LEFT);
+            p.text(cx + 4.0, cy + 3.0, 30.0, 14.0, "73\u{b0}", Face::Bold, 11.0, 0xFF8A65, LEFT);
+            p.fill(cx - 34.0, cy + 16.0, 14.0, 2.0, MUTED);
+            p.fill(cx + 4.0, cy + 16.0, 14.0, 2.0, MUTED);
+        }
+        48 => {
+            // cards: each section its own small card
+            for i in 0..3 {
+                let ry = cy - 19.0 + i as f64 * 13.5;
+                p.fill_a(cx - 26.0, ry, 52.0, 11.0, INK, 0.75);
+                p.fill(cx - 21.0, ry + 4.0, 14.0, 3.0, MUTED);
+                p.fill(cx + 8.0, ry + 4.0, 13.0, 3.0, [lime(), 0x4FC3F7, 0xCE93D8][i]);
+            }
+        }
         6 => {
             // retro LCD
             p.fill(cx - 34.0, cy - 18.0, 68.0, 36.0, 0x3B4430);
@@ -1132,7 +1187,7 @@ fn tour_overlay(ui: &mut Ui) {
             // ---- a tour step ----
             let (kind, head, body): (&str, &str, String) = match step {
                 1 => ("START A GAME", "The overlay comes by itself",
-                      format!("Once a game draws frames, the overlay shows over it. **{hk}** shows or hides it any time (your own hotkey, App settings, Hotkeys).")),
+                      format!("Once a game draws frames, the overlay shows over it. **{hk}** shows or hides it any time (your own hotkey, App settings, General).")),
                 2 => ("SENSORS", "Pick what the overlay shows",
                       "**Click a box** to put that reading on the overlay. The buttons along its bottom choose how it shows. **Right click and hold** a box to move it.".into()),
                 3 => ("LOOK", "Make it yours",
@@ -1144,7 +1199,7 @@ fn tour_overlay(ui: &mut Ui) {
                 6 => ("APP SETTINGS", "When something's missing",
                       "**Sources** says whether HWiNFO64 and PresentMon are working: green means all good. **Hardware** can learn your stock clocks to spot an overclock.".into()),
                 _ => ("ALL SET", "You're set. Start a game.",
-                      "Show the tour again any time from App settings, About FrameLens.".into()),
+                      "Show the tour again any time from App settings, About and backup.".into()),
             };
             let tw = 320.0;
             let th = 70.0 + p.para_h(tw - 28.0, &body, 12.5) + 52.0;
@@ -1192,9 +1247,9 @@ fn tour_overlay(ui: &mut Ui) {
 /// What's new in this version, three short lines at most, shown once after an
 /// update.
 const WHATS_NEW: [&str; 3] = [
-    "Simpler History, Benchmark and Games tabs",
-    "Average FPS and the lows cover the whole session",
-    "New Mono style, and a tidier set of styles",
+    "Average FPS and the lows over the last 30 s to 15 min",
+    "Paper and Meter styles, and greyed choices that say why",
+    "Better game detection, and simpler App settings",
 ];
 
 /// Getting started (a new install, until done or closed) or What's new (after
@@ -1810,6 +1865,10 @@ fn win_fit(_resize: bool) {
 thread_local! {
     /// How far the App settings page is scrolled, so its sidebar can stay put.
     static APP_SCROLL: std::cell::Cell<f64> = const { std::cell::Cell::new(0.0) };
+    /// How far the Games tab is scrolled, so its top row can stay put.
+    static GAMES_SCROLL: std::cell::Cell<f64> = const { std::cell::Cell::new(0.0) };
+    /// Where the games list was scrolled to when a game was opened.
+    static GAMES_LIST_SCROLL: std::cell::Cell<f64> = const { std::cell::Cell::new(0.0) };
 }
 
 /// How far down the window is scrolled (pixels).
@@ -2088,7 +2147,11 @@ fn render_tab(ui: &mut Ui) {
                 APP_SCROLL.with(|c| c.set(if tall { ui.scroll[tab].clamp(0.0, max_scroll) } else { 0.0 }));
                 tab_app(&mut p, &st, &ui.edit)
             }
-            _ => tab_games(&mut p, &st, &ui.edit),
+            _ => {
+                let max_scroll = (ui.tab_h[tab] + 16.0 - bottom).max(0.0);
+                GAMES_SCROLL.with(|c| c.set(if tall { ui.scroll[tab].clamp(0.0, max_scroll) } else { 0.0 }));
+                tab_games(&mut p, &st, &ui.edit)
+            }
         };
         PROFILE_INK.with(|c| c.set(None));
         let _ = r;
@@ -2881,6 +2944,17 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             if UI.with(|u| u.borrow().tab) == 7 && games_hover_at(x, y) {
                 redraw();
             }
+            // a greyed control says why as soon as the mouse is over it
+            let why_here = UI.with(|u| u.borrow().hits.iter().rev()
+                .find(|(r, _)| x >= r.left && x < r.right && y >= r.top && y < r.bottom)
+                .and_then(|(_, a)| if let Act::Why(t) = a { Some(t.clone()) } else { None }));
+            if let Some(t) = why_here {
+                let fresh = WHY.lock().unwrap().as_ref().map_or(true, |(w, at)| *w != t || at.elapsed().as_secs_f64() > 3.0);
+                if fresh {
+                    *WHY.lock().unwrap() = Some((t, std::time::Instant::now()));
+                    redraw();
+                }
+            }
             // the note on moving boxes shows over a card until a box is moved once
             if UI.with(|u| u.borrow().tab) == 0 && !settings::get_normal().moved_tile && tab_sensors::hover_at(x, y) {
                 redraw();
@@ -3351,6 +3425,20 @@ const C_SHOWN: u32 = 0x4FC3F7;
 const C_REAL: u32 = 0xFFB74D;
 const C_LOW: u32 = 0xF48FB1;
 const C_OK: u32 = 0x7EE787;
+
+/// A whole count with thousands marked: 4,660.
+fn fmt_count(v: f32) -> String {
+    let n = v.round().max(0.0) as u64;
+    let d = n.to_string();
+    let mut out = String::new();
+    for (i, ch) in d.chars().enumerate() {
+        if i > 0 && (d.len() - i) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(ch);
+    }
+    out
+}
 
 fn num_or(v: f32, d: usize) -> String {
     if v.is_finite() { format!("{v:.d$}") } else { "\u{2013}".into() }
@@ -3889,86 +3977,168 @@ fn games_hover_at(x: i32, y: i32) -> bool {
     false
 }
 
+/// When SCAN FOR GAMES was last pressed.
+pub(super) static GAMES_SCANNED: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+
 fn games_list(p: &mut P, st: &Settings, games: &[crate::games::Game], ed: &Editing) {
     let (list, active, playing) = {
         let pr = settings::profiles().lock().unwrap();
         (pr.list.clone(), pr.active.clone(), pr.game.clone())
     };
     let (x, w) = (32.0, 1536.0);
-    // one quiet line: how many, and what games without a profile use
-    let head = if games.is_empty() && crate::games::scanning() { "Looking for games\u{2026}".to_string() }
-        else { format!("{} game{} installed \u{b7} games without a profile use your normal settings", games.len(), if games.len() == 1 { "" } else { "s" }) };
-    p.text(x, 112.0, 900.0, 30.0, &head, Face::Medium, 13.5, MUTED, LEFT);
-    let hw = p.width(&head, Face::Medium, 13.5);
-    let link = "Edit normal settings \u{203a}";
-    let lw = p.width(link, Face::Semi, 13.0);
-    p.text(x + hw + 12.0, 112.0, lw + 4.0, 30.0, link, Face::Semi, 13.0, lime(), LEFT);
-    p.hit(x + hw + 6.0, 112.0, lw + 14.0, 30.0, Act::Tab(0));
-    // search and the menu
-    let mx = x + w - 44.0;
-    p.more_button(mx, 112.0, POP_GAMES);
+    // the top rows stay put while the games scroll under them
+    let sc = GAMES_SCROLL.with(|c| c.get());
     let typing = matches!(ed, Editing::GamesSearch(_));
     let q = match ed { Editing::GamesSearch(t) => t.clone(), _ => GAMES_SEARCH.lock().unwrap().clone() };
-    let (sx, sw) = (mx - 10.0 - 280.0, 280.0);
-    p.fill(sx, 112.0, sw, 30.0, if typing { 0x121A23 } else { 0x0E1319 });
-    p.border(sx, 112.0, sw, 30.0, if typing { lime() } else { LINE2 });
-    let qs = if typing { format!("{q}|") } else if q.is_empty() { "search games".into() } else { q.clone() };
-    p.text(sx + 10.0, 112.0, sw - 20.0, 30.0, &qs, Face::Medium, 12.0, if q.is_empty() && !typing { FAINT } else { TEXT }, LEFT);
-    p.hit(sx, 112.0, sw, 30.0, Act::EditGamesSearch);
     let ql = q.trim().to_lowercase();
-    let shown: Vec<&crate::games::Game> = games.iter().filter(|g| ql.is_empty() || g.title.to_lowercase().contains(&ql)).collect();
-
-    // the games: name, played, last played, profile
-    let mut yy = 164.0;
-    let cols: [(&str, f64); 4] = [("GAME", x + 16.0), ("PLAYED", x + 880.0), ("LAST PLAYED", x + 1090.0), ("PROFILE", x + 1340.0)];
-    for (l, cx) in cols {
-        p.text(cx, yy, 200.0, 16.0, l, Face::Semi, 11.0, FAINT, LEFT);
-    }
-    yy += 24.0;
-    p.fill(x, yy, w, 1.0, LINE);
-    let rh = 54.0;
+    let running = |g: &crate::games::Game| playing.as_deref().map_or(false, |k| k == g.key || g.exes.iter().any(|e| e == k));
+    let has_prof = |g: &crate::games::Game| list.iter().any(|pf| pf.key == g.key);
+    // search, filter, feature, then the sort (the running game first)
+    let mut shown: Vec<&crate::games::Game> = games.iter().filter(|g| ql.is_empty() || g.title.to_lowercase().contains(&ql))
+        .filter(|g| match st.games_filter { 1 => g.played > 0.0, 2 => has_prof(g), _ => true })
+        .filter(|g| st.games_feat == 0 || game_feats(g).iter().any(|(n, _)| feat_matches(st.games_feat, n)))
+        .collect();
+    shown.sort_by(|a, b| {
+        running(b).cmp(&running(a)).then_with(|| match st.games_sort {
+            1 => b.played.partial_cmp(&a.played).unwrap_or(std::cmp::Ordering::Equal),
+            2 => a.title.to_lowercase().cmp(&b.title.to_lowercase()),
+            // last played, then the never played A to Z
+            _ => b.last.cmp(&a.last).then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase())),
+        })
+    });
+    let top = 200.0;
     let hover = GAMES_HOVER.lock().unwrap().clone();
     let mut rows: Vec<(RECT, String)> = Vec::new();
     let mut hint: Option<(f64, &crate::games::Game)> = None;
-    if shown.is_empty() && !games.is_empty() {
-        p.text(x + 16.0, yy + 12.0, 600.0, 24.0, "No game matches", Face::Medium, 13.0, MUTED, LEFT);
-    }
-    for g in &shown {
-        let on = hover.as_deref() == Some(g.key.as_str());
-        if on {
-            p.fill(x, yy + 1.0, w, rh - 1.0, 0x121A23);
-            hint = Some((yy, g));
+    if st.games_grid {
+        // ---- picture cards, four a row ----
+        let cols = 4usize;
+        let gap = 16.0;
+        let cw = (w - gap * (cols as f64 - 1.0)) / cols as f64;
+        let ph = 140.0;
+        let ch = ph + 82.0;
+        if shown.is_empty() && !games.is_empty() {
+            p.text(x, top, 600.0, 24.0, "No game matches", Face::Medium, 13.0, MUTED, LEFT);
         }
-        p.hit(x, yy, w, rh, Act::GameOpen(g.key.clone()));
-        rows.push((RECT { left: p.s(x), top: p.s(yy), right: p.s(x + w), bottom: p.s(yy + rh) }, g.key.clone()));
-        let now = playing.as_deref().map_or(false, |k| k == g.key || g.exes.iter().any(|e| e == k));
-        p.text(x + 16.0, yy, 820.0, rh, &g.title, Face::Semi, 16.0, TEXT, LEFT);
-        if now {
-            let tw = p.width(&g.title, Face::Semi, 16.0);
-            p.dot(x + 30.0 + tw, yy + rh / 2.0, 3.5, C_OK);
-            p.text(x + 38.0 + tw, yy, 140.0, rh, "RUNNING NOW", Face::Bold, 11.0, C_OK, LEFT);
-        }
-        p.text(x + 880.0, yy, 180.0, rh, &if g.played > 0.0 { history::played(g.played) } else { "\u{2013}".into() }, Face::Medium, 14.5, TEXT, LEFT);
-        p.text(x + 1090.0, yy, 220.0, rh, &if g.last > 0 { history::ago(g.last) } else { "Not yet".into() }, Face::Medium, 14.5,
-               if g.last > 0 { TEXT } else { FAINT }, LEFT);
-        // only a game with a profile shows anything here
-        if let Some(pf) = list.iter().find(|pf| pf.key == g.key) {
-            let (t, c, ink) = if pf.auto {
-                (if now && active.as_deref() == Some(g.key.as_str()) { "PROFILE \u{b7} ON" } else { "PROFILE" }, lime(), INK)
-            } else {
-                ("PROFILE \u{b7} OFF", 0x2A3441, TEXT)
+        let mut yy = top;
+        for (i, g) in shown.iter().enumerate() {
+            let (cx, cy) = (x + (i % cols) as f64 * (cw + gap), top + (i / cols) as f64 * (ch + gap));
+            yy = cy + ch;
+            let on = hover.as_deref() == Some(g.key.as_str());
+            let now = running(g);
+            p.fill(cx, cy, cw, ch, if on { 0x121A23 } else { CARD });
+            // the picture: the store banner or wide background, else the icon
+            p.game_thumb(cx, cy, cw, ph, &g.key, &g.title, &[crate::art::Kind::Banner, crate::art::Kind::Hero]);
+            if now {
+                let t = "RUNNING NOW";
+                let tw = p.width(t, Face::Bold, 10.0) + 14.0;
+                p.fill(cx + 8.0, cy + 8.0, tw, 20.0, C_OK);
+                p.text(cx + 8.0, cy + 8.0, tw, 20.0, t, Face::Bold, 10.0, INK, CENTRE);
+            }
+            let launcher = if g.launcher.is_empty() { "Played" } else { g.launcher.as_str() };
+            let lw = p.width(launcher, Face::Semi, 10.5) + 14.0;
+            p.fill(cx + 8.0, cy + ph - 28.0, lw, 20.0, 0x000000);
+            p.text(cx + 8.0, cy + ph - 28.0, lw, 20.0, launcher, Face::Semi, 10.5, 0xE6EDF3, CENTRE);
+            // name, play time and when, and a profile mark
+            p.text(cx + 12.0, cy + ph + 8.0, cw - 24.0, 24.0, &g.title, Face::Semi, 15.0, TEXT, LEFT);
+            let when = match (g.played > 0.0, g.last > 0) {
+                (true, true) => format!("{} \u{b7} {}", history::played(g.played), history::ago(g.last)),
+                (true, false) => history::played(g.played),
+                _ => "Not played yet".to_string(),
             };
-            let tw = p.width(t, Face::Bold, 11.0) + 16.0;
-            p.fill(x + 1340.0, yy + (rh - 22.0) / 2.0, tw, 22.0, c);
-            p.text(x + 1340.0, yy + (rh - 22.0) / 2.0, tw, 22.0, t, Face::Bold, 11.0, ink, CENTRE);
+            p.text(cx + 12.0, cy + ph + 32.0, cw - 110.0, 18.0, &when, Face::Medium, 12.0, if g.played > 0.0 { MUTED } else { FAINT }, LEFT);
+            if let Some(pf) = list.iter().find(|pf| pf.key == g.key) {
+                let (t, c) = if !pf.auto { ("PROFILE \u{b7} OFF", FAINT) }
+                    else if now && active.as_deref() == Some(g.key.as_str()) { ("PROFILE \u{b7} ON", lime()) } else { ("PROFILE", lime()) };
+                let tw = p.width(t, Face::Bold, 10.0);
+                p.dot(cx + cw - 20.0 - tw, cy + ph + 41.0, 3.0, c);
+                p.text(cx + cw - 12.0 - tw, cy + ph + 32.0, tw, 18.0, t, Face::Bold, 10.0, c, RIGHT);
+            }
+            // up to three features, the ones used last time first (green)
+            let fs = game_feats(g);
+            let mut fx = cx + 12.0;
+            let room = cx + cw - 12.0;
+            let more_w = p.width("+9", Face::Bold, 10.0) + 14.0;
+            for (k, (n, used)) in fs.iter().enumerate() {
+                let lab = n.to_uppercase();
+                let tw = p.width(&lab, Face::Bold, 10.0) + 12.0;
+                let left = fs.len() - k;
+                if k >= 3 || fx + tw + if left > 1 { more_w + 6.0 } else { 0.0 } > room {
+                    let t = format!("+{left}");
+                    let mw = p.width(&t, Face::Bold, 10.0) + 12.0;
+                    p.border(fx, cy + ph + 56.0, mw, 18.0, LINE2);
+                    p.text(fx, cy + ph + 56.0, mw, 18.0, &t, Face::Bold, 10.0, FAINT, CENTRE);
+                    break;
+                }
+                if *used {
+                    p.fill(fx, cy + ph + 56.0, tw, 18.0, 0x1E3A12);
+                    p.text(fx, cy + ph + 56.0, tw, 18.0, &lab, Face::Bold, 10.0, lime(), CENTRE);
+                } else {
+                    let col = crate::tech::colour(n);
+                    p.border(fx, cy + ph + 56.0, tw, 18.0, col);
+                    p.text(fx, cy + ph + 56.0, tw, 18.0, &lab, Face::Bold, 10.0, col, CENTRE);
+                }
+                fx += tw + 6.0;
+            }
+            p.border(cx, cy, cw, ch, if now { C_OK } else if on { 0x3A4656 } else { LINE });
+            if now {
+                p.border(cx + 1.0, cy + 1.0, cw - 2.0, ch - 2.0, C_OK);
+            }
+            p.hit(cx, cy, cw, ch, Act::GameOpen(g.key.clone()));
+            rows.push((RECT { left: p.s(cx), top: p.s(cy - sc), right: p.s(cx + cw), bottom: p.s(cy + ch - sc) }, g.key.clone()));
         }
-        p.text(x + w - 30.0, yy, 16.0, rh, "\u{203a}", Face::Medium, 16.0, if on { TEXT } else { FAINT }, CENTRE);
-        p.fill(x, yy + rh, w, 1.0, LINE3);
-        yy += rh;
+        p.text(x, yy + 14.0, 800.0, 18.0, "Click a game for its details, requirements, tech and profile", Face::Medium, 11.5, FAINT, LEFT);
+        p.maxy = p.maxy.max(yy + 50.0);
+    } else {
+        // the games: name, played, last played, profile
+        let mut yy = top;
+        let cols: [(&str, f64); 4] = [("GAME", x + 16.0), ("PLAYED", x + 880.0), ("LAST PLAYED", x + 1090.0), ("PROFILE", x + 1340.0)];
+        for (l, cx) in cols {
+            p.text(cx, yy, 200.0, 16.0, l, Face::Semi, 11.0, FAINT, LEFT);
+        }
+        yy += 24.0;
+        p.fill(x, yy, w, 1.0, LINE);
+        let rh = 54.0;
+        if shown.is_empty() && !games.is_empty() {
+            p.text(x + 16.0, yy + 12.0, 600.0, 24.0, "No game matches", Face::Medium, 13.0, MUTED, LEFT);
+        }
+        for g in &shown {
+            let on = hover.as_deref() == Some(g.key.as_str());
+            if on {
+                p.fill(x, yy + 1.0, w, rh - 1.0, 0x121A23);
+                hint = Some((yy, g));
+            }
+            p.hit(x, yy, w, rh, Act::GameOpen(g.key.clone()));
+            rows.push((RECT { left: p.s(x), top: p.s(yy - sc), right: p.s(x + w), bottom: p.s(yy + rh - sc) }, g.key.clone()));
+            let now = playing.as_deref().map_or(false, |k| k == g.key || g.exes.iter().any(|e| e == k));
+            p.text(x + 16.0, yy, 820.0, rh, &g.title, Face::Semi, 16.0, TEXT, LEFT);
+            if now {
+                let tw = p.width(&g.title, Face::Semi, 16.0);
+                p.dot(x + 30.0 + tw, yy + rh / 2.0, 3.5, C_OK);
+                p.text(x + 38.0 + tw, yy, 140.0, rh, "RUNNING NOW", Face::Bold, 11.0, C_OK, LEFT);
+            }
+            p.text(x + 880.0, yy, 180.0, rh, &if g.played > 0.0 { history::played(g.played) } else { "\u{2013}".into() }, Face::Medium, 14.5, TEXT, LEFT);
+            p.text(x + 1090.0, yy, 220.0, rh, &if g.last > 0 { history::ago(g.last) } else { "Not yet".into() }, Face::Medium, 14.5,
+                   if g.last > 0 { TEXT } else { FAINT }, LEFT);
+            // only a game with a profile shows anything here
+            if let Some(pf) = list.iter().find(|pf| pf.key == g.key) {
+                let (t, c, ink) = if pf.auto {
+                    (if now && active.as_deref() == Some(g.key.as_str()) { "PROFILE \u{b7} ON" } else { "PROFILE" }, lime(), INK)
+                } else {
+                    ("PROFILE \u{b7} OFF", 0x2A3441, TEXT)
+                };
+                let tw = p.width(t, Face::Bold, 11.0) + 16.0;
+                p.fill(x + 1340.0, yy + (rh - 22.0) / 2.0, tw, 22.0, c);
+                p.text(x + 1340.0, yy + (rh - 22.0) / 2.0, tw, 22.0, t, Face::Bold, 11.0, ink, CENTRE);
+            }
+            p.text(x + w - 30.0, yy, 16.0, rh, "\u{203a}", Face::Medium, 16.0, if on { TEXT } else { FAINT }, CENTRE);
+            p.fill(x, yy + rh, w, 1.0, LINE3);
+            yy += rh;
+        }
+        p.text(x, yy + 14.0, 800.0, 18.0, "Click a game for its details, requirements, tech and profile", Face::Medium, 11.5, FAINT, LEFT);
+        p.maxy = p.maxy.max(yy + 50.0);
     }
     *GAMES_ROWS.lock().unwrap() = rows;
-    p.text(x, yy + 14.0, 800.0, 18.0, "Click a game for its details, requirements, tech and profile", Face::Medium, 11.5, FAINT, LEFT);
-    p.maxy = p.maxy.max(yy + 50.0);
 
     // under the mouse: where it's from and what it ships
     if let Some((ry, g)) = hint {
@@ -3997,10 +4167,64 @@ fn games_list(p: &mut P, st: &Settings, games: &[crate::games::Game], ed: &Editi
         }
     }
 
+
+    // ---- the top rows, pinned: drawn last, over the games scrolled under them ----
+    let hy = 112.0 + sc;
+    p.fill(0.0, 98.0 + sc, x + w + 40.0, top - 108.0, BG);
+    p.hit(0.0, 98.0 + sc, x + w + 40.0, top - 108.0, Act::Noop);
+    // one quiet line: how many, and what games without a profile use
+    let head = if games.is_empty() && crate::games::scanning() { "Looking for games\u{2026}".to_string() }
+        else { format!("{} game{} installed \u{b7} games without a profile use your normal settings", games.len(), if games.len() == 1 { "" } else { "s" }) };
+    p.text(x, hy, 900.0, 30.0, &head, Face::Medium, 13.5, MUTED, LEFT);
+    let hw = p.width(&head, Face::Medium, 13.5);
+    let link = "Edit normal settings \u{203a}";
+    let lw = p.width(link, Face::Semi, 13.0);
+    p.text(x + hw + 12.0, hy, lw + 4.0, 30.0, link, Face::Semi, 13.0, lime(), LEFT);
+    p.hit(x + hw + 6.0, hy, lw + 14.0, 30.0, Act::Tab(0));
+    // search and the menu
+    let mx = x + w - 44.0;
+    p.more_button(mx, hy, POP_GAMES);
+    let (sx, sw) = (mx - 10.0 - 280.0, 280.0);
+    // SCAN FOR GAMES: read every launcher's list again now (read only)
+    {
+        let busy = crate::games::scanning();
+        // a few seconds after a scan: how many it found
+        let just = GAMES_SCANNED.lock().unwrap().map_or(false, |t| t.elapsed().as_secs() < 4);
+        let found = format!("FOUND {} GAME{}", games.len(), if games.len() == 1 { "" } else { "S" });
+        let lab = if busy { "SCANNING\u{2026}" } else if just { found.as_str() } else { "SCAN FOR GAMES" };
+        let bw = 150.0;
+        p.button(sx - 10.0 - bw, hy, bw, 30.0, lab, busy, 10.5, if busy { Act::Nothing } else { Act::GamesScan });
+    }
+    p.fill(sx, hy, sw, 30.0, if typing { 0x121A23 } else { 0x0E1319 });
+    p.border(sx, hy, sw, 30.0, if typing { lime() } else { LINE2 });
+    let qs = if typing { format!("{q}|") } else if q.is_empty() { "search games".into() } else { q.clone() };
+    p.text(sx + 10.0, hy, sw - 20.0, 30.0, &qs, Face::Medium, 12.0, if q.is_empty() && !typing { FAINT } else { TEXT }, LEFT);
+    p.hit(sx, hy, sw, 30.0, Act::EditGamesSearch);
+    // the second row: which games, the feature, the sort, and cards or list
+    let ry = hy + 40.0;
+    let mut bx = x;
+    for (i, l) in ["ALL", "PLAYED", "WITH A PROFILE"].iter().enumerate() {
+        let bw = p.width(l, Face::Bold, 10.5) + 28.0;
+        p.button(bx, ry, bw, 28.0, l, st.games_filter == i as i32, 10.5, Act::GamesFilter(i as i32));
+        bx += bw + 6.0;
+    }
+    bx += 14.0;
+    let feat = ["ANY FEATURE", "DLSS", "FSR", "XESS", "FRAME GENERATION"][st.games_feat.clamp(0, 4) as usize];
+    let fl = format!("{feat} \u{25be}");
+    let fw = 190.0;
+    p.button(bx, ry, fw, 28.0, &fl, st.games_feat > 0, 10.5, Act::GamesFeat);
+    bx += fw + 6.0;
+    let sort = ["SORT: LAST PLAYED", "SORT: MOST PLAYED", "SORT: A TO Z"][st.games_sort.clamp(0, 2) as usize];
+    let sl = format!("{sort} \u{25be}");
+    p.button(bx, ry, 200.0, 28.0, &sl, false, 10.5, Act::GamesSort);
+    let tx = x + w - 150.0;
+    p.button(tx, ry, 72.0, 28.0, "CARDS", st.games_grid, 10.5, Act::GamesGrid(true));
+    p.button(tx + 78.0, ry, 72.0, 28.0, "LIST", !st.games_grid, 10.5, Act::GamesGrid(false));
+
     // once: what FrameLens reads to show a game's settings
     if !st.set_seen {
         let (bw, bh) = (470.0, 92.0);
-        let (bx, by) = (x + w - bw, 900.0 - bh);
+        let (bx, by) = (x + w - bw, 900.0 - bh + sc);
         p.fill(bx - 3.0, by - 3.0, bw + 6.0, bh + 6.0, 0x000000);
         p.fill(bx, by, bw, bh, 0x141C25);
         p.border(bx, by, bw, bh, 0x3A5A1A);
@@ -4024,7 +4248,40 @@ fn games_list(p: &mut P, st: &Settings, games: &[crate::games::Game], ed: &Editi
             (if busy { "Checking\u{2026}".into() } else { "Check for uninstalled games".into() }, if busy { Act::Noop } else { Act::ProfRescan }, TEXT),
             (note, Act::Noop, FAINT),
         ];
-        p.menu(mx + 44.0, 146.0, &items);
+        p.menu(mx + 44.0, hy + 34.0, &items);
+    }
+}
+
+/// A game's features for its card: what it ships (DLSS, FSR, XeSS, frame
+/// generation, Reflex and the like), each marked when the last time it was
+/// played used it. Used ones first.
+fn game_feats(g: &crate::games::Game) -> Vec<(String, bool)> {
+    let last = history::load(&g.key).last().cloned();
+    let up = last.as_ref().map(|s| s.up.to_uppercase()).unwrap_or_default();
+    let fg = last.as_ref().map(|s| s.fg.clone()).unwrap_or_default();
+    let lat = last.as_ref().map(|s| format!("{} {}", s.lat_src, s.lowlat).to_uppercase()).unwrap_or_default();
+    let mut v: Vec<(String, bool)> = game_tech(g).into_iter().map(|(n, _)| {
+        let u = n.to_uppercase();
+        let used = if u.ends_with(" FG") { !fg.is_empty() && (up.is_empty() || up.starts_with(u.trim_end_matches(" FG"))) }
+            else if ["DLSS", "FSR", "XESS"].contains(&u.as_str()) { up.starts_with(&u) }
+            else if u == "DLSS RR" { false }
+            else { lat.contains(&u) };
+        (n, used)
+    }).collect();
+    v.dedup_by(|a, b| a.0 == b.0);
+    v.sort_by_key(|(_, used)| !*used);
+    v
+}
+
+/// Does a feature name match the Games tab's feature filter?
+fn feat_matches(f: i32, n: &str) -> bool {
+    let u = n.to_uppercase();
+    match f {
+        1 => u.starts_with("DLSS"),
+        2 => u.starts_with("FSR"),
+        3 => u.starts_with("XESS"),
+        4 => u.ends_with(" FG"),
+        _ => true,
     }
 }
 
@@ -4453,8 +4710,8 @@ struct BMeasure {
 const MEASURES: [BMeasure; 14] = [
     BMeasure { name: "Average FPS", short: "AVG FPS", get: |r| r.avg, d: 0, up: true, unit: "" },
     BMeasure { name: "Real FPS", short: "REAL FPS", get: |r| r.real, d: 0, up: true, unit: "" },
-    BMeasure { name: "1% low", short: "1% LOW", get: |r| r.low1, d: 0, up: true, unit: "" },
-    BMeasure { name: "0.1% low", short: "0.1% LOW", get: |r| r.low01, d: 0, up: true, unit: "" },
+    BMeasure { name: "1% low", short: "1% LOW", get: |r| r.lo1(), d: 0, up: true, unit: "" },
+    BMeasure { name: "0.1% low", short: "0.1% LOW", get: |r| r.lo01(), d: 0, up: true, unit: "" },
     BMeasure { name: "99th pct", short: "99TH PCT", get: |r| r.p99, d: 1, up: false, unit: " ms" },
     BMeasure { name: "Stutters", short: "STUTTERS", get: |r| r.stut, d: 0, up: false, unit: "" },
     BMeasure { name: "Latency", short: "LATENCY", get: |r| r.lat, d: 0, up: false, unit: " ms" },
@@ -4607,7 +4864,7 @@ fn stutter_card(p: &mut P, st: &Settings, x: f64, y: f64, w: f64) {
     row(p, 3, "LIKELY CAUSE", &[("ON", st.stutter_why, Act::StutWhy), ("OFF", !st.stutter_why, Act::StutWhy)]);
     row(p, 4, "SOUND", &[("OFF", !st.stutter_sound, Act::StutSound), ("SOFT CLICK", st.stutter_sound, Act::StutSound)]);
     p.text(x + 16.0, y + 252.0, w - 32.0, 18.0,
-           "A stutter: a frame (with FG, a gap) over the chosen \u{d7} average + 10 ms.",
+           "A stutter: a frame (with FG, a gap) over 2\u{d7} the average and at least 10 ms above it (gentle 3\u{d7} and 15 ms, strict 1.5\u{d7} and 6 ms).",
            Face::Medium, 11.0, FAINT, LEFT);
     p.text(x + 16.0, y + 270.0, w - 32.0, 18.0,
            "Likely cause: a note beside the overlay for 4 s, and in History.", Face::Medium, 11.0, FAINT, LEFT);
@@ -4632,11 +4889,11 @@ fn stutter_panel(p: &mut P, s: &history::Sess, x: f64, y: f64, w: f64, h: f64) {
     if !open {
         return;
     }
-    let mut counts = [0usize; 6];
+    let mut counts = [0usize; crate::clues::N_CAUSES];
     for z in &s.stutters {
-        counts[z.cause as usize % 6] += 1;
+        counts[crate::clues::cause_ix(z.cause)] += 1;
     }
-    let top = (0..6).max_by_key(|&i| (counts[i], 6 - i)).unwrap_or(5);
+    let top = (0..crate::clues::N_CAUSES).max_by_key(|&i| (counts[i], crate::clues::N_CAUSES - i)).unwrap_or(5);
     let head = if n == 0 {
         "No stutters with a cause in this session".to_string()
     } else {
@@ -4644,7 +4901,7 @@ fn stutter_panel(p: &mut P, s: &history::Sess, x: f64, y: f64, w: f64, h: f64) {
     };
     p.text(x + 14.0, y + 8.0, w - bw1 - bw2 - 60.0, 20.0, &head, Face::Bold, 14.0, TEXT, LEFT);
     if n == 0 {
-        p.text(x + 14.0, y + 40.0, w - 28.0, 20.0, "Causes are recorded from FrameLens 1.26 on, while Stutter warning and Likely cause are on (Alerts tab).",
+        p.text(x + 14.0, y + 40.0, w - 28.0, 20.0, "Causes are recorded while Stutter warning and Likely cause are on (Alerts tab).",
                Face::Medium, 12.0, MUTED, LEFT);
         return;
     }
@@ -4656,13 +4913,17 @@ fn stutter_panel(p: &mut P, s: &history::Sess, x: f64, y: f64, w: f64, h: f64) {
     for z in &s.stutters {
         let f = ((z.t_ms - start_ms) as f64 / len_ms).clamp(0.0, 1.0);
         let bh = (z.ms.min(100.0) as f64 / 100.0 * 26.0).max(4.0);
-        p.fill(tx + f * (tw - 3.0), ty + 30.0 - bh, 3.0, bh, CAUSE_RGB[z.cause as usize % 6]);
+        p.fill(tx + f * (tw - 3.0), ty + 30.0 - bh, 3.0, bh, CAUSE_RGB[crate::clues::cause_ix(z.cause)]);
     }
     // how many of each
     let by = y + 92.0;
     let mx = *counts.iter().max().unwrap_or(&1) as f64;
-    for i in 0..6 {
-        let ry = by + i as f64 * 22.0;
+    // the causes this session had, most first (six rows at most; they fit the panel)
+    let mut shown: Vec<usize> = (0..crate::clues::N_CAUSES).filter(|&i| counts[i] > 0).collect();
+    shown.sort_by_key(|&i| std::cmp::Reverse(counts[i]));
+    shown.truncate(6);
+    for (row, &i) in shown.iter().enumerate() {
+        let ry = by + row as f64 * 22.0;
         p.fill(x + 14.0, ry + 7.0, 8.0, 8.0, CAUSE_RGB[i]);
         p.text(x + 28.0, ry, 190.0, 22.0, CAUSES[i], Face::Medium, 12.0, if counts[i] > 0 { TEXT } else { FAINT }, LEFT);
         p.fill(x + 220.0, ry + 7.0, 120.0, 8.0, LINE3);
@@ -4671,7 +4932,8 @@ fn stutter_panel(p: &mut P, s: &history::Sess, x: f64, y: f64, w: f64, h: f64) {
     }
     // each one, newest first, with a tip
     let fix = HIST_STUT_FIX.load(std::sync::atomic::Ordering::Relaxed);
-    let list: Vec<&history::StutterRec> = s.stutters.iter().rev().filter(|z| !fix || (z.cause != 0 && z.cause != 5)).collect();
+    // (only causes something on this PC can change: not unknown, nor the game's own loading, shaders, streaming or clean-up)
+    let list: Vec<&history::StutterRec> = s.stutters.iter().rev().filter(|z| !fix || !matches!(z.cause, 0 | 5 | 6 | 7 | 8)).collect();
     let lx = x + 396.0;
     let lw = w - 396.0 - 14.0;
     let fl = "ONLY CAUSES ON THIS PC";
@@ -4688,7 +4950,7 @@ fn stutter_panel(p: &mut P, s: &history::Sess, x: f64, y: f64, w: f64, h: f64) {
         let when = format!("{}:{:02}:{:02}", off / 3600, off / 60 % 60, off % 60);
         p.text(lx, ry + 2.0, 64.0, 18.0, &when, Face::Mono, 11.5, TEXT, LEFT);
         p.text(lx + 64.0, ry + 2.0, 54.0, 18.0, &format!("{:.0} ms", z.ms), Face::Mono, 11.5, RED, LEFT);
-        let c = z.cause as usize % 6;
+        let c = crate::clues::cause_ix(z.cause);
         let cw = p.width(CAUSES[c], Face::Bold, 12.0);
         p.text(lx + 122.0, ry + 1.0, cw + 4.0, 20.0, CAUSES[c], Face::Bold, 12.0, CAUSE_RGB[c], LEFT);
         p.text(lx + 130.0 + cw, ry + 2.0, lw - 136.0 - cw, 18.0, &z.evidence, Face::Medium, 11.5, MUTED, LEFT);
@@ -4799,7 +5061,7 @@ const DESK_TAGS: [&str; 3] = ["FULL", "STRIP", "HIDDEN"];
 /// and 0.1% low as three bars side by side in shades of the run's colour.
 fn bench_group_bars(p: &mut P, sel: &[&crate::bench::Run], cx: f64, cy: f64, cw: f64, ch: f64, col: &dyn Fn(usize) -> u32) {
     let parts: [(&str, fn(&crate::bench::Run) -> f32, f32); 3] =
-        [("AVG", |r| r.avg, 1.0), ("1% LOW", |r| r.low1, 0.68), ("0.1% LOW", |r| r.low01, 0.42)];
+        [("AVG", |r| r.avg, 1.0), ("1% LOW", |r| r.lo1(), 0.68), ("0.1% LOW", |r| r.lo01(), 0.42)];
     // the key, bottom right: three shades, as each run's bars use them
     let mut kx = cx + cw - 14.0;
     let ky = cy + ch - 24.0;
@@ -5129,7 +5391,9 @@ fn dash_render(d: &mut Dash, cv: &mut Canvas) {
             p.text(hx + 14.0, hy + 26.0, hw * 0.6, big * 1.15, &shown_fps, Face::Mono, big, col, LEFT);
             let side_px = (big * 0.3).clamp(14.0, 34.0);
             let mut sy = hy + 30.0;
-            let low_l = if real.is_some() { "1% low shown" } else { "1% low" };
+            let avg = if crate::frames::low_avg() { " avg" } else { "" };
+            let low_l = if real.is_some() { format!("1% low{avg} shown") } else { format!("1% low{avg}") };
+            let low_l = low_l.as_str();
             for (v, l, c) in [(real, "real", C_REAL), (low, low_l, C_LOW)] {
                 if let Some(v) = v {
                     p.text(hx + hw * 0.6, sy, hw * 0.4 - 16.0, side_px * 1.3, &format!("{v} {l}"), Face::Mono, side_px, c, RIGHT);

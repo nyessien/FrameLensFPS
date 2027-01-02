@@ -236,3 +236,76 @@ Fixes
 - The gap after Highest temp on the overlay is gone.
 - Unused code removed.
 ```
+
+## 1.0.6
+
+```text
+New clean styles, simpler Look and App settings tabs that grey out what doesn't apply, a rolling span for Average FPS and the lows, clearer stutter causes, better game detection and more games' settings read. Read only like everything else in FrameLens: it never opens or touches a game.
+
+Overlay styles
+- New: Paper, a warm light card with dark figures, and Meter, the List style with a hairline bar under each reading showing how full it is (use, temperature, VRAM, RAM, frame rate against your screen).
+- No panel is gone: it's now List with BACKGROUND set to NONE. A saved No panel opens exactly as before.
+- BACKGROUND has a new NONE choice for styles that read without a panel. Click it again to go back.
+- SECTIONS: ONE PANEL or SEPARATE. In the vertical layout every style can show each section as its own card.
+- NAMES has a new BELOW choice: a small name under each figure, for every style.
+- The Glass pill now names its frame rate, FPS 144, like every other style.
+- MIX BY SECTION includes Game settings, so that part can have its own style too.
+- In the vertical panel the frame time graph is 20% smaller, with its text scaled to match.
+
+Look tab
+- Simpler: MIX BY SECTION is one line of small lists (one per section) instead of a table, names have their own small card, and units sit with the size.
+- One NAMES row: ABOVE, BELOW, BEFORE, NEEDED or OFF (the vertical panel and the Glass pill have ON or OFF).
+- The preview always starts under the controls, with more room, and never covers them.
+- Anything the picked style can't use is greyed out in its place instead of hidden, so nothing moves: background, tint, colours, numbers, accent lines, text edge and fonts. Hover a greyed choice to see why.
+- The same greying is used across the app: on the Place tab (EACH SECTION, FPS BESIDE FIGURES, RESET) and on the Sensors tab, where boxes that sit under FPS or Frame time stay in place, greyed, while those are off.
+
+App settings
+- 9 pages down to 7. When it shows is part of Overlay; Hotkeys, the window's size and theme and Start with Windows are on a new General page; Backup and reset are part of About and backup.
+- No more doubles (Show tips, the peek key, Hardware changes each have one home), and shorter notes.
+- Games says how FrameLens picks your game.
+
+Average FPS and the lows
+- RESET FIGURES has a list: RESET NOW, or have Average FPS, the 1% low and the 0.1% low cover the whole session or the last 30 s, 1, 2, 5 or 15 min. The span rolls: older frames drop off, and picking a span never wipes the figures.
+- The lows can be worked out two ways: PCTL (the percentile) or AVG (the average of the slowest frames, as FrameView and CapFrameX count). PCTL is now the default, closer to what the NVIDIA app shows, so your lows will read a little higher than in 1.0.5. Pick AVG on the Lows box to keep the stricter count. History and Benchmark save both.
+
+Stutters
+- Clearer likely causes: shader compiling, streaming the world, engine clean-up, Windows or a driver, VRAM full or spilling into system memory, another app, the GPU slowing down or the CPU.
+- With frame generation on, stutters now get a cause (before, most showed as unknown).
+- History shows the real count for the real time ("5 in 20 m") instead of stutters per hour.
+
+Frame time
+- The frame time box's VIEW now goes: the graph, DETAIL, the pacing score, then off. All from RivaTuner's frame times, as they arrive.
+- DETAIL is the graph plus a dashed line at your screen's refresh (under it, a frame every refresh), uneven stretches in amber (the pacing score's rule) and, with frame generation on, a faint line of the game's real frames.
+- TOP OF THE GRAPH: 20, 33 (the default), 50 or 100 ms, or AUTO to fit the frames. Only the drawing changes: a spike over the top is cut off with a red notch, and "max" still shows the real frame. Every figure still counts every frame in full.
+- The pacing score is reworked: it judges how even the frames are and how fast they are against your screen.
+
+Game settings (beta)
+- Game settings is marked BETA (on the Sensors tab's Game settings card and the Games page in App settings): it reads each game's own settings file, and more games are still being added.
+- Read from more games' settings files: Onimusha: Way of the Sword, Dragon's Dogma 2, Resident Evil Village and Resident Evil Requiem (RE Engine), Oblivion Remastered, The Witcher 3 and Hellraiser: Revival. Read only, skipping private lines such as IDs, tokens and telemetry.
+- The render resolution shows with a ~ where it's worked out from the mode's scale rather than measured.
+
+Games
+- The Games tab is redesigned: picture cards, four a row, with each game's picture, launcher, play time and when you last played. The running game comes first, with a green border. Up to three feature tags per card (DLSS, FSR, XeSS, frame generation, Reflex and more): green when the last time you played used it.
+- Filters (all, played, with a profile), a feature filter (DLSS, FSR, XeSS, frame generation) and a sort (last played, most played, A to Z). The top rows stay put while the games scroll, and going back from a game keeps your place. CARDS or LIST: the list is still there.
+- The game in front is picked more reliably: FrameLens scores every app drawing frames (in front, sending frames straight to the screen, on a launcher's list, the game Steam says is running) so a browser or launcher isn't picked by mistake.
+- The games list also reads Ubisoft Connect, Battle.net, EA and Game Pass games installed outside XboxGames.
+- EA app games from any publisher (EA Originals and partner games such as Tales of Kenzera: ZAU) are found through the EA app's library folders and Windows' list of installed programs.
+- A game you've played stays on the list while its folder is still on the PC, even if its launcher stops listing it.
+- SCAN FOR GAMES on the Games tab reads every launcher's list again straight away, and says how many it found.
+
+Other hardware
+- CPU thread use reads every processor group, so PCs with more than 64 threads (Threadripper and the like) show all of them.
+- Handhelds and mini PCs: power limits that fit the ROG Xbox Ally (Ryzen Z2 A) and Xbox Ally X (Ryzen AI Z2 Extreme), Legion Go, Ryzen HX mini PCs such as the Minisforum G1 Pro, and Ryzen AI MAX mini PCs, so their turbo modes don't set off warnings.
+- On built-in graphics (handhelds and most mini PCs) the VRAM alert stays quiet: they borrow system memory as a game needs it, so a full slice is normal.
+- Automatic CPU limits for more chips: Ryzen AI laptops, Threadripper, and Core Ultra 200S without K. Laptop and handheld Ryzen chips warn at 95°C and 100°C (they run to 100°C by design). Xeon and EPYC: off until you type a limit.
+- GPU power alerts use the card's own limit when the driver gives it. A card whose limit can't be read (AMD, Intel) is off until you type one, instead of a 360 W guess that bigger cards pass in every game.
+
+Fixes
+- The Game settings card on the Sensors tab no longer says GAME twice, and RESET ORDER no longer covers the word Settings.
+- Alerts step down through amber as a reading recovers, instead of jumping from red straight to normal. Alerts are now covered by the app's own tests.
+- The stutter rule on the Alerts page says exactly what counts as a stutter.
+- Nothing on the overlay shifts mid game: stutters, session time and the bottleneck keep room for their usual length.
+- The Game settings part always uses the style's own panel and lettering, in Split and with SEPARATE too, so nothing is cut short.
+- Retro LCD names always fit, and the resolution sits close to its arrow.
+- RESET ORDER stays in place, greyed when there's nothing to reset.
+```

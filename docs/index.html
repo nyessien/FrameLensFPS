@@ -148,6 +148,13 @@ dialog{border:0;padding:0;background:none;max-width:96vw;max-height:94vh}
 dialog::backdrop{background:rgba(22,24,27,.86)}
 dialog img{display:block;max-width:96vw;max-height:94vh;border-radius:10px;cursor:zoom-out}
 @media (max-width:640px){.wrap{padding:0 20px}section{padding:72px 0}.gh,.band{padding:30px 24px}.facts div{border-left:0;padding-left:0;border-top:1px solid var(--line)}.facts div:first-child{border-top:0}}
+/* share */
+.share{display:flex;flex-wrap:wrap;align-items:center;gap:10px 10px;margin-top:22px}
+.share>span{display:flex;align-items:center;gap:8px;font-size:14px;font-weight:600;color:var(--mute);margin-right:4px}
+.share svg{width:16px;height:16px;flex:none}
+.share a,.share button{display:inline-flex;align-items:center;justify-content:center;min-height:40px;padding:8px 15px;border-radius:999px;border:1.5px solid var(--line);background:var(--card);color:var(--ink);font:600 14px/1 Inter,system-ui,sans-serif;text-decoration:none;cursor:pointer}
+.share a:hover,.share button:hover{border-color:var(--ink);background:var(--ink);color:var(--paper)}
+.share.foot{margin:0;padding:26px 0;border-top:1px solid var(--line)}
 </style>
 </head>
 <body>
@@ -177,6 +184,13 @@ dialog img{display:block;max-width:96vw;max-height:94vh;border-radius:10px;curso
 <a class="btn line" href="https://github.com/nyessien/FrameLensFPS">View on GitHub</a>
 </div>
 <p class="small">Version 1.0.6 · Windows 10 and 11 · about 3 MB · no account · updates itself · or get the <a href="https://github.com/nyessien/FrameLensFPS/releases/latest/download/FrameLensFPS.zip">portable zip</a></p>
+<div class="share" aria-label="Share FrameLens FPS">
+<span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><path d="M8.6 13.5l6.8 4M15.4 6.5l-6.8 4"/></svg>Share</span>
+<a href="https://www.reddit.com/submit?url=https%3A%2F%2Fnyessien.github.io%2FFrameLensFPS%2F&amp;title=FrameLens%20FPS%3A%20free%20open%20source%20frame%20time%20and%20FPS%20overlay%20for%20Windows" target="_blank" rel="noopener noreferrer">Reddit</a>
+<a href="https://x.com/intent/post?text=FrameLens%20FPS%3A%20free%20open%20source%20frame%20time%20and%20FPS%20overlay%20for%20Windows&amp;url=https%3A%2F%2Fnyessien.github.io%2FFrameLensFPS%2F" target="_blank" rel="noopener noreferrer">X (Twitter)</a>
+<a href="https://www.facebook.com/sharer/sharer.php?u=https%3A%2F%2Fnyessien.github.io%2FFrameLensFPS%2F" target="_blank" rel="noopener noreferrer">Facebook</a>
+<button type="button" class="copylink" data-url="https://nyessien.github.io/FrameLensFPS/">Copy link</button>
+</div>
 </div>
 <figure class="frame">
 <button type="button" class="pic" data-src="feat/hero.jpg?v=106" style="border:0;border-radius:10px"><img src="feat/hero.jpg?v=106" alt="The FrameLens overlay in three styles, Mono, Rally and Starship: GPU, CPU, FPS with frame generation, the frame time graph and the game's settings" width="1884" height="1400"></button>
@@ -462,6 +476,9 @@ document.getElementById('faqs').innerHTML=faqs.map(([q,a])=>`<details><summary>$
 const zoom=document.getElementById('zoom'),zimg=document.getElementById('zimg');
 document.addEventListener('click',e=>{const b=e.target.closest('button.pic');if(b){zimg.src=b.dataset.src;zimg.alt=b.querySelector('img').alt;try{zoom.showModal()}catch(_){}return}if(e.target===zoom||e.target===zimg)zoom.close()});
 }
+</script>
+<script>
+document.querySelectorAll('.copylink').forEach(b=>b.addEventListener('click',()=>{const t=b.dataset.url,done=()=>{b.textContent='Copied';setTimeout(()=>b.textContent='Copy link',1800)};if(navigator.clipboard&&window.isSecureContext){navigator.clipboard.writeText(t).then(done,()=>prompt('Copy this link',t))}else{prompt('Copy this link',t)}}));
 </script>
 </body>
 </html>
